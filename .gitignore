@@ -1,0 +1,23 @@
+# Data & large artifacts (never commit personal notes or model weights)
+data/
+outputs/
+models/
+checkpoints/
+*.ntb
+*.note
+*.pdf
+*.png
+*.jpg
+*.parquet
+*.jsonl
+*.pt
+*.ckpt
+*.safetensors
+
+# Python / env
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.DS_Store

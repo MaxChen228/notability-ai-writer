@@ -1,0 +1,30 @@
+# notability-ai-writer
+
+Dual-route AI handwriting synthesis & Notability `.ntb` automation system.
+
+## Architecture (Shared 5-Stage Pipeline)
+1. **PDF Blank-Zone Detection** (`pdf_layout.py`): `PyMuPDF` detects inline header blanks (`Name`, `ID`, `Department`) and per-exercise writable whitespace rectangles in Notability's native `pt` coordinate system.
+2. **Solution IR**: Structured student-style math/text solution lines with alignment anchors, boxes, and `#` marks.
+3. **2D Math & Text Layout** (`pdf_layout.py`): `StixFonts` 2D box-tree + humanization jitter + collision-free horizontal sweep + right-margin auto-fit guard.
+4. **Dual Pluggable Stroke Backends**:
+   - **Route 1 (`route1_bank.py` / lossless personal bank)**: Directly applies lossless affine transforms to the user's real Notability cubic Bézier control points & Apple Pencil pressure curves (zero resampling, zero GPU).
+   - **Route 2 (`route2_trajectories.py` / online generative AI)**: Standard 6D (`[dx, dy, pressure, p_down, p_up, p_eos]`) and 5D DiffInk/IAM-OnDB trajectory dataset + Savitzky-Golay smoothing + Schneider error-bounded cubic Bézier fitter back to Notability `Type 15`.
+5. **Native `.ntb` Packager** (`ntb_codec.py`): Verified importable & editable in **both Mac Desktop & iPad Notability** (`ZIP_STORED`, `version`, `noteBundle`, `assets/<sha512>.pdf`, `manifest.json`, `thumbnail.png`).
+
+## Common Commands
+```bash
+# 1. Incrementally sync new .ntb notes from Google Drive Auto-Backup
+bash scripts/sync_notes.sh
+
+# 2. Rebuild Master Corpus + Route 1 Glyph Bank + Route 2 6D Trajectories
+python3 scripts/run_ingest.py
+
+# 3. Verify full pipeline tests
+python3 tests/test_pipeline.py
+
+# 4. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
+notability --help
+# First-time login (with Chrome signed into notability.com/app):
+# notability account login
+
+```

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "notability-ai-writer"
+version = "0.1.0"
+description = "Dual-route Notability AI handwriting pipeline: lossless .ntb codec, PDF blank-zone layout, Route 1 lossless personal bank, and Route 2 online 6D trajectory generative AI."
+requires-python = ">=3.11"
+dependencies = [
+    "pymupdf",
+    "pillow",
+    "numpy",
+    "scipy",
+    "matplotlib",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
