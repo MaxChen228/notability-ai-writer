@@ -7,6 +7,7 @@ Scans a directory of raw .ntb files (e.g. synced from gdrive:Notability or nb-cl
   3. data/route2_seq/lines_manifest.jsonl + trajectories_6d.npz (line/equation clusters with 6D & 5D tensors
      + optional crisp white-background line crops for VLM/OCR auto-labeling!)
 """
+import hashlib
 import json
 import math
 import os
@@ -179,8 +180,9 @@ def ingest_ntb_directory(
         for pg, pg_strokes in by_page.items():
             # Route 1: lossless raw-Bezier glyph candidates
             g_clusters = segment_page_into_glyphs(pg_strokes)
-            for cl in g_clusters:
-                gid = f"g_{total_glyph_cands:07d}"
+            for ci, cl in enumerate(g_clusters):
+                first_eid = cl["strokes"][0].get("eid", ci)
+                gid = "g_" + hashlib.sha1(f"{rel}|{pg[2]}|{first_eid}|{len(cl['strokes'])}".encode("utf-8")).hexdigest()[:12]
                 x0, y0, x1, y1 = cl["bb"]
                 glyph_f.write(json.dumps({
                     "id": gid,
@@ -205,8 +207,9 @@ def ingest_ntb_directory(
 
             # Route 2: line / equation 6D trajectories
             line_groups = segment_page_into_lines(pg_strokes)
-            for l_strokes in line_groups:
-                lid = f"l_{total_lines:06d}"
+            for li, l_strokes in enumerate(line_groups):
+                first_eid = l_strokes[0].get("eid", li)
+                lid = "l_" + hashlib.sha1(f"{rel}|{pg[2]}|{first_eid}|{len(l_strokes)}".encode("utf-8")).hexdigest()[:12]
                 seq_6d, meta = strokes_to_6d_sequence(l_strokes, step_pt=2.0, normalize_scale=True)
                 if len(seq_6d) < 12 or len(seq_6d) > 2500:
                     continue

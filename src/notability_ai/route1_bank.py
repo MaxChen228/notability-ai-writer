@@ -105,8 +105,25 @@ class LosslessPersonalBank:
             for line in f:
                 rec = json.loads(line)
                 lbl = rec.get("label")
-                if lbl:
+                if lbl and self._plausible_shape(lbl, rec):
                     self.bank.setdefault(lbl, []).append(rec)
+
+    @staticmethod
+    def _plausible_shape(lbl: str, rec: Dict[str, Any]) -> bool:
+        """Reject VLM label noise using cheap geometric priors (aspect ratio)."""
+        w = max(0.5, float(rec.get("w", 1.0)))
+        h = max(0.5, float(rec.get("h", 1.0)))
+        if lbl in ("-", "\u2212"):
+            return w >= 2.2 * h
+        if lbl == "=":
+            return w >= 1.3 * h and len(rec.get("strokes", [])) <= 2 or w >= 1.6 * h
+        if lbl in ("(", ")", "[", "]", "|", "{", "}"):
+            return h >= 1.7 * w
+        if lbl in ("\u222b",):
+            return h >= 1.8 * w
+        if lbl in (".", ",", "\u00b7"):
+            return max(w, h) <= 8.0
+        return True
 
     def pick_size_matched(self, key: str, target_h: float) -> Optional[Dict[str, Any]]:
         variants = self.bank.get(key)
@@ -122,3 +139,83 @@ class LosslessPersonalBank:
         chosen = self.rng.choice(top_k)
         self._last_id[key] = chosen.get("id", "")
         return chosen
+
+    def make_glyph_placer(
+        self,
+        base_width: float = 0.5977,
+        scale_clamp: Tuple[float, float] = (0.55, 1.55),
+        page_idx: int = 0,
+    ):
+        """
+        Returns a `glyph_placer(sym, gx, g_base_y, fs, adv, ymax, ymin, line_slope)`
+        compatible with `pdf_layout.layout_latex_line_with_backend`.
+        """
+        def _placer(sym: str, gx: float, g_base_y: float, fs: float, adv: float, ymax: float, ymin: float, line_slope: float):
+            key = SYMBOL_NAME_MAP.get(sym, sym)
+            if key not in self.bank:
+                # Case-insensitive fallback for rare uppercase/lowercase letters
+                if key.lower() in self.bank:
+                    key = key.lower()
+                elif key.upper() in self.bank:
+                    key = key.upper()
+
+            if key in TALL_OPS:
+                target_h = fs * 1.48
+            elif key in BRACKETS:
+                target_h = fs * 1.10
+            elif key in ASCENDERS or key.isupper():
+                target_h = fs * 0.85
+            elif key in DESCENDERS:
+                target_h = fs * 0.90
+            elif key in ("-", "=", "+"):
+                target_h = fs * 0.42
+            else:
+                target_h = fs * 0.62
+
+            chosen = self.pick_size_matched(key, target_h)
+            if chosen is None:
+                # Clean fallback stroke if symbol is missing from bank
+                x0 = gx + 1.0
+                x1 = gx + max(3.5, adv * 0.65)
+                ym = g_base_y - fs * 0.35
+                pts = [(x0, ym, 0.85), (0.5 * (x0 + x1), ym, 1.05), (x1, ym, 0.80)]
+                return [{"page": page_idx, "pts": pts, "width": base_width}], (x0, ym - 2.0, x1, ym + 2.0)
+
+            x0, y0, x1, y1 = chosen["bb"]
+            src_w = max(2.0, float(x1 - x0))
+            src_h = max(2.0, float(y1 - y0))
+            src_mx = 0.5 * (x0 + x1)
+            src_my = 0.5 * (y0 + y1)
+
+            if key in ("-", "=", "+", ",", "."):
+                sc = min(max(fs * 0.52 / src_w, scale_clamp[0]), scale_clamp[1])
+            else:
+                sc = min(max(target_h / src_h, scale_clamp[0]), scale_clamp[1])
+
+            dst_mx = gx + 0.48 * adv
+            if key in DESCENDERS:
+                dst_my = g_base_y - 0.30 * (src_h * sc)
+            elif key in ("-", "=", "+"):
+                dst_my = g_base_y - 0.36 * fs
+            elif key in (",", "."):
+                dst_my = g_base_y - 0.10 * fs
+            else:
+                dst_my = g_base_y - 0.50 * (src_h * sc)
+
+            rot = line_slope + self.rng.uniform(-0.045, 0.045)
+            out_sts = []
+            minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
+            for st in chosen["strokes"]:
+                nst, sbb = transform_raw_bezier_stroke(
+                    st, src_mx, src_my, dst_mx, dst_my, sc, rot,
+                    base_width=base_width, page_idx=page_idx,
+                )
+                if nst is not None:
+                    out_sts.append(nst)
+                    minx = min(minx, sbb[0]); miny = min(miny, sbb[1])
+                    maxx = max(maxx, sbb[2]); maxy = max(maxy, sbb[3])
+            if not out_sts:
+                return [], (gx, g_base_y - fs, gx + adv, g_base_y)
+            return out_sts, (minx, miny, maxx, maxy)
+
+        return _placer

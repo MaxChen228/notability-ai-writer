@@ -21,3 +21,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .DS_Store
+
+# Compiled local Swift binaries
+scripts/vision_ocr
