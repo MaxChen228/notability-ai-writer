@@ -237,6 +237,7 @@ def main():
     ap.add_argument("--backend", choices=["gemini", "openai", "codex"], default="gemini")
     ap.add_argument("--model", type=str, default="gemini-flash-lite-latest")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args()
 
     client = None
@@ -279,15 +280,38 @@ def main():
     print(f"Labeling {len(target)} Route 2 lines across {len(batches)} batches ({args.batch_size}/batch, interval={args.min_interval}s) using {args.model}...", flush=True)
 
     kept = junk = errors = 0
-    last_call_ts = 0.0
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    workers = max(1, args.workers)
     with open(out_path, "a", encoding="utf-8") as outf:
-        for bi, b in enumerate(batches, 1):
-            elapsed = time.monotonic() - last_call_ts
-            if last_call_ts > 0 and elapsed < args.min_interval:
-                time.sleep(args.min_interval - elapsed)
-            last_call_ts = time.monotonic()
-            try:
-                rows = label_batch(args.backend, args.model, b, client=client, openai_key=openai_key)
+        if workers == 1:
+            last_call_ts = 0.0
+            def _iter():
+                nonlocal last_call_ts
+                for bi, b in enumerate(batches, 1):
+                    el = time.monotonic() - last_call_ts
+                    if last_call_ts > 0 and el < args.min_interval:
+                        time.sleep(args.min_interval - el)
+                    last_call_ts = time.monotonic()
+                    try:
+                        yield bi, label_batch(args.backend, args.model, b, client=client, openai_key=openai_key), None
+                    except Exception as e:
+                        yield bi, None, e
+            results = _iter()
+        else:
+            ex = ThreadPoolExecutor(max_workers=workers)
+            futs = {ex.submit(label_batch, args.backend, args.model, b, client, openai_key): bi for bi, b in enumerate(batches, 1)}
+            def _iter2():
+                for f in as_completed(futs):
+                    try:
+                        yield futs[f], f.result(), None
+                    except Exception as e:
+                        yield futs[f], None, e
+            results = _iter2()
+        for n, (bi, rows, err) in enumerate(results, 1):
+            if err is not None:
+                errors += 1
+                print(f"  batch {bi} error: {err}", flush=True)
+            else:
                 for r in rows:
                     outf.write(json.dumps(r, ensure_ascii=False) + "\n")
                     if r.get("label"):
@@ -295,11 +319,8 @@ def main():
                     else:
                         junk += 1
                 outf.flush()
-            except Exception as e:
-                errors += 1
-                print(f"  batch {bi} error: {e}", flush=True)
-            if bi % 5 == 0 or bi == len(batches):
-                print(f"  [{bi}/{len(batches)}] kept={kept} junk={junk} errors={errors}", flush=True)
+            if n % 10 == 0 or n == len(batches):
+                print(f"  [{n}/{len(batches)}] kept={kept} junk={junk} errors={errors}", flush=True)
 
     split_stats = export_splits(out_path, seq_dir / "splits")
     print("EXPORTED ROUTE 2 SPLITS:", split_stats, flush=True)
