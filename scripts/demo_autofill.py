@@ -22,13 +22,17 @@ from notability_ai.route1_bank import LosslessPersonalBank
 
 
 DEFAULT_SOLUTIONS = [
+    # Exercise 1: Laplace transform of derivatives (a), (b)
     [
-        r"L\{f(t)\} = \int_0^\infty e^{-st} f(t)\,dt",
-        r"L\{e^{at}\} = \int_0^\infty e^{-(s-a)t}\,dt = \frac{1}{s-a}, \quad s > a",
+        r"(a)\ L\{y'(t)\} = \int_0^\infty e^{-st} y'(t)\,dt = [e^{-st}y(t)]_0^\infty + s\int_0^\infty e^{-st}y(t)\,dt",
+        r"\Rightarrow L\{y'(t)\} = sL\{y(t)\} - y(0), \quad s > \alpha",
+        r"(b)\ L\{y''(t)\} = sL\{y'(t)\} - y'(0) = s^2 L\{y(t)\} - sy(0) - y'(0)",
     ],
+    # Exercise 2: Solve IVP (a) dy/dt = y - e^{-2t}, y(0) = 1
     [
-        r"L\{t^n\} = \frac{n!}{s^{n+1}}, \quad s > 0",
-        r"L\{\sin(kt)\} = \frac{k}{s^2 + k^2}, \quad L\{\cos(kt)\} = \frac{s}{s^2 + k^2}",
+        r"(a)\ sY(s) - y(0) = Y(s) - \frac{1}{s+2}, \quad y(0) = 1",
+        r"(s - 1)Y(s) = 1 - \frac{1}{s+2} = \frac{s+1}{s+2}",
+        r"Y(s) = \frac{s+1}{(s-1)(s+2)}",
     ],
 ]
 
@@ -36,10 +40,10 @@ DEFAULT_SOLUTIONS = [
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf", type=str, required=True, help="Path to blank worksheet PDF")
-    ap.add_argument("--bank", type=str, default=str(ROOT / "data" / "route1_bank" / "personal_bank_labeled.jsonl"))
-    ap.add_argument("--out", type=str, default=str(ROOT / "outputs" / "Route1_AutoBank_Demo.ntb"))
-    ap.add_argument("--preview", type=str, default=str(ROOT / "outputs" / "Route1_AutoBank_Demo_p1.png"))
-    ap.add_argument("--seed", type=int, default=20261208)
+    ap.add_argument("--bank", type=str, default=str(ROOT / "data" / "penmark_card" / "personal_card.json"))
+    ap.add_argument("--out", type=str, default=str(ROOT / "outputs" / "Penmark_Card_Demo.ntb"))
+    ap.add_argument("--preview", type=str, default=str(ROOT / "outputs" / "Penmark_Card_Demo_p1.png"))
+    ap.add_argument("--seed", type=int, default=20261209)
     args = ap.parse_args()
 
     bank = LosslessPersonalBank(args.bank, seed=args.seed)

@@ -15,19 +15,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-ASCENDERS = set("bdfhlt0123456789SYLIM")
-DESCENDERS = set("gyp")
-TALL_OPS = set("∫")
+ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+DESCENDERS = set("gjpqy")
+TALL_OPS = set("∫∑")
 BRACKETS = set("()[]{}|")
+MATH_OPS = set("=+-<>≤≥≠±→⇒·*")
+PUNCT_LOW = set(".,")
+PUNCT_HIGH = set("'")
 
 SYMBOL_NAME_MAP = {
     "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
     "parenleft": "(", "parenright": ")", "bracketleft": "[", "bracketright": "]",
     "braceleft": "{", "braceright": "}", "prime": "'", "int": "∫", "infty": "∞",
-    "sum": "∑", "Rightarrow": "⇒", "cdot": "·", "bar": "|",
+    "sum": "∑", "Rightarrow": "⇒", "rightarrow": "→", "cdot": "·", "bar": "|",
+    "less": "<", "greater": ">", "leq": "≤", "geq": "≥", "neq": "≠", "pm": "±",
     "uni2112": "L", "uniE238": "L", "\ue238": "L", "uni2212": "-", "uni222B": "∫",
-    "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2032": "'", "uni00B7": "·",
-    "′": "'", "−": "-",
+    "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
+    "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
+    "′": "'", "−": "-", "∗": "*", "×": "x", "ℒ": "L",
 }
 
 
@@ -93,16 +98,28 @@ def transform_raw_bezier_stroke(
 class LosslessPersonalBank:
     """Multi-variant lossless Bezier glyph/word bank with size-matched sampling."""
 
-    def __init__(self, labeled_bank_jsonl: Optional[str] = None, seed: int = 20261208):
+    def __init__(self, labeled_bank_path: Optional[str] = None, seed: int = 20261208):
         self.rng = random.Random(seed)
         self.bank: Dict[str, List[Dict[str, Any]]] = {}
         self._last_id: Dict[str, str] = {}
-        if labeled_bank_jsonl and Path(labeled_bank_jsonl).exists():
-            self.load(labeled_bank_jsonl)
+        self.median_x_height: float = 11.0
+        if labeled_bank_path and Path(labeled_bank_path).exists():
+            self.load(labeled_bank_path)
 
     def load(self, path: str):
+        p = Path(path)
+        if p.suffix == ".json":
+            # Curated Penmark-style Virtual Handwriting Card (`personal_card.json`)
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            self.median_x_height = float(obj.get("median_x_height", 11.0))
+            for sym, variants in obj.get("symbols", {}).items():
+                if variants:
+                    self.bank[sym] = list(variants)
+            return
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
+                if not line.strip():
+                    continue
                 rec = json.loads(line)
                 lbl = rec.get("label")
                 if lbl and self._plausible_shape(lbl, rec):
@@ -142,73 +159,131 @@ class LosslessPersonalBank:
 
     def make_glyph_placer(
         self,
-        base_width: float = 0.5977,
-        scale_clamp: Tuple[float, float] = (0.55, 1.55),
+        base_width: float = 0.58,
+        scale_clamp: Tuple[float, float] = (0.48, 1.45),
         page_idx: int = 0,
     ):
         """
-        Returns a `glyph_placer(sym, gx, g_base_y, fs, adv, ymax, ymin, line_slope)`
-        compatible with `pdf_layout.layout_latex_line_with_backend`.
+        Penmark-grade typographic glyph placer:
+        Uses calibrated x-height / cap-height / descender / math-axis anchors and
+        non-repeating curated lossless Apple Pencil cubic-Bezier variants.
         """
         def _placer(sym: str, gx: float, g_base_y: float, fs: float, adv: float, ymax: float, ymin: float, line_slope: float):
             key = SYMBOL_NAME_MAP.get(sym, sym)
             if key not in self.bank:
-                # Case-insensitive fallback for rare uppercase/lowercase letters
                 if key.lower() in self.bank:
                     key = key.lower()
                 elif key.upper() in self.bank:
                     key = key.upper()
 
+            # Target visual height calibrated to font size `fs` (x-height ≈ 0.56 * fs, cap ≈ 0.84 * fs)
             if key in TALL_OPS:
-                target_h = fs * 1.48
+                target_h = fs * 1.55
             elif key in BRACKETS:
-                target_h = fs * 1.10
-            elif key in ASCENDERS or key.isupper():
-                target_h = fs * 0.85
+                target_h = fs * 1.12
+            elif key in ASCENDERS:
+                target_h = fs * 0.84
             elif key in DESCENDERS:
-                target_h = fs * 0.90
-            elif key in ("-", "=", "+"):
-                target_h = fs * 0.42
+                target_h = fs * 0.88
+            elif key in ("=", "≤", "≥", "≠", "±", "+", "→", "⇒"):
+                target_h = fs * 0.46
+            elif key in ("-",):
+                target_h = fs * 0.14
+            elif key in PUNCT_LOW or key in PUNCT_HIGH:
+                target_h = fs * 0.24
             else:
-                target_h = fs * 0.62
+                target_h = fs * 0.58
 
             chosen = self.pick_size_matched(key, target_h)
+            if chosen is None and key == "}" and "{" in self.bank:
+                # Mirror `{` horizontally to synthesize an exact-style `}`!
+                src = self.pick_size_matched("{", target_h)
+                if src is not None:
+                    x0, y0, x1, y1 = src["bb"]
+                    mx = 0.5 * (x0 + x1)
+                    mir_strokes = []
+                    for st in src["strokes"]:
+                        sox, soy = float(st["ox"]), float(st["oy"])
+                        new_ox = 2.0 * mx - sox
+                        new_segs = []
+                        for seg in st["segs"]:
+                            if seg[0] == "M":
+                                new_segs.append(["M", -seg[1], seg[2], seg[3]])
+                            elif seg[0] == "C":
+                                new_segs.append(["C", -seg[1], seg[2], -seg[3], seg[4], -seg[5], seg[6], seg[7]])
+                            elif seg[0] == "L":
+                                new_segs.append(["L", -seg[1], seg[2], seg[3]])
+                        mir_strokes.append({**st, "ox": new_ox, "oy": soy, "segs": new_segs})
+                    chosen = {**src, "strokes": mir_strokes}
+
             if chosen is None:
-                # Clean fallback stroke if symbol is missing from bank
+                # Clean native Apple-Pencil micro-strokes for tiny punctuation (',', '.', "'", '·')
+                stroke_w = base_width * min(1.0, max(0.76, fs / 14.5))
+                if key == "'":
+                    px = gx + 0.35 * adv
+                    py = g_base_y - 0.78 * fs
+                    pts = [(px + 0.8, py, 1.05), (px + 0.1, py + 2.4, 1.15), (px - 0.8, py + 4.8, 0.75)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w}], (px - 1.0, py, px + 1.0, py + 5.0)
+                if key == ",":
+                    px = gx + 0.40 * adv
+                    py = g_base_y - 1.2
+                    pts = [(px + 0.5, py, 1.10), (px + 0.1, py + 2.2, 1.15), (px - 1.1, py + 4.4, 0.70)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w}], (px - 1.2, py, px + 0.8, py + 4.6)
+                if key in (".", "·"):
+                    px = gx + 0.45 * adv
+                    py = g_base_y - (0.35 * fs if key == "·" else 1.5)
+                    pts = [(px - 0.6, py, 1.15), (px + 0.6, py + 0.5, 1.20), (px, py - 0.4, 0.90)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w}], (px - 1.0, py - 1.0, px + 1.0, py + 1.0)
                 x0 = gx + 1.0
                 x1 = gx + max(3.5, adv * 0.65)
                 ym = g_base_y - fs * 0.35
                 pts = [(x0, ym, 0.85), (0.5 * (x0 + x1), ym, 1.05), (x1, ym, 0.80)]
-                return [{"page": page_idx, "pts": pts, "width": base_width}], (x0, ym - 2.0, x1, ym + 2.0)
+                return [{"page": page_idx, "pts": pts, "width": stroke_w}], (x0, ym - 2.0, x1, ym + 2.0)
 
             x0, y0, x1, y1 = chosen["bb"]
-            src_w = max(2.0, float(x1 - x0))
-            src_h = max(2.0, float(y1 - y0))
+            src_w = max(1.5, float(x1 - x0))
+            src_h = max(1.5, float(y1 - y0))
             src_mx = 0.5 * (x0 + x1)
             src_my = 0.5 * (y0 + y1)
 
-            if key in ("-", "=", "+", ",", "."):
-                sc = min(max(fs * 0.52 / src_w, scale_clamp[0]), scale_clamp[1])
+            # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
+            if key in ("-", "=", "+", "→", "⇒"):
+                target_w = fs * (0.56 if key in ("-", "=", "+") else 0.85)
+                sc = min(max(target_w / src_w, scale_clamp[0]), scale_clamp[1])
+            elif key in PUNCT_LOW or key in PUNCT_HIGH:
+                sc = min(max(target_h / max(src_w, src_h), 0.45), 1.15)
             else:
-                sc = min(max(target_h / src_h, scale_clamp[0]), scale_clamp[1])
+                # Subtle natural per-glyph size variance (±4%)
+                sc = min(max((target_h * self.rng.uniform(0.96, 1.04)) / src_h, scale_clamp[0]), scale_clamp[1])
 
+            out_h = src_h * sc
             dst_mx = gx + 0.48 * adv
+            # Exact typographic vertical anchoring relative to `g_base_y`:
             if key in DESCENDERS:
-                dst_my = g_base_y - 0.30 * (src_h * sc)
-            elif key in ("-", "=", "+"):
-                dst_my = g_base_y - 0.36 * fs
-            elif key in (",", "."):
-                dst_my = g_base_y - 0.10 * fs
+                # Descender hangs ~32% below baseline, body sits on baseline
+                dst_my = g_base_y - 0.18 * out_h
+            elif key in TALL_OPS or key in BRACKETS:
+                # Centered on math axis (g_base_y - 0.34 * fs)
+                dst_my = g_base_y - 0.34 * fs
+            elif key in MATH_OPS:
+                dst_my = g_base_y - 0.34 * fs
+            elif key in PUNCT_LOW:
+                dst_my = g_base_y - 0.08 * fs
+            elif key in PUNCT_HIGH:
+                dst_my = g_base_y - 0.72 * fs
             else:
-                dst_my = g_base_y - 0.50 * (src_h * sc)
+                # Bottom of glyph rests cleanly on baseline (+ tiny ±0.4pt human jitter)
+                dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.35, 0.35)
 
-            rot = line_slope + self.rng.uniform(-0.045, 0.045)
+            rot = line_slope + self.rng.uniform(-0.032, 0.032)
+            # Subtle stroke width scaling for sub/superscripts so small indices stay crisp!
+            stroke_w = base_width * min(1.0, max(0.76, fs / 14.5))
             out_sts = []
             minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
             for st in chosen["strokes"]:
                 nst, sbb = transform_raw_bezier_stroke(
                     st, src_mx, src_my, dst_mx, dst_my, sc, rot,
-                    base_width=base_width, page_idx=page_idx,
+                    base_width=stroke_w, page_idx=page_idx,
                 )
                 if nst is not None:
                     out_sts.append(nst)
