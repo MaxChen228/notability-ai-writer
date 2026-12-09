@@ -488,7 +488,7 @@ def write_ntb(
     with zipfile.ZipFile(out_ntb_path, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("version", b"1")
         zf.writestr("noteBundle", note_bundle_bytes)
-        zf.writestr(f"assets/{sha512_hex}.pdf", pdf_bytes)
+        zf.writestr(f"assets/{sha512_hex}", pdf_bytes)
         zf.writestr("manifest.json", manifest_bytes)
         zf.writestr("thumbnail.png", thumbnail_png_bytes)
 
