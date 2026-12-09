@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔ∀∃")
-DESCENDERS = set("gjpqyρψηζχξμ")
-TALL_OPS = set("∫∑")
-BRACKETS = set("()[]{}|")
-MATH_OPS = set("=+-<>≤≥≠±→⇒·*×≈≡∝∈∉⊂∪∩⊥∥~")
-PUNCT_LOW = set(".,")
+ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔΠΘδ∀∃†□")
+DESCENDERS = set("gjpqyρψηζχξμ℘")
+TALL_OPS = set("∫∑∏")
+BRACKETS = set("()[]{}|‖")
+MATH_OPS = set("=+-<>≤≥≠±→⇒⇔·*×≈≡∝∈∉⊂⊆∪∩⊥∥~⊗⊕≪≫≻≺⪰⪯∖∴∵≅≃∅∘⋆∧⌣⋮")
+PUNCT_LOW = set(".,;")
 PUNCT_HIGH = set("'°")
 
 SYMBOL_NAME_MAP = {
@@ -367,28 +367,29 @@ class LosslessPersonalBank:
             key = SYMBOL_NAME_MAP.get(sym, sym)
             stroke_w = base_width * min(1.0, max(0.74, fs / 14.5))
 
-            # Compound STEM symbols built directly from the user's OWN lossless strokes!
-            if key == "‖" and "|" in self.bank:
-                s1, b1 = _placer("|", gx - 1.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
-                s2, b2 = _placer("|", gx + 2.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
-                return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
-            if key == "∬" and "∫" in self.bank:
-                s1, b1 = _placer("∫", gx - 2.0, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
-                s2, b2 = _placer("∫", gx + 4.5, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
-                return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
-            if key == "∮" and "∫" in self.bank:
-                s1, b1 = _placer("∫", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
-                cx, cy = 0.5 * (b1[0] + b1[2]), 0.5 * (b1[1] + b1[3])
-                rad = max(3.2, fs * 0.24)
-                ring = [(cx + rad * math.cos(2 * math.pi * k / 12), cy + rad * math.sin(2 * math.pi * k / 12), 0.95) for k in range(13)]
-                s1.append({"page": page_idx, "pts": ring, "width": stroke_w * 0.9})
-                return s1, (min(b1[0], cx - rad), b1[1], max(b1[2], cx + rad), b1[3])
-            if key == "ħ" and "h" in self.bank:
-                s1, b1 = _placer("h", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
-                bar_y = b1[1] + 0.28 * (b1[3] - b1[1])
-                bar = [(b1[0] - 1.0, bar_y + 1.0, 0.9), (b1[0] + 0.65 * (b1[2] - b1[0]), bar_y - 1.0, 1.0)]
-                s1.append({"page": page_idx, "pts": bar, "width": stroke_w * 0.9})
-                return s1, (min(b1[0], b1[0] - 1.0), b1[1], b1[2], b1[3])
+            # Compound STEM symbols & fallbacks — ONLY when the user's real 210-symbol card doesn't already have `key`!
+            if key not in self.bank:
+                if key == "‖" and "|" in self.bank:
+                    s1, b1 = _placer("|", gx - 1.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                    s2, b2 = _placer("|", gx + 2.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                    return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
+                if key == "∬" and "∫" in self.bank:
+                    s1, b1 = _placer("∫", gx - 2.0, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                    s2, b2 = _placer("∫", gx + 4.5, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                    return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
+                if key == "∮" and "∫" in self.bank:
+                    s1, b1 = _placer("∫", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                    cx, cy = 0.5 * (b1[0] + b1[2]), 0.5 * (b1[1] + b1[3])
+                    rad = max(3.2, fs * 0.24)
+                    ring = [(cx + rad * math.cos(2 * math.pi * k / 12), cy + rad * math.sin(2 * math.pi * k / 12), 0.95) for k in range(13)]
+                    s1.append({"page": page_idx, "pts": ring, "width": stroke_w * 0.9})
+                    return s1, (min(b1[0], cx - rad), b1[1], max(b1[2], cx + rad), b1[3])
+                if key == "ħ" and "h" in self.bank:
+                    s1, b1 = _placer("h", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                    bar_y = b1[1] + 0.28 * (b1[3] - b1[1])
+                    bar = [(b1[0] - 1.0, bar_y + 1.0, 0.9), (b1[0] + 0.65 * (b1[2] - b1[0]), bar_y - 1.0, 1.0)]
+                    s1.append({"page": page_idx, "pts": bar, "width": stroke_w * 0.9})
+                    return s1, (min(b1[0], b1[0] - 1.0), b1[1], b1[2], b1[3])
             if key == "\u20d7":  # \vec{x} combining right arrow placed cleanly above host letter
                 ay = g_base_y - 0.88 * fs
                 x0, x1 = gx - 1.5, gx + max(6.5, fs * 0.52)
@@ -399,7 +400,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": head, "width": stroke_w * 0.85},
                 ], (x0, ay - 2.0, x1, ay + 2.0)
 
-            if key == "∏":  # \prod (3 crisp strokes matching user's pen width!)
+            if key == "∏" and key not in self.bank:  # \prod fallback
                 x0, x1 = gx + 1.5, gx + max(9.5, fs * 0.72)
                 yt, yb = g_base_y - 0.85 * fs, g_base_y + 0.10 * fs
                 top = [(x0 - 1.0, yt, 0.95), (0.5 * (x0 + x1), yt, 1.05), (x1 + 1.0, yt, 0.95)]
@@ -410,7 +411,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": l_leg, "width": stroke_w},
                     {"page": page_idx, "pts": r_leg, "width": stroke_w},
                 ], (x0 - 1.0, yt - 1.0, x1 + 1.0, yb + 1.0)
-            if key == "†":  # \dagger
+            if key == "†" and key not in self.bank:  # \dagger
                 cx = gx + 0.45 * adv
                 yt, yb = g_base_y - 0.80 * fs, g_base_y + 0.05 * fs
                 ym = yt + 0.32 * (yb - yt)
@@ -419,7 +420,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": [(cx, yt, 0.95), (cx, yb, 1.05)], "width": stroke_w * 0.9},
                     {"page": page_idx, "pts": [(cx - w * 0.5, ym, 0.9), (cx + w * 0.5, ym, 0.95)], "width": stroke_w * 0.9},
                 ], (cx - w * 0.5, yt, cx + w * 0.5, yb)
-            if key == "∧":  # \wedge
+            if key == "∧" and key not in self.bank:  # \wedge
                 cx = gx + 0.5 * adv
                 yt, yb = g_base_y - 0.58 * fs, g_base_y - 0.08 * fs
                 w = max(5.5, fs * 0.42)
@@ -427,7 +428,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.95), (cx, yt, 1.05)], "width": stroke_w},
                     {"page": page_idx, "pts": [(cx, yt, 1.05), (cx + w * 0.5, yb, 0.95)], "width": stroke_w},
                 ], (cx - w * 0.5, yt, cx + w * 0.5, yb)
-            if key == "⌣":  # \smile (cup product)
+            if key == "⌣" and key not in self.bank:  # \smile (cup product)
                 cx = gx + 0.5 * adv
                 yt, yb = g_base_y - 0.48 * fs, g_base_y - 0.14 * fs
                 w = max(6.0, fs * 0.48)
@@ -450,7 +451,7 @@ class LosslessPersonalBank:
                     for k in range(3)
                 ]
                 return sts, (x0 - 0.6, y0 - 1.0, x0 + 2 * dx + 0.6, y0 + 2 * dy + 1.0)
-            if key == "⋮":  # \vdots
+            if key == "⋮" and key not in self.bank:  # \vdots
                 cx, y0 = gx + 0.45 * adv, g_base_y - 0.78 * fs
                 dy = max(3.2, fs * 0.28)
                 sts = [
@@ -458,7 +459,7 @@ class LosslessPersonalBank:
                     for k in range(3)
                 ]
                 return sts, (cx - 0.8, y0 - 1.0, cx + 0.8, y0 + 2 * dy + 1.0)
-            if key == "Π":  # uppercase \Pi
+            if key == "Π" and key not in self.bank:  # uppercase \Pi
                 x0, x1 = gx + 1.2, gx + max(8.5, fs * 0.64)
                 yt, yb = g_base_y - 0.78 * fs, g_base_y
                 return [
@@ -466,7 +467,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": [(x0 + 1.2, yt, 1.0), (x0 + 1.0, yb, 1.04)], "width": stroke_w},
                     {"page": page_idx, "pts": [(x1 - 1.2, yt, 1.0), (x1 - 1.0, yb, 1.04)], "width": stroke_w},
                 ], (x0 - 0.8, yt - 0.8, x1 + 0.8, yb + 0.5)
-            if key == "Θ":  # uppercase \Theta
+            if key == "Θ" and key not in self.bank:  # uppercase \Theta
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.40 * fs
                 rx, ry = max(3.8, fs * 0.30), max(4.8, fs * 0.38)
                 oval = [(cx + rx * math.cos(2 * math.pi * k / 14), cy + ry * math.sin(2 * math.pi * k / 14), 0.98) for k in range(15)]
@@ -475,7 +476,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": oval, "width": stroke_w},
                     {"page": page_idx, "pts": bar, "width": stroke_w * 0.92},
                 ], (cx - rx, cy - ry, cx + rx, cy + ry)
-            if key == "℘":  # Weierstrass \wp
+            if key == "℘" and key not in self.bank:  # Weierstrass \wp
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.32 * fs
                 r = max(3.2, fs * 0.25)
                 pts = [
@@ -485,7 +486,7 @@ class LosslessPersonalBank:
                     (cx + r * 0.4, cy + r * 0.7, 0.98), (cx - r * 0.2, cy + r * 0.5, 0.85),
                 ]
                 return [{"page": page_idx, "pts": pts, "width": stroke_w}], (cx - r * 1.2, cy - r * 1.2, cx + r * 1.1, cy + r * 1.4)
-            if key in ("⊗", "⊕"):  # \otimes / \oplus
+            if key in ("⊗", "⊕") and key not in self.bank:  # \otimes / \oplus
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 r = max(4.0, fs * 0.30)
                 ring = [(cx + r * math.cos(2 * math.pi * k / 14), cy + r * math.sin(2 * math.pi * k / 14), 0.96) for k in range(15)]
@@ -501,7 +502,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": s1, "width": stroke_w * 0.9},
                     {"page": page_idx, "pts": s2, "width": stroke_w * 0.9},
                 ], (cx - r, cy - r, cx + r, cy + r)
-            if key in ("≪", "≫"):  # \ll / \gg
+            if key in ("≪", "≫") and key not in self.bank:  # \ll / \gg
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 w, h = max(4.2, fs * 0.32), max(3.6, fs * 0.28)
                 sgn = -1.0 if key == "≪" else 1.0
@@ -510,7 +511,7 @@ class LosslessPersonalBank:
                     sts.append({"page": page_idx, "pts": [(cx + off - sgn * w * 0.5, cy - h, 0.92), (cx + off + sgn * w * 0.5, cy, 1.05)], "width": stroke_w})
                     sts.append({"page": page_idx, "pts": [(cx + off + sgn * w * 0.5, cy, 1.05), (cx + off - sgn * w * 0.5, cy + h, 0.92)], "width": stroke_w})
                 return sts, (cx - 2.2 - w * 0.5, cy - h, cx + 2.2 + w * 0.5, cy + h)
-            if key in ("≻", "≺", "⪰", "⪯"):  # \succ / \prec / \succeq / \preceq
+            if key in ("≻", "≺", "⪰", "⪯") and key not in self.bank:  # \succ / \prec / \succeq / \preceq
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.36 * fs
                 w, h = max(5.2, fs * 0.40), max(3.4, fs * 0.26)
                 sgn = 1.0 if key in ("≻", "⪰") else -1.0
@@ -522,11 +523,11 @@ class LosslessPersonalBank:
                     yb = cy + h + 2.6
                     sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.95), (cx + w * 0.5, yb, 0.95)], "width": stroke_w})
                 return sts, (cx - w * 0.5, cy - h, cx + w * 0.5, yb + 0.5)
-            if key == "∖":  # \setminus
+            if key == "∖" and key not in self.bank:  # \setminus
                 x0, x1 = gx + 1.5, gx + max(5.5, fs * 0.42)
                 yt, yb = g_base_y - 0.72 * fs, g_base_y + 0.08 * fs
                 return [{"page": page_idx, "pts": [(x0, yt, 0.92), (0.5 * (x0 + x1), 0.5 * (yt + yb), 1.04), (x1, yb, 0.92)], "width": stroke_w}], (x0, yt, x1, yb)
-            if key == "⇔":  # \iff / \Leftrightarrow
+            if key == "⇔" and key not in self.bank:  # \iff / \Leftrightarrow
                 x0, x1 = gx + 1.0, gx + max(11.5, fs * 0.90)
                 cy = g_base_y - 0.34 * fs
                 g = max(1.6, fs * 0.12)
@@ -536,7 +537,7 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": [(x0 + 3.2, cy - g - 1.8, 0.9), (x0, cy, 1.05), (x0 + 3.2, cy + g + 1.8, 0.9)], "width": stroke_w * 0.9},
                     {"page": page_idx, "pts": [(x1 - 3.2, cy - g - 1.8, 0.9), (x1, cy, 1.05), (x1 - 3.2, cy + g + 1.8, 0.9)], "width": stroke_w * 0.9},
                 ], (x0, cy - g - 2.0, x1, cy + g + 2.0)
-            if key == "□":  # d'Alembertian \Box
+            if key == "□" and key not in self.bank:  # d'Alembertian \Box
                 x0, y0 = gx + 1.2, g_base_y - 0.68 * fs
                 s = max(6.5, fs * 0.52)
                 return [
@@ -545,13 +546,13 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": [(x0 + s, y0 + s, 0.95), (x0, y0 + s, 0.95)], "width": stroke_w},
                     {"page": page_idx, "pts": [(x0, y0 + s, 0.95), (x0, y0, 0.95)], "width": stroke_w},
                 ], (x0, y0, x0 + s, y0 + s)
-            if key in ("∴", "∵"):  # \therefore / \because
+            if key in ("∴", "∵") and key not in self.bank:  # \therefore / \because
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 d = max(2.6, fs * 0.21)
                 coords = [(cx, cy - d), (cx - d, cy + d), (cx + d, cy + d)] if key == "∴" else [(cx - d, cy - d), (cx + d, cy - d), (cx, cy + d)]
                 sts = [{"page": page_idx, "pts": [(px - 0.5, py, 1.12), (px + 0.5, py + 0.3, 1.12)], "width": stroke_w} for px, py in coords]
                 return sts, (cx - d - 0.8, cy - d - 0.8, cx + d + 0.8, cy + d + 0.8)
-            if key in ("≅", "≃"):  # \cong / \simeq
+            if key in ("≅", "≃") and key not in self.bank:  # \cong / \simeq
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 w = max(7.0, fs * 0.56)
                 ty = cy - 2.4
@@ -562,18 +563,18 @@ class LosslessPersonalBank:
                     yb = cy + 3.0
                     sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.96), (cx + w * 0.5, yb, 0.96)], "width": stroke_w})
                 return sts, (cx - w * 0.5, ty - 1.2, cx + w * 0.5, yb + 0.8)
-            if key == "⊆":  # \subseteq
+            if key == "⊆" and key not in self.bank:  # \subseteq
                 s1, b1 = _placer("⊂", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
                 yb = b1[3] + 2.2
                 s1.append({"page": page_idx, "pts": [(b1[0], yb, 0.95), (b1[2], yb, 0.95)], "width": stroke_w})
                 return s1, (b1[0], b1[1], b1[2], yb + 0.6)
-            if key == "∅":  # \emptyset
+            if key == "∅" and key not in self.bank:  # \emptyset
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.36 * fs
                 r = max(3.6, fs * 0.28)
                 ring = [(cx + r * math.cos(2 * math.pi * k / 12), cy + r * math.sin(2 * math.pi * k / 12), 0.98) for k in range(13)]
                 sl = [(cx - r * 1.15, cy + r * 1.15, 0.92), (cx + r * 1.15, cy - r * 1.15, 0.96)]
                 return [{"page": page_idx, "pts": ring, "width": stroke_w}, {"page": page_idx, "pts": sl, "width": stroke_w}], (cx - r * 1.2, cy - r * 1.2, cx + r * 1.2, cy + r * 1.2)
-            if key == "∘":  # \circ
+            if key == "∘" and key not in self.bank:  # \circ
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 r = max(2.0, fs * 0.16)
                 ring = [(cx + r * math.cos(2 * math.pi * k / 10), cy + r * math.sin(2 * math.pi * k / 10), 0.98) for k in range(11)]
@@ -595,7 +596,7 @@ class LosslessPersonalBank:
                 ]
                 xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
                 return [{"page": page_idx, "pts": pts, "width": stroke_w}], (min(xs), min(ys), max(xs), max(ys))
-            if key == "⋆":  # \star
+            if key == "⋆" and key not in self.bank:  # \star
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 r = max(2.8, fs * 0.22)
                 sts = [
@@ -613,7 +614,7 @@ class LosslessPersonalBank:
                 ]
                 s1.append({"page": page_idx, "pts": sl, "width": stroke_w * 0.92})
                 return s1, (b1[0] - 1.2, b1[1] - 1.2, b1[2] + 1.4, b1[3] + 1.2)
-            if key == ";":  # semicolon: dot above comma (using user's real comma if available!)
+            if key == ";" and key not in self.bank:  # semicolon fallback
                 s_c, b_c = _placer(",", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
                 cx = 0.5 * (b_c[0] + b_c[2]) + self.rng.uniform(-0.3, 0.3)
                 dy_dot = g_base_y - 0.36 * fs

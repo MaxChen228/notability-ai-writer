@@ -357,8 +357,10 @@ class TeXBoxRenderer:
         self.rng = rng
         self.page_idx = page_idx
         self.base_fs = base_fs
-        # Multi-char ligatures available in the user's personal card (longest first!)
-        self.ligatures = sorted([k for k in bank.bank.keys() if len(k) >= 2], key=len, reverse=True)
+        # Separate math ligatures (used in math mode) vs English prose ligatures (used in \text{...})!
+        _math_lig_set = {"sin", "cos", "tan", "sec", "lim", "exp", "log", "det", "ln", "dx", "dt", "dy", "du", "dv", "mod"}
+        self.ligatures = sorted([k for k in bank.bank.keys() if k in _math_lig_set], key=len, reverse=True)
+        self.english_ligatures = sorted([k for k in bank.bank.keys() if len(k) >= 2 and k.isalpha() and k.islower()], key=len, reverse=True)
 
     def _render_symbol(self, sym: str, fs: float) -> Box:
         # Keep prime `'` crisp and legible (never double-shrunk to a microscopic 2pt speck!)
@@ -1110,25 +1112,36 @@ class TeXBoxRenderer:
                 cur_x += word_gap + self.rng.uniform(-0.3, 0.4)
             i = 0
             while i < len(word):
-                ch = word[i]
-                # Plain English capital 'L' (avoid calligraphic Laplace ℒ in prose!)
-                if ch == "L" and len(word) >= 2 and any(c.islower() for c in word):
-                    h = fs * 0.82
-                    w = fs * 0.48
-                    v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.4, 0.4), 0.0, self.rng, bow_amp=0.45, wob_amp=0.18, n_pts=6)
-                    h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.4, 0.4), self.rng, bow_amp=0.35, wob_amp=0.15, n_pts=5)
-                    cb = Box(
-                        [{"page": self.page_idx, "pts": v_st, "width": 0.54}, {"page": self.page_idx, "pts": h_st, "width": 0.54}],
-                        min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
-                    )
+                # Greedily fuse the user's real 10x English ligatures (ing, the, and, ion, for, mod, th, he, in, er, ...)
+                matched_lig = None
+                for lig in self.english_ligatures:
+                    if word.startswith(lig, i):
+                        matched_lig = lig
+                        break
+                if matched_lig is not None:
+                    cb = self._render_ligature(matched_lig, fs)
+                    step = len(matched_lig)
                 else:
-                    cb = self._render_symbol(ch, fs)
+                    ch = word[i]
+                    step = 1
+                    # Plain English capital 'L' (avoid calligraphic Laplace ℒ in prose!)
+                    if ch == "L" and len(word) >= 2 and any(c.islower() for c in word):
+                        h = fs * 0.82
+                        w = fs * 0.48
+                        v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.4, 0.4), 0.0, self.rng, bow_amp=0.45, wob_amp=0.18, n_pts=6)
+                        h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.4, 0.4), self.rng, bow_amp=0.35, wob_amp=0.15, n_pts=5)
+                        cb = Box(
+                            [{"page": self.page_idx, "pts": v_st, "width": 0.54}, {"page": self.page_idx, "pts": h_st, "width": 0.54}],
+                            min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
+                        )
+                    else:
+                        cb = self._render_symbol(ch, fs)
                 if out_boxes and i > 0:
-                    cur_x += 1.55 + self.rng.uniform(-0.20, 0.25)
+                    cur_x += 1.45 + self.rng.uniform(-0.18, 0.22)
                 bs = cb.shifted(cur_x - cb.minx, 0.0)
                 out_boxes.append(bs)
                 cur_x = bs.maxx
-                i += 1
+                i += step
 
         if not out_boxes:
             return Box([], 0, -fs * 0.5, cur_x, 0)
