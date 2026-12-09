@@ -88,13 +88,85 @@ _mt_parser = Parser()
 _mt_fonts = StixFonts(FontProperties(size=18.0), LoadFlags.NO_HINTING)
 
 
-def shift_stroke_x(st: Dict[str, Any], dx: float) -> Dict[str, Any]:
-    if abs(dx) < 1e-4:
+def shift_stroke_xy(st: Dict[str, Any], dx: float, dy: float = 0.0) -> Dict[str, Any]:
+    if abs(dx) < 1e-4 and abs(dy) < 1e-4:
         return st
     if "raw_bezier" in st:
         ox, oy, cmds = st["raw_bezier"]
-        return {**st, "raw_bezier": (ox + dx, oy, cmds)}
-    return {**st, "pts": [(x + dx, y, w) for x, y, w in st["pts"]]}
+        return {**st, "raw_bezier": (ox + dx, oy + dy, cmds)}
+    return {**st, "pts": [(x + dx, y + dy, w) for x, y, w in st["pts"]]}
+
+
+def shift_stroke_x(st: Dict[str, Any], dx: float) -> Dict[str, Any]:
+    return shift_stroke_xy(st, dx, 0.0)
+
+
+def _shift_item(item: Dict[str, Any], dx: float, dy: float = 0.0):
+    if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+        return
+    item["strokes"] = [shift_stroke_xy(s, dx, dy) for s in item["strokes"]]
+    item["bb"][0] += dx
+    item["bb"][2] += dx
+    item["bb"][1] += dy
+    item["bb"][3] += dy
+
+
+def _union_bb(items: List[Dict[str, Any]]) -> List[float]:
+    return [
+        min(it["bb"][0] for it in items),
+        min(it["bb"][1] for it in items),
+        max(it["bb"][2] for it in items),
+        max(it["bb"][3] for it in items),
+    ]
+
+
+def _sweep_items_collision_free(items: List[Dict[str, Any]], min_gap: float = 2.0):
+    """
+    Left-to-right collision sweep:
+      - Vertically stacked limits (same x_key column within 3.5pt, e.g. _0^\\infty):
+        separate VERTICALLY so upper & lower limits never collide.
+      - Horizontally sequential glyphs / rigid fraction blocks:
+        enforce >= `min_gap` pt (+ extra operator breathing room around =, +, -, =>)
+        whenever vertical bands overlap.
+    """
+    if len(items) <= 1:
+        return
+    WIDE_OPS = {"=", "⇒", "→", "≤", "≥", "≠", "<", ">"}
+    MED_OPS = {"+", "-", "±"}
+    items.sort(key=lambda it: (it["x_key"], it["bb"][1]))
+    cum_shift = 0.0
+    for i, item in enumerate(items):
+        if cum_shift > 0:
+            _shift_item(item, cum_shift, 0.0)
+        extra_x = 0.0
+        cur_sym = item.get("sym", "")
+        for prev in items[max(0, i - 10):i]:
+            prev_sym = prev.get("sym", "")
+            # Check if intentionally vertically stacked at same x column (e.g. integral/bracket limits)
+            if not item.get("is_block") and not prev.get("is_block") and abs(item["x_key"] - prev["x_key"]) <= 3.5:
+                y_ov = min(item["bb"][3], prev["bb"][3]) - max(item["bb"][1], prev["bb"][1])
+                if y_ov > -2.5:
+                    if item["bb"][1] >= prev["bb"][1]:
+                        _shift_item(item, 0.0, (prev["bb"][3] + 3.0) - item["bb"][1])
+                    else:
+                        _shift_item(item, 0.0, (prev["bb"][1] - 3.0) - item["bb"][3])
+                continue
+            y_ov = min(item["bb"][3], prev["bb"][3]) - max(item["bb"][1], prev["bb"][1])
+            min_h = min(item["bb"][3] - item["bb"][1], prev["bb"][3] - prev["bb"][1])
+            if y_ov > 0.10 * max(1.0, min_h):
+                gap = min_gap
+                if cur_sym in WIDE_OPS or prev_sym in WIDE_OPS:
+                    gap = max(gap, 4.8)
+                elif cur_sym in MED_OPS or prev_sym in MED_OPS:
+                    gap = max(gap, 3.0)
+                elif item.get("is_block") or prev.get("is_block"):
+                    gap = max(gap, 3.5)
+                needed = (prev["bb"][2] + gap) - item["bb"][0]
+                if needed > extra_x:
+                    extra_x = needed
+        if extra_x > 0:
+            _shift_item(item, extra_x, 0.0)
+            cum_shift += extra_x
 
 
 def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random) -> List[Tuple[float, float, float]]:
@@ -165,49 +237,113 @@ def layout_latex_line_with_backend(
         sts, bb = glyph_placer(sym, gx, g_base_y, fs, adv, info.metrics.ymax, info.metrics.ymin, line_slope)
         for s in sts:
             s["page"] = page_idx
-        placed.append({"x_key": ox_s, "strokes": sts, "bb": list(bb)})
+        placed.append({
+            "x_key": ox_s, "y_key": oy - box.height, "sym": sym,
+            "strokes": sts, "bb": list(bb), "is_block": False,
+        })
 
-    # Collision-free horizontal sweep
-    placed.sort(key=lambda it: it["x_key"])
-    cum_shift = 0.0
-    for i, item in enumerate(placed):
-        if cum_shift > 0:
-            item["strokes"] = [shift_stroke_x(s, cum_shift) for s in item["strokes"]]
-            item["bb"][0] += cum_shift; item["bb"][2] += cum_shift
-        extra = 0.0
-        for prev in placed[max(0, i - 4):i]:
-            y_ov = min(item["bb"][3], prev["bb"][3]) - max(item["bb"][1], prev["bb"][1])
-            min_h = min(item["bb"][3] - item["bb"][1], prev["bb"][3] - prev["bb"][1])
-            if y_ov > 0.25 * max(1.0, min_h):
-                needed = (prev["bb"][2] + 1.6) - item["bb"][0]
-                if needed > extra:
-                    extra = needed
-        if extra > 0:
-            item["strokes"] = [shift_stroke_x(s, extra) for s in item["strokes"]]
-            item["bb"][0] += extra; item["bb"][2] += extra
-            cum_shift += extra
+    # Rigid-body 2D fraction assembly:
+    # Separate each fraction's numerator & denominator, sweep each independently, enforce guaranteed
+    # vertical clearance above/below the fraction bar, center both over the bar, then bundle as 1 atomic block!
+    frac_rects = [
+        (rx1, ry1, rx2, ry2)
+        for (rx1, ry1, rx2, ry2) in shipped.rects
+        if (rx2 - rx1) >= 4.0 and abs(ry2 - ry1) <= 3.5
+    ]
+    frac_rects.sort(key=lambda r: (r[2] - r[0]))  # inner fractions first if nested
+
+    used = set()
+    mainline_blocks: List[Dict[str, Any]] = []
+    for rx1, ry1, rx2, ry2 in frac_rects:
+        x1_s, x2_s = rx1 * x_spread, rx2 * x_spread
+        bar_cx_s = 0.5 * (x1_s + x2_s)
+        bar_y_local = 0.5 * (ry1 + ry2) - box.height
+        bar_drift = bar_cx_s * math.tan(line_slope) + wave_amp * math.sin(bar_cx_s * wave_freq + wave_phase)
+        bar_y_abs = baseline_y + bar_y_local + bar_drift
+
+        num_items, den_items = [], []
+        for idx, it in enumerate(placed):
+            if idx in used:
+                continue
+            # Strictly inside the fraction bar's horizontal span (never capture outer closing `}` / `)`!)
+            if (x1_s - 1.2) <= it["x_key"] <= (x2_s - 0.5) and abs(it["y_key"] - bar_y_local) <= 36.0:
+                it_ymid = 0.5 * (it["bb"][1] + it["bb"][3])
+                if it_ymid < bar_y_abs:
+                    num_items.append(it)
+                else:
+                    den_items.append(it)
+                used.add(idx)
+
+        # Sweep numerator and denominator independently (never interleaving them!)
+        _sweep_items_collision_free(num_items, min_gap=1.8)
+        _sweep_items_collision_free(den_items, min_gap=1.8)
+
+        target_cx = start_x + bar_cx_s
+        num_w = den_w = 0.0
+        if num_items:
+            nbb = _union_bb(num_items)
+            num_w = nbb[2] - nbb[0]
+            # Center horizontally + guarantee >= 3.8pt vertical clearance ABOVE fraction bar
+            dx_n = target_cx - 0.5 * (nbb[0] + nbb[2])
+            dy_n = min(0.0, (bar_y_abs - 3.8) - nbb[3])
+            for it in num_items:
+                _shift_item(it, dx_n, dy_n)
+
+        if den_items:
+            dbb = _union_bb(den_items)
+            den_w = dbb[2] - dbb[0]
+            # Center horizontally + guarantee >= 4.2pt vertical clearance BELOW fraction bar
+            dx_d = target_cx - 0.5 * (dbb[0] + dbb[2])
+            dy_d = max(0.0, (bar_y_abs + 4.2) - dbb[1])
+            for it in den_items:
+                _shift_item(it, dx_d, dy_d)
+
+        frac_w = max(num_w, den_w, x2_s - x1_s) + 6.5
+        fx1 = target_cx - 0.5 * frac_w
+        fx2 = target_cx + 0.5 * frac_w
+        d1 = (fx1 - start_x) * math.tan(line_slope)
+        d2 = (fx2 - start_x) * math.tan(line_slope)
+        bar_stroke = {
+            "page": page_idx,
+            "pts": synthesize_hand_rule(fx1, bar_y_abs + d1 - bar_drift * 0.2, fx2, bar_y_abs + d2 - bar_drift * 0.2, rng),
+            "width": 0.58,
+        }
+        block_items = num_items + den_items
+        block_strokes = [s for it in block_items for s in it["strokes"]] + [bar_stroke]
+        if block_items:
+            ubb = _union_bb(block_items)
+            ubb[0] = min(ubb[0], fx1)
+            ubb[2] = max(ubb[2], fx2)
+            ubb[1] = min(ubb[1], bar_y_abs - 2.0)
+            ubb[3] = max(ubb[3], bar_y_abs + 2.0)
+        else:
+            ubb = [fx1, bar_y_abs - 2.0, fx2, bar_y_abs + 2.0]
+        mainline_blocks.append({
+            "x_key": bar_cx_s,
+            "y_key": bar_y_local,
+            "strokes": block_strokes,
+            "bb": ubb,
+            "is_block": True,
+        })
+
+    # Add all non-fraction mainline glyphs
+    for idx, it in enumerate(placed):
+        if idx not in used:
+            mainline_blocks.append(it)
+
+    # Final collision-free horizontal sweep across mainline glyphs & rigid fraction blocks
+    _sweep_items_collision_free(mainline_blocks, min_gap=2.0)
 
     all_strokes = []
     minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
-    for item in placed:
+    for item in mainline_blocks:
         all_strokes.extend(item["strokes"])
         minx = min(minx, item["bb"][0]); miny = min(miny, item["bb"][1])
         maxx = max(maxx, item["bb"][2]); maxy = max(maxy, item["bb"][3])
 
-    for rx1, ry1, rx2, ry2 in shipped.rects:
-        x1_s, x2_s = rx1 * x_spread, rx2 * x_spread
-        frac_items = [it for it in placed if (x1_s - 4.0) <= it["x_key"] <= (x2_s + 4.0)]
-        fx1 = (min(it["bb"][0] for it in frac_items) - 3.0) if frac_items else (start_x + x1_s - 2.0)
-        fx2 = (max(it["bb"][2] for it in frac_items) + 3.0) if frac_items else (start_x + x2_s + 2.0)
-        mid_y = baseline_y + (0.5 * (ry1 + ry2) - box.height)
-        d1 = x1_s * math.tan(line_slope) + wave_amp * math.sin(x1_s * wave_freq + wave_phase)
-        d2 = x2_s * math.tan(line_slope) + wave_amp * math.sin(x2_s * wave_freq + wave_phase)
-        all_strokes.append({"page": page_idx, "pts": synthesize_hand_rule(fx1, mid_y + d1, fx2, mid_y + d2, rng), "width": 0.5977})
-        minx = min(minx, fx1); maxx = max(maxx, fx2)
-
     if box_final and minx < maxx:
         for pts in synthesize_answer_box(minx, miny, maxx, maxy, rng):
-            all_strokes.append({"page": page_idx, "pts": pts, "width": 0.5977})
+            all_strokes.append({"page": page_idx, "pts": pts, "width": 0.58})
             maxx = max(maxx, max(p[0] for p in pts))
 
     # Post-sweep right-margin safety auto-fit

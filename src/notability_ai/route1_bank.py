@@ -159,8 +159,8 @@ class LosslessPersonalBank:
 
     def make_glyph_placer(
         self,
-        base_width: float = 0.58,
-        scale_clamp: Tuple[float, float] = (0.48, 1.45),
+        base_width: float = 0.56,
+        scale_clamp: Tuple[float, float] = (0.28, 1.45),
         page_idx: int = 0,
     ):
         """
