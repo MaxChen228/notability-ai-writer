@@ -244,36 +244,37 @@ class LosslessPersonalBank:
             src_w = max(1.5, float(x1 - x0))
             src_h = max(1.5, float(y1 - y0))
             src_mx = 0.5 * (x0 + x1)
-            src_my = 0.5 * (y0 + y1)
 
-            # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
-            if key in ("-", "=", "+", "→", "⇒"):
-                target_w = fs * (0.56 if key in ("-", "=", "+") else 0.85)
-                sc = min(max(target_w / src_w, scale_clamp[0]), scale_clamp[1])
-            elif key in PUNCT_LOW or key in PUNCT_HIGH:
-                sc = min(max(target_h / max(src_w, src_h), 0.45), 1.15)
+            if "y_baseline" in chosen and "x_height_guide" in chosen:
+                # Hand-filled 10x template: use EXACT physical 4-line guide baseline & uniform x-height scale!
+                xh_guide = max(4.0, float(chosen["x_height_guide"]))
+                sc = min(max((fs * 0.58 * self.rng.uniform(0.96, 1.04)) / xh_guide, scale_clamp[0]), scale_clamp[1])
+                src_my = float(chosen["y_baseline"])
+                dst_mx = gx + 0.48 * adv
+                dst_my = g_base_y + self.rng.uniform(-0.30, 0.30)
             else:
-                # Subtle natural per-glyph size variance (±4%)
-                sc = min(max((target_h * self.rng.uniform(0.96, 1.04)) / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (y0 + y1)
+                # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
+                if key in ("-", "=", "+", "→", "⇒"):
+                    target_w = fs * (0.56 if key in ("-", "=", "+") else 0.85)
+                    sc = min(max(target_w / src_w, scale_clamp[0]), scale_clamp[1])
+                elif key in PUNCT_LOW or key in PUNCT_HIGH:
+                    sc = min(max(target_h / max(src_w, src_h), 0.45), 1.15)
+                else:
+                    sc = min(max((target_h * self.rng.uniform(0.96, 1.04)) / src_h, scale_clamp[0]), scale_clamp[1])
 
-            out_h = src_h * sc
-            dst_mx = gx + 0.48 * adv
-            # Exact typographic vertical anchoring relative to `g_base_y`:
-            if key in DESCENDERS:
-                # Descender hangs ~32% below baseline, body sits on baseline
-                dst_my = g_base_y - 0.18 * out_h
-            elif key in TALL_OPS or key in BRACKETS:
-                # Centered on math axis (g_base_y - 0.34 * fs)
-                dst_my = g_base_y - 0.34 * fs
-            elif key in MATH_OPS:
-                dst_my = g_base_y - 0.34 * fs
-            elif key in PUNCT_LOW:
-                dst_my = g_base_y - 0.08 * fs
-            elif key in PUNCT_HIGH:
-                dst_my = g_base_y - 0.72 * fs
-            else:
-                # Bottom of glyph rests cleanly on baseline (+ tiny ±0.4pt human jitter)
-                dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.35, 0.35)
+                out_h = src_h * sc
+                dst_mx = gx + 0.48 * adv
+                if key in DESCENDERS:
+                    dst_my = g_base_y - 0.18 * out_h
+                elif key in TALL_OPS or key in BRACKETS or key in MATH_OPS:
+                    dst_my = g_base_y - 0.34 * fs
+                elif key in PUNCT_LOW:
+                    dst_my = g_base_y - 0.08 * fs
+                elif key in PUNCT_HIGH:
+                    dst_my = g_base_y - 0.72 * fs
+                else:
+                    dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.35, 0.35)
 
             rot = line_slope + self.rng.uniform(-0.032, 0.032)
             # Subtle stroke width scaling for sub/superscripts so small indices stay crisp!
