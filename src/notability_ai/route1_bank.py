@@ -164,7 +164,7 @@ class LosslessPersonalBank:
     def make_glyph_placer(
         self,
         base_width: float = 0.56,
-        scale_clamp: Tuple[float, float] = (0.28, 1.45),
+        scale_clamp: Tuple[float, float] = (0.14, 1.45),
         page_idx: int = 0,
     ):
         """
@@ -207,6 +207,100 @@ class LosslessPersonalBank:
                     {"page": page_idx, "pts": shaft, "width": stroke_w * 0.85},
                     {"page": page_idx, "pts": head, "width": stroke_w * 0.85},
                 ], (x0, ay - 2.0, x1, ay + 2.0)
+
+            if key == "∏":  # \prod (3 crisp strokes matching user's pen width!)
+                x0, x1 = gx + 1.5, gx + max(9.5, fs * 0.72)
+                yt, yb = g_base_y - 0.85 * fs, g_base_y + 0.10 * fs
+                top = [(x0 - 1.0, yt, 0.95), (0.5 * (x0 + x1), yt, 1.05), (x1 + 1.0, yt, 0.95)]
+                l_leg = [(x0 + 1.5, yt, 1.0), (x0 + 1.5, yb, 1.05)]
+                r_leg = [(x1 - 1.5, yt, 1.0), (x1 - 1.5, yb, 1.05)]
+                return [
+                    {"page": page_idx, "pts": top, "width": stroke_w},
+                    {"page": page_idx, "pts": l_leg, "width": stroke_w},
+                    {"page": page_idx, "pts": r_leg, "width": stroke_w},
+                ], (x0 - 1.0, yt - 1.0, x1 + 1.0, yb + 1.0)
+            if key == "†":  # \dagger
+                cx = gx + 0.45 * adv
+                yt, yb = g_base_y - 0.80 * fs, g_base_y + 0.05 * fs
+                ym = yt + 0.32 * (yb - yt)
+                w = max(4.5, fs * 0.34)
+                return [
+                    {"page": page_idx, "pts": [(cx, yt, 0.95), (cx, yb, 1.05)], "width": stroke_w * 0.9},
+                    {"page": page_idx, "pts": [(cx - w * 0.5, ym, 0.9), (cx + w * 0.5, ym, 0.95)], "width": stroke_w * 0.9},
+                ], (cx - w * 0.5, yt, cx + w * 0.5, yb)
+            if key == "∧":  # \wedge
+                cx = gx + 0.5 * adv
+                yt, yb = g_base_y - 0.58 * fs, g_base_y - 0.08 * fs
+                w = max(5.5, fs * 0.42)
+                return [
+                    {"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.95), (cx, yt, 1.05)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(cx, yt, 1.05), (cx + w * 0.5, yb, 0.95)], "width": stroke_w},
+                ], (cx - w * 0.5, yt, cx + w * 0.5, yb)
+            if key == "⌣":  # \smile (cup product)
+                cx = gx + 0.5 * adv
+                yt, yb = g_base_y - 0.48 * fs, g_base_y - 0.14 * fs
+                w = max(6.0, fs * 0.48)
+                pts = [(cx - w * 0.5, yt, 0.9), (cx - w * 0.25, yb, 1.05), (cx, yb + 0.6, 1.1), (cx + w * 0.25, yb, 1.05), (cx + w * 0.5, yt, 0.9)]
+                return [{"page": page_idx, "pts": pts, "width": stroke_w}], (cx - w * 0.5, yt, cx + w * 0.5, yb + 1.0)
+            if key in ("…", "⋯"):  # \dots / \cdots
+                ym = g_base_y - (0.34 * fs if key == "⋯" else 0.08 * fs)
+                x0 = gx + 1.0
+                d = max(3.5, fs * 0.28)
+                sts = [
+                    {"page": page_idx, "pts": [(x0 + k * d - 0.4, ym, 1.1), (x0 + k * d + 0.4, ym + 0.3, 1.1)], "width": stroke_w}
+                    for k in range(3)
+                ]
+                return sts, (x0 - 0.6, ym - 1.0, x0 + 2 * d + 0.6, ym + 1.0)
+            if key == "⋱":  # \ddots
+                x0, y0 = gx + 1.0, g_base_y - 0.68 * fs
+                dx, dy = max(3.5, fs * 0.28), max(2.8, fs * 0.24)
+                sts = [
+                    {"page": page_idx, "pts": [(x0 + k * dx - 0.4, y0 + k * dy, 1.1), (x0 + k * dx + 0.4, y0 + k * dy + 0.3, 1.1)], "width": stroke_w}
+                    for k in range(3)
+                ]
+                return sts, (x0 - 0.6, y0 - 1.0, x0 + 2 * dx + 0.6, y0 + 2 * dy + 1.0)
+            if key == "\ue0f0":  # Feynman slash \not{\partial}
+                s1, b1 = _placer("∂", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                sl = [
+                    (b1[0] - 1.2, b1[3] + 1.2, 0.85),
+                    (0.5 * (b1[0] + b1[2]) + self.rng.uniform(-0.4, 0.4), 0.5 * (b1[1] + b1[3]) + self.rng.uniform(-0.4, 0.4), 1.02),
+                    (b1[2] + 1.4, b1[1] - 1.2, 0.88),
+                ]
+                s1.append({"page": page_idx, "pts": sl, "width": stroke_w * 0.92})
+                return s1, (b1[0] - 1.2, b1[1] - 1.2, b1[2] + 1.4, b1[3] + 1.2)
+            if key == ";":  # semicolon: dot above comma (using user's real comma if available!)
+                s_c, b_c = _placer(",", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                cx = 0.5 * (b_c[0] + b_c[2]) + self.rng.uniform(-0.3, 0.3)
+                dy_dot = g_base_y - 0.36 * fs
+                dot_st = {"page": page_idx, "pts": [(cx - 0.5, dy_dot, 1.1), (cx + 0.5, dy_dot + 0.4, 1.15), (cx, dy_dot - 0.3, 0.9)], "width": stroke_w}
+                return [dot_st] + s_c, (min(b_c[0], cx - 0.8), min(b_c[1], dy_dot - 0.8), max(b_c[2], cx + 0.8), b_c[3])
+            if key in ("¯", "˙", "¨", "^", "~"):  # combining bar / dot / ddot / hat / tilde
+                cx, ay = gx + 0.45 * adv, g_base_y - 0.85 * fs
+                w = max(5.8, fs * 0.46)
+                if key == "¯":
+                    t_j = self.rng.uniform(-0.5, 0.5)
+                    pts = [(cx - w * 0.5, ay + t_j, 0.88), (cx, ay - 0.3, 1.0), (cx + w * 0.5, ay - t_j, 0.88)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.88}], (cx - w * 0.5, ay - 1.5, cx + w * 0.5, ay + 1.5)
+                if key == "˙":
+                    pts = [(cx - 0.5, ay, 1.15), (cx + 0.5, ay + 0.4, 1.15)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.9}], (cx - 1.0, ay - 1.0, cx + 1.0, ay + 1.0)
+                if key == "¨":
+                    d1 = [(cx - 2.0, ay, 1.12), (cx - 1.3, ay + 0.3, 1.12)]
+                    d2 = [(cx + 1.3, ay, 1.12), (cx + 2.0, ay + 0.3, 1.12)]
+                    return [
+                        {"page": page_idx, "pts": d1, "width": stroke_w * 0.9},
+                        {"page": page_idx, "pts": d2, "width": stroke_w * 0.9},
+                    ], (cx - 2.4, ay - 1.0, cx + 2.4, ay + 1.0)
+                if key == "^":
+                    # Two crisp hand-drawn strokes meeting at a sharp caret peak so Schneider Bezier never flattens it!
+                    s_l = [(cx - w * 0.46, ay + 2.2, 0.85), (cx - w * 0.22, ay + 0.5, 0.98), (cx, ay - 1.4, 1.08)]
+                    s_r = [(cx, ay - 1.4, 1.08), (cx + w * 0.22, ay + 0.5, 0.98), (cx + w * 0.46, ay + 2.2, 0.85)]
+                    return [
+                        {"page": page_idx, "pts": s_l, "width": stroke_w * 0.9},
+                        {"page": page_idx, "pts": s_r, "width": stroke_w * 0.9},
+                    ], (cx - w * 0.48, ay - 1.6, cx + w * 0.48, ay + 2.4)
+                pts = [(cx - w * 0.5, ay + 1.0, 0.88), (cx - w * 0.17, ay - 1.1, 1.02), (cx + w * 0.17, ay + 1.1, 1.02), (cx + w * 0.5, ay - 1.0, 0.88)]
+                return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.88}], (cx - w * 0.5, ay - 1.5, cx + w * 0.5, ay + 2.2)
 
             if key not in self.bank:
                 if key.lower() in self.bank:

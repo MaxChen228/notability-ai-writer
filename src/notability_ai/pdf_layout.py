@@ -176,14 +176,34 @@ def _sweep_items_collision_free(items: List[Dict[str, Any]], min_gap: float = 2.
 
 
 def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random) -> List[Tuple[float, float, float]]:
-    n = max(5, int(math.hypot(x2 - x1, y2 - y1) / 5.0))
-    bow = rng.uniform(-1.0, 1.0)
-    tilt = rng.uniform(-0.7, 0.7)
+    """Organic hand-drawn straight-ish stroke (fraction bar, radical overbar, underline) with wrist arc & subtle hand tremor."""
+    dx, dy = x2 - x1, y2 - y1
+    length = max(1.0, math.hypot(dx, dy))
+    nx, ny = -dy / length, dx / length  # unit normal
+    n = max(7, min(28, int(length / 5.5)))
+    # Natural human horizontal wrist arc + slight upward-right tilt bias + gentle 2-harmonic tremor
+    bow = rng.uniform(-1.35, 1.35) * min(1.8, max(0.75, length / 55.0))
+    tilt = rng.uniform(-1.6, 1.1) * min(1.5, max(0.70, length / 65.0))
+    wob_a = rng.uniform(0.28, 0.68) * min(1.4, max(0.7, length / 60.0))
+    wob_f = rng.uniform(1.8, 3.1)
+    wob_p = rng.uniform(0.0, 2.0 * math.pi)
+    # Slight asymmetric start/end overshoot in x
+    sx = rng.uniform(-0.8, 0.8)
+    ex = rng.uniform(-0.8, 1.1)
     pts = []
     for i in range(n + 1):
         t = i / n
-        w = 0.68 + 0.65 * math.sin(math.pi * (0.15 + 0.7 * t))
-        pts.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t + bow * math.sin(math.pi * t) + tilt * (t - 0.5), w))
+        # Smooth organic perpendicular offset
+        perp = (
+            bow * math.sin(math.pi * t)
+            + tilt * (t - 0.5)
+            + wob_a * math.sin(wob_f * math.pi * t + wob_p) * math.sin(math.pi * t)
+        )
+        px = x1 + sx * (1.0 - t) + (dx + ex) * t + nx * perp
+        py = y1 + dy * t + ny * perp
+        # Natural pen-down -> firm middle -> tapered lift-off pressure
+        w = 0.62 + 0.58 * math.sin(math.pi * (0.12 + 0.76 * t)) + rng.uniform(-0.04, 0.04)
+        pts.append((px, py, max(0.45, w)))
     return pts
 
 
@@ -193,13 +213,7 @@ def synthesize_answer_box(x0: float, y0: float, x1: float, y1: float, rng: rando
     out = []
     for i in range(4):
         p0, p1 = corners[i], corners[i + 1]
-        bow = rng.uniform(-0.9, 0.9)
-        pts = []
-        for k in range(9):
-            t = k / 8
-            w = 0.70 + 0.55 * math.sin(math.pi * (0.15 + 0.7 * t))
-            pts.append((p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t + bow * math.sin(math.pi * t), w))
-        out.append(pts)
+        out.append(synthesize_hand_rule(p0[0], p0[1], p1[0], p1[1], rng))
     return out
 
 
