@@ -269,10 +269,19 @@ class LosslessPersonalBank:
         for pi in range(len(norm_parents)):
             norm_parents[pi].sort(key=lambda pts: (sum(p[1] for p in pts) / len(pts), sum(p[0] for p in pts) / len(pts)))
 
-        # Verify stroke-by-stroke spatial centroid proximity AND direction compatibility!
+        # Verify stroke-by-stroke spatial centroid proximity, direction compatibility, AND sharp-corner preservation!
+        # If any parent stroke has a sharp corner (< 125 deg, e.g. 7, 2, z, M, W, E, Σ), skip 16-pt Catmull-Rom
+        # resampling so we keep 100% razor-sharp lossless Bezier corners (via elastic micro-warp instead)!
         max_dim = max(w0, h0, 8.0)
         for si in range(k_strokes):
             s0 = norm_parents[0][si]
+            # Sharp-corner detector on primary parent stroke
+            for ui in range(2, len(s0) - 2):
+                ax, ay = s0[ui][0] - s0[ui - 2][0], s0[ui][1] - s0[ui - 2][1]
+                bx, by = s0[ui + 2][0] - s0[ui][0], s0[ui + 2][1] - s0[ui][1]
+                na, nb = math.hypot(ax, ay), math.hypot(bx, by)
+                if na > 1.2 and nb > 1.2 and (ax * bx + ay * by) / (na * nb) < 0.35:
+                    return None
             c0x = sum(p[0] for p in s0) / len(s0)
             c0y = sum(p[1] for p in s0) / len(s0)
             v0x, v0y = s0[-1][0] - s0[0][0], s0[-1][1] - s0[0][1]

@@ -11,6 +11,7 @@ Outputs:
   - outputs/Boss_100_Diagnostics.json    (parse errors, fallback symbols, stroke counts)
 """
 import json
+import math
 import random
 import subprocess
 import sys
@@ -122,36 +123,90 @@ def _scale_and_center_strokes(strokes: List[Dict[str, Any]], bb, target_rect: fi
     return out, sf
 
 
-def _draw_strokes_vector_pdf(page: fitz.Page, strokes: List[Dict[str, Any]], ink_color=(0.06, 0.08, 0.14)):
+def _sample_stroke_for_ribbon(st: Dict[str, Any]) -> List[tuple]:
+    """Sample a stroke (raw_bezier or pts) into dense (x, y, half_width) points reflecting true Apple Pencil pressure!"""
+    base_w = max(0.32, float(st.get("width", 0.56)) * 0.85)
+    pts = []
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        cx, cy, cw = ox, oy, 1.0
+        for c in cmds:
+            op = c[0]
+            if op == "M":
+                cx, cy = ox + c[1], oy + c[2]
+                cw = max(0.35, min(2.2, float(c[3]) if len(c) > 3 else 1.0))
+                pts.append((cx, cy, base_w * cw))
+            elif op == "C":
+                x1, y1 = ox + c[1], oy + c[2]
+                x2, y2 = ox + c[3], oy + c[4]
+                x3, y3 = ox + c[5], oy + c[6]
+                w3 = max(0.35, min(2.2, float(c[7]) if len(c) > 7 else 1.0))
+                for k in range(1, 5):
+                    t = k / 4.0
+                    u = 1.0 - t
+                    px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
+                    py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+                    pw = cw + (w3 - cw) * t
+                    pts.append((px, py, base_w * pw))
+                cx, cy, cw = x3, y3, w3
+            elif op == "L":
+                x1, y1 = ox + c[1], oy + c[2]
+                w1 = max(0.35, min(2.2, float(c[3]) if len(c) > 3 else 1.0))
+                pts.append((x1, y1, base_w * w1))
+                cx, cy, cw = x1, y1, w1
+    elif "pts" in st:
+        for p in st["pts"]:
+            pw = max(0.35, min(2.2, float(p[2]) if len(p) > 2 else 1.0))
+            pts.append((float(p[0]), float(p[1]), base_w * pw))
+    return pts
+
+
+def _draw_strokes_vector_pdf(page: fitz.Page, strokes: List[Dict[str, Any]], ink_color=(0.05, 0.07, 0.13)):
+    """Render every stroke as a true variable-width filled polygon ribbon reflecting Apple Pencil pressure!"""
     shape = page.new_shape()
     for st in strokes:
-        w = max(0.50, float(st.get("width", 0.56)) * 1.55)
-        if "raw_bezier" in st:
-            ox, oy, cmds = st["raw_bezier"]
-            cur = None
-            drew = False
-            for c in cmds:
-                op = c[0]
-                if op == "M":
-                    cur = fitz.Point(ox + c[1], oy + c[2])
-                elif op == "C" and cur is not None:
-                    p1 = fitz.Point(ox + c[1], oy + c[2])
-                    p2 = fitz.Point(ox + c[3], oy + c[4])
-                    p3 = fitz.Point(ox + c[5], oy + c[6])
-                    shape.draw_bezier(cur, p1, p2, p3)
-                    cur = p3
-                    drew = True
-                elif op == "L" and cur is not None:
-                    p1 = fitz.Point(ox + c[1], oy + c[2])
-                    shape.draw_line(cur, p1)
-                    cur = p1
-                    drew = True
-            if drew:
-                shape.finish(color=ink_color, width=w, lineCap=1, closePath=False)
-        elif "pts" in st and len(st["pts"]) >= 2:
-            pts = [fitz.Point(p[0], p[1]) for p in st["pts"]]
-            shape.draw_polyline(pts)
-            shape.finish(color=ink_color, width=w, lineCap=1, closePath=False)
+        pts = _sample_stroke_for_ribbon(st)
+        if not pts:
+            continue
+        if len(pts) == 1:
+            x, y, r = pts[0]
+            shape.draw_circle(fitz.Point(x, y), max(0.45, r))
+            shape.finish(color=None, fill=ink_color)
+            continue
+        # Deduplicate zero-length consecutive points
+        clean = [pts[0]]
+        for p in pts[1:]:
+            if math.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > 0.08:
+                clean.append(p)
+        if len(clean) < 2:
+            x, y, r = clean[0]
+            shape.draw_circle(fitz.Point(x, y), max(0.45, r))
+            shape.finish(color=None, fill=ink_color)
+            continue
+
+        left_side = []
+        right_side = []
+        n = len(clean)
+        for i, (x, y, r) in enumerate(clean):
+            if i == 0:
+                dx, dy = clean[1][0] - x, clean[1][1] - y
+            elif i == n - 1:
+                dx, dy = x - clean[n - 2][0], y - clean[n - 2][1]
+            else:
+                dx, dy = clean[i + 1][0] - clean[i - 1][0], clean[i + 1][1] - clean[i - 1][1]
+            L = max(1e-5, math.hypot(dx, dy))
+            nx, ny = -dy / L, dx / L
+            left_side.append(fitz.Point(x + nx * r, y + ny * r))
+            right_side.append(fitz.Point(x - nx * r, y - ny * r))
+
+        poly = left_side + list(reversed(right_side))
+        shape.draw_polyline(poly)
+        shape.finish(color=None, fill=ink_color, closePath=True)
+        # Soft rounded start/end caps
+        shape.draw_circle(fitz.Point(clean[0][0], clean[0][1]), clean[0][2])
+        shape.finish(color=None, fill=ink_color)
+        shape.draw_circle(fitz.Point(clean[-1][0], clean[-1][1]), clean[-1][2])
+        shape.finish(color=None, fill=ink_color)
     shape.commit()
 
 

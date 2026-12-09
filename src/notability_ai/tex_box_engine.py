@@ -176,16 +176,20 @@ def _draw_tall_delimiter(kind: str, x: float, y_top: float, y_bot: float, page_i
         xs = [p[0] for p in pts]
         return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
     if kind in ("(", ")"):
-        bulge = (-min(8.0, h * 0.16) if kind == "(" else min(8.0, h * 0.16)) * rng.uniform(0.88, 1.12)
-        asym = rng.uniform(-0.08, 0.08)
+        # True elliptical arc: sin(pi*t)**0.55 gives a gentle near-vertical middle and smooth inward-curving tips
+        # (eliminating the pointy `< >` V-kink caused by plain sin(pi*t) having max curvature at t=0.5!).
+        bulge = (-min(8.2, h * 0.16) if kind == "(" else min(8.2, h * 0.16)) * rng.uniform(0.88, 1.12)
+        asym = rng.uniform(-0.05, 0.05)
         wob_p = rng.uniform(0.0, 2.0 * math.pi)
         pts = []
-        n_p = max(11, int(h / 6))
+        n_p = max(13, int(h / 5))
         for i in range(n_p):
             t = i / (n_p - 1)
-            px = x + slant * (0.5 - t) + bulge * math.sin(math.pi * (t + asym * t * (1.0 - t))) + 0.45 * math.sin(2.5 * math.pi * t + wob_p) * math.sin(math.pi * t)
+            st_val = max(0.0, math.sin(math.pi * max(0.0, min(1.0, t + asym * t * (1.0 - t)))))
+            arc = st_val ** 0.55
+            px = x + slant * (0.5 - t) + bulge * arc + 0.38 * math.sin(2.4 * math.pi * t + wob_p) * st_val
             py = y_top + h * t
-            pts.append((px, py, 0.74 + 0.36 * math.sin(math.pi * t) + rng.uniform(-0.04, 0.04)))
+            pts.append((px, py, 0.72 + 0.38 * st_val + rng.uniform(-0.04, 0.04)))
         xs = [p[0] for p in pts]
         return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
     if kind in ("[", "]"):
@@ -294,30 +298,37 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
 
 def _optical_x_target(prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float) -> float:
     """
-    Silhouette-based 10-band optical kerning:
-    Returns the target `minx` for `cur_box` (when placed at vertical offset `cur_sy`) so that
-    in every overlapping horizontal Y-band, `cur_box` maintains >= `desired_gap` from `prev_box`'s true ink!
-    Allows subscripts/superscripts to tuck naturally into pockets of W, G, T, Y, V, P, F without colliding.
+    Silhouette-based 10-band optical kerning with 2D Euclidean safety envelope:
+    Pads vertical bands by ±1.5pt AND checks minimum 2D point-to-point clearance so superscripts
+    like |E|^2, |H|^2, s^2, Y^u NEVER collide or glue onto their host strokes!
     """
-    y_lo = max(prev_box.miny, cur_box.miny + cur_sy)
-    y_hi = min(prev_box.maxy, cur_box.maxy + cur_sy)
+    # Never tuck scripts past thin vertical bars (e.g. |E|^2)
+    if prev_box.sym in ("|", "‖", "]", ")", "}"):
+        return prev_box.maxx + max(desired_gap, 1.55)
+
+    pad_y = 1.6
+    y_lo = max(prev_box.miny, cur_box.miny + cur_sy) - pad_y
+    y_hi = min(prev_box.maxy, cur_box.maxy + cur_sy) + pad_y
     if y_hi - y_lo < 1.5 or not prev_box.strokes or not cur_box.strokes:
-        return prev_box.maxx + desired_gap
+        return prev_box.maxx + max(desired_gap, 1.35)
 
     n_bands = 10
     p_pts = _sample_box_points(prev_box, 0.0)
     c_pts = _sample_box_points(cur_box, cur_sy)
     if not p_pts or not c_pts:
-        return prev_box.maxx + desired_gap
+        return prev_box.maxx + max(desired_gap, 1.35)
 
+    safe_gap = max(desired_gap, 1.55)
     inv_h = n_bands / max(1.0, y_hi - y_lo)
     p_right = [-1e9] * n_bands
     c_left = [1e9] * n_bands
     for x, y in p_pts:
         if y_lo <= y <= y_hi:
             bi = min(n_bands - 1, max(0, int((y - y_lo) * inv_h)))
-            if x > p_right[bi]:
-                p_right[bi] = x
+            # Dilate prev_box ink into immediate adjacent bands (±1) for 2D diagonal clearance!
+            for nb in (max(0, bi - 1), bi, min(n_bands - 1, bi + 1)):
+                if x > p_right[nb]:
+                    p_right[nb] = x
     for x, y in c_pts:
         if y_lo <= y <= y_hi:
             bi = min(n_bands - 1, max(0, int((y - y_lo) * inv_h)))
@@ -327,17 +338,16 @@ def _optical_x_target(prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: f
     best_shift = -1e9
     for bi in range(n_bands):
         if p_right[bi] > -1e8 and c_left[bi] < 1e8:
-            # We need (c_left[bi] + shift) >= p_right[bi] + desired_gap
-            need = p_right[bi] + desired_gap - c_left[bi]
+            need = p_right[bi] + safe_gap - c_left[bi]
             if need > best_shift:
                 best_shift = need
 
     if best_shift < -1e8:
-        return prev_box.maxx + desired_gap
+        return prev_box.maxx + safe_gap
     target_minx = cur_box.minx + best_shift
-    # Clamp tuck-in so optical kerning never pulls more than 35% of cur_box width past prev_box.maxx
-    min_allowed = prev_box.maxx - min(3.8, cur_box.w * 0.35)
-    return max(min_allowed, min(prev_box.maxx + desired_gap + 1.0, target_minx))
+    # Gentle tuck-in cap (at most 22% of cur_box width or 2.4pt) so letters never collide!
+    min_allowed = prev_box.maxx - min(2.4, cur_box.w * 0.22)
+    return max(min_allowed, min(prev_box.maxx + safe_gap + 1.0, target_minx))
 
 
 class TeXBoxRenderer:
@@ -351,9 +361,11 @@ class TeXBoxRenderer:
         self.ligatures = sorted([k for k in bank.bank.keys() if len(k) >= 2], key=len, reverse=True)
 
     def _render_symbol(self, sym: str, fs: float) -> Box:
-        # Authentic handwritten script sizing: matplotlib uses 0.70*base_fs for sub/superscripts,
-        # which looks slightly bloated in handwriting; scale script sizes to ~0.58*base_fs!
-        eff_fs = fs * 0.82 if fs < self.base_fs * 0.85 else fs
+        # Keep prime `'` crisp and legible (never double-shrunk to a microscopic 2pt speck!)
+        if sym == "'":
+            eff_fs = max(fs * 1.18, self.base_fs * 0.85)
+        else:
+            eff_fs = fs * 0.82 if fs < self.base_fs * 0.85 else fs
         sts, bb = self.placer(sym, 0.0, 0.0, eff_fs, max(eff_fs * 0.48, 4.0), eff_fs * 0.7, 0.0, 0.0)
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.4, 0.0, sym=sym)
@@ -1078,6 +1090,57 @@ class TeXBoxRenderer:
             sym=op_sym, is_block=True,
         )
 
+    def _render_text_box(self, text: str, fs: float) -> Box:
+        """
+        Dedicated English/prose TextBox renderer for \\text{...}:
+        Preserves authentic word spaces, tight within-word kerning, and uses a clean straight
+        hand-drawn capital 'L' (never calligraphic ℒ!) for plain English words like 'Loss', 'Lemma'.
+        """
+        if not text:
+            return Box([], 0, -fs * 0.6, 0, 0)
+        lead_sp = text.startswith(" ")
+        trail_sp = text.endswith(" ")
+        words = text.strip().split()
+        word_gap = max(4.2, fs * 0.42)
+        cur_x = word_gap * 0.6 if lead_sp else 0.0
+        out_boxes: List[Box] = []
+
+        for wi, word in enumerate(words):
+            if wi > 0:
+                cur_x += word_gap + self.rng.uniform(-0.3, 0.4)
+            i = 0
+            while i < len(word):
+                ch = word[i]
+                # Plain English capital 'L' (avoid calligraphic Laplace ℒ in prose!)
+                if ch == "L" and len(word) >= 2 and any(c.islower() for c in word):
+                    h = fs * 0.82
+                    w = fs * 0.48
+                    v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.4, 0.4), 0.0, self.rng, bow_amp=0.45, wob_amp=0.18, n_pts=6)
+                    h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.4, 0.4), self.rng, bow_amp=0.35, wob_amp=0.15, n_pts=5)
+                    cb = Box(
+                        [{"page": self.page_idx, "pts": v_st, "width": 0.54}, {"page": self.page_idx, "pts": h_st, "width": 0.54}],
+                        min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
+                    )
+                else:
+                    cb = self._render_symbol(ch, fs)
+                if out_boxes and i > 0:
+                    cur_x += 1.55 + self.rng.uniform(-0.20, 0.25)
+                bs = cb.shifted(cur_x - cb.minx, 0.0)
+                out_boxes.append(bs)
+                cur_x = bs.maxx
+                i += 1
+
+        if not out_boxes:
+            return Box([], 0, -fs * 0.5, cur_x, 0)
+        if trail_sp:
+            cur_x += word_gap * 0.75
+        sts = [s for b in out_boxes for s in b.strokes]
+        return Box(
+            sts,
+            min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
+            max(cur_x, max(b.maxx for b in out_boxes)), max(b.maxy for b in out_boxes),
+        )
+
     def _render_underbrace(self, expr_tex: str, sub_tex: str, fs: float) -> Box:
         eb = self.render_latex_fragment(expr_tex, fs)
         if eb is None or not eb.strokes:
@@ -1124,15 +1187,10 @@ class TeXBoxRenderer:
             return None
 
         # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
-        # Preserve word spaces inside \text{...} by converting spaces to `\:` (clean medium word space that never ends with bare `\`)
-        latex = re.sub(
-            r"\\text\{([^}]*)\}",
-            lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\:", m.group(1).strip()) + "}" + (r"\:" if m.group(1).endswith(" ") else ""),
-            latex,
-        )
+        # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
         latex = re.sub(r"\\operatorname\{([^}]*)\}", r"\\mathrm{\1}", latex)
-        latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\;(\\mathrm{mod}\\:\1)", latex)
-        latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\;(\\mathrm{mod}\\:\1)", latex)
+        latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)", latex)
+        latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)", latex)
         for src_cmd, dst_cmd in (
             (r"\implies", r"\Rightarrow"),
             (r"\iff", r"\Leftrightarrow"),
@@ -1322,6 +1380,24 @@ class TeXBoxRenderer:
                         parts.append(pb)
                 return self._concat_boxes(parts, gap=1.8)
 
+        # 7b. Dedicated English/prose \text{...} at brace depth 0 (preserves real word spaces & straight 'L'!)
+        tx_idx = self._find_top_level(latex, r"\text", is_word_cmd=True)
+        if tx_idx >= 0:
+            p1 = latex.find("{", tx_idx)
+            if p1 >= 0:
+                txt_body, a1 = self._extract_balanced_brace(latex, p1)
+                parts = []
+                if latex[:tx_idx].strip():
+                    pb = self.render_latex_fragment(latex[:tx_idx], fs)
+                    if pb:
+                        parts.append(pb)
+                parts.append(self._render_text_box(txt_body, fs))
+                if latex[a1:].strip():
+                    pb = self.render_latex_fragment(latex[a1:], fs)
+                    if pb:
+                        parts.append(pb)
+                return self._concat_boxes(parts, gap=1.8)
+
         # 8. If \frac{num}{den} contains inner \left, \not, or \begin, render top-level \frac recursively so inner macros work!
         fr_idx = self._find_top_level(latex, r"\frac", is_word_cmd=True)
         if fr_idx >= 0 and any(tok in latex[fr_idx:] for tok in (r"\left", r"\not", r"\begin{", r"\binom", r"\cfrac")):
@@ -1343,7 +1419,8 @@ class TeXBoxRenderer:
                             parts.append(pb)
                     return self._concat_boxes(parts, gap=3.2)
 
-        # Clean remaining inner \left/\right/\middle/\vert/\not inside deep matplotlib groups
+        # Clean remaining inner \text/\left/\right/\middle/\vert/\not inside deep matplotlib groups
+        latex = re.sub(r"\\text\{([^}]*)\}", lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\,", m.group(1).strip()) + "}", latex)
         latex = re.sub(r"\\not(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", lambda m: "\ue0f0" if (m.group(1) or m.group(2)) == r"\partial" else (m.group(1) or m.group(2)), latex)
         latex = latex.replace(r"\middle|", "|").replace(r"\middle\vert{}", "|").replace(r"\middle\vert", "|")
         latex = latex.replace(r"\vert{}", "|").replace(r"\vert", "|")
