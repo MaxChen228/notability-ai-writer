@@ -766,14 +766,14 @@ class LosslessPersonalBank:
                 elif key in DESCENDERS or any(c in DESCENDERS for c in key):
                     # Descenders (g, j, p, q, y, dy, exp, log) use the exact 4-line guide baseline!
                     src_my = float(chosen["y_baseline"])
-                    dst_my = g_base_y + self.rng.uniform(-0.25, 0.25)
+                    dst_my = g_base_y + self.rng.uniform(-0.20, 0.20)
                 else:
-                    # Non-descender letters, digits, ligatures:
-                    # Curved-bottom glyphs get a gentle natural baseline blend; flat-bottoms pin cleanly to y=0!
-                    if key in ("0", "o", "O", "c", "C", "s", "S", "e", "a", "u", "d", "b", "σ", "δ", "ω", "Φ", "Ω"):
-                        src_my = 0.72 * y1 + 0.28 * float(chosen["y_baseline"])
-                    else:
-                        src_my = y1
+                    # First-principles baseline anchoring:
+                    # If the user's stroke naturally dips BELOW the template's blue baseline (y1 >= yb, e.g. G, Q, R, T, L, J),
+                    # anchor to their exact written `y_baseline` so the letter's body sits dead-level with neighbors!
+                    # Only snap to ink bottom `y1` when a glyph floated above the baseline (y1 < yb, e.g. 8, u).
+                    yb = float(chosen["y_baseline"])
+                    src_my = yb if y1 >= yb else y1
                     dst_my = g_base_y + self.rng.uniform(-0.18, 0.18)
             else:
                 src_my = 0.5 * (y0 + y1)
