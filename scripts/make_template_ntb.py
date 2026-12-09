@@ -46,12 +46,14 @@ PAGE_W, PAGE_H = 612.0, 792.0  # Standard US Letter (pt)
 ROWS_PER_PAGE = 15
 COLS = 10
 
-MARGIN_L = 74.0
-MARGIN_R = 24.0
+MARGIN_L = 114.0     # [20..58] label | [60..110] Guide/Example box | [114..590] 10 writing boxes
+MARGIN_R = 22.0
 MARGIN_T = 56.0
 MARGIN_B = 26.0
 
-GRID_W = PAGE_W - MARGIN_L - MARGIN_R  # 514 pt -> 51.4 pt per box
+EX_X0, EX_X1 = 60.0, 108.0
+
+GRID_W = PAGE_W - MARGIN_L - MARGIN_R  # 476 pt -> 47.6 pt per box
 GRID_H = PAGE_H - MARGIN_T - MARGIN_B  # 710 pt -> 47.33 pt per row
 CELL_W = GRID_W / COLS
 ROW_H = GRID_H / ROWS_PER_PAGE
@@ -65,12 +67,18 @@ REL_BASE = 0.76      # Baseline (write directly on this line!)
 REL_DESC = 0.94      # Descender line
 
 
+def _draw_four_lines(page: fitz.Page, x0: float, x1: float, y_cap: float, y_xh: float, y_base: float, y_desc: float):
+    page.draw_line((x0 + 1.5, y_cap), (x1 - 1.5, y_cap), color=(0.88, 0.91, 0.96), width=0.4)
+    page.draw_line((x0 + 1.5, y_xh), (x1 - 1.5, y_xh), color=(0.86, 0.88, 0.92), width=0.4, dashes="[2 2] 0")
+    page.draw_line((x0 + 1.5, y_base), (x1 - 1.5, y_base), color=(0.62, 0.76, 0.95), width=0.65)
+    page.draw_line((x0 + 1.5, y_desc), (x1 - 1.5, y_desc), color=(0.90, 0.90, 0.93), width=0.35)
+
+
 def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 10):
     doc = fitz.open()
     n_pages = (len(SYMBOLS_ORDERED) + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE
 
     spec_cells = []
-    # Find a system font with clean Unicode math/Greek coverage on macOS
     unicode_font = None
     for fp in (
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -81,6 +89,12 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
             unicode_font = fp
             break
 
+    # Font size calibrated so cap-height ≈ BOX_H * (REL_BASE - REL_CAP) ≈ 22.3 pt -> fontsize ~ 30pt for Arial Unicode
+    # (Arial Unicode cap height is ~0.72 * fontsize, x-height is ~0.52 * fontsize)
+    GUIDE_FS_SINGLE = 28.5
+    GUIDE_FS_2CHAR = 21.0
+    GUIDE_FS_3CHAR = 15.5
+
     for pno in range(n_pages):
         page = doc.new_page(width=PAGE_W, height=PAGE_H)
         if unicode_font:
@@ -89,17 +103,18 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
 
         # Header
         page.insert_text(
-            (24, 28),
+            (20, 28),
             f"Personal Handwriting Template ({copies}x)  —  Page {pno + 1}/{n_pages}",
             fontsize=12.5, fontname=font_name, color=(0.12, 0.16, 0.28),
         )
         page.insert_text(
-            (24, 43),
-            "Write naturally with your usual Apple Pencil pen width on the solid blue baseline. Stay inside each box.",
+            (20, 43),
+            "Match the gray Example column's position relative to the 4 lines (solid blue = baseline). Stay inside each box.",
             fontsize=8.2, fontname="helv", color=(0.40, 0.44, 0.52),
         )
 
-        # Column headers 1..10
+        # Column headers: Ex + 1..10
+        page.insert_text((EX_X0 + 11, MARGIN_T - 4), "Example", fontsize=7.2, fontname="helv", color=(0.35, 0.45, 0.68))
         for c in range(copies):
             cx = MARGIN_L + (c + 0.5) * CELL_W
             page.insert_text((cx - 3.5, MARGIN_T - 4), str(c + 1), fontsize=7.5, fontname="helv", color=(0.55, 0.58, 0.65))
@@ -112,37 +127,48 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
             ry0 = MARGIN_T + r_local * ROW_H + BOX_PAD_Y
             ry1 = ry0 + BOX_H
 
-            # Left label cell
-            lbl_rect = fitz.Rect(24, ry0, MARGIN_L - 6, ry1)
+            # 1) Left label cell
+            lbl_rect = fitz.Rect(20, ry0, 56, ry1)
             page.draw_rect(lbl_rect, color=(0.82, 0.85, 0.90), fill=(0.95, 0.97, 1.0), width=0.6)
             sub = SYMBOL_SUBLABELS.get(sym, "")
-            fs_sym = 13.5 if len(sym) == 1 else (10.5 if len(sym) == 2 else 9.0)
-            y_sym = ry0 + BOX_H * (0.56 if sub else 0.65)
-            x_sym = 32 if len(sym) <= 2 else 28
+            fs_sym = 13.0 if len(sym) == 1 else (10.0 if len(sym) == 2 else 8.5)
+            y_sym = ry0 + BOX_H * (0.54 if sub else 0.64)
+            x_sym = 31 if len(sym) == 1 else (27 if len(sym) == 2 else 24)
             page.insert_text((x_sym, y_sym), sym, fontsize=fs_sym, fontname=font_name, color=(0.08, 0.18, 0.52))
             if sub:
-                page.insert_text((28, ry1 - 4.5), sub, fontsize=6.5, fontname="helv", color=(0.45, 0.50, 0.60))
+                page.insert_text((24, ry1 - 4.0), sub, fontsize=6.2, fontname="helv", color=(0.45, 0.50, 0.60))
 
             y_cap = ry0 + BOX_H * REL_CAP
             y_xh = ry0 + BOX_H * REL_X
             y_base = ry0 + BOX_H * REL_BASE
             y_desc = ry0 + BOX_H * REL_DESC
 
-            # Draw the 10 writing boxes + 4-line typographic guides
+            # 2) Dedicated Example / Alignment Guide column!
+            ex_rect = fitz.Rect(EX_X0, ry0, EX_X1, ry1)
+            page.draw_rect(ex_rect, color=(0.72, 0.78, 0.88), fill=(0.985, 0.99, 1.0), width=0.65)
+            _draw_four_lines(page, EX_X0, EX_X1, y_cap, y_xh, y_base, y_desc)
+
+            gfs = GUIDE_FS_SINGLE if len(sym) == 1 else (GUIDE_FS_2CHAR if len(sym) == 2 else GUIDE_FS_3CHAR)
+            if sym in ("∫", "∑", "√"):
+                gfs = 24.0
+                y_ex = y_base + 1.5
+            elif sym in ("=", "+", "-", "<", ">", "≤", "≥", "≠", "±", "→", "⇒", "·", "*"):
+                gfs = 22.0
+                y_ex = y_base - 1.5
+            else:
+                y_ex = y_base
+            # Center horizontally inside Example box
+            est_w = len(sym) * gfs * (0.52 if len(sym) > 1 else 0.56)
+            x_ex = max(EX_X0 + 3.0, 0.5 * (EX_X0 + EX_X1) - 0.5 * est_w)
+            page.insert_text((x_ex, y_ex), sym, fontsize=gfs, fontname=font_name, color=(0.68, 0.72, 0.78))
+
+            # 3) Draw the 10 writing boxes + identical 4-line typographic guides
             for c in range(copies):
                 bx0 = MARGIN_L + c * CELL_W
                 bx1 = bx0 + CELL_W
                 rect = fitz.Rect(bx0, ry0, bx1, ry1)
                 page.draw_rect(rect, color=(0.80, 0.82, 0.86), width=0.55)
-
-                # Cap-height (very faint)
-                page.draw_line((bx0 + 1.5, y_cap), (bx1 - 1.5, y_cap), color=(0.88, 0.91, 0.96), width=0.4)
-                # x-height (dashed faint gray)
-                page.draw_line((bx0 + 1.5, y_xh), (bx1 - 1.5, y_xh), color=(0.86, 0.88, 0.92), width=0.4, dashes="[2 2] 0")
-                # Baseline (clear soft blue — anchor!)
-                page.draw_line((bx0 + 1.5, y_base), (bx1 - 1.5, y_base), color=(0.62, 0.76, 0.95), width=0.65)
-                # Descender (very faint)
-                page.draw_line((bx0 + 1.5, y_desc), (bx1 - 1.5, y_desc), color=(0.90, 0.90, 0.93), width=0.35)
+                _draw_four_lines(page, bx0, bx1, y_cap, y_xh, y_base, y_desc)
 
                 spec_cells.append({
                     "page": pno,
@@ -158,7 +184,11 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
 
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     out_spec.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(out_pdf))
+    try:
+        doc.subset_fonts()
+    except Exception:
+        pass
+    doc.save(str(out_pdf), deflate=True, garbage=4)
     doc.close()
 
     spec = {
