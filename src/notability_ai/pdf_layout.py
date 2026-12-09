@@ -142,8 +142,14 @@ def _sweep_items_collision_free(items: List[Dict[str, Any]], min_gap: float = 2.
         cur_sym = item.get("sym", "")
         for prev in items[max(0, i - 10):i]:
             prev_sym = prev.get("sym", "")
-            # Check if intentionally vertically stacked at same x column (e.g. integral/bracket limits)
-            if not item.get("is_block") and not prev.get("is_block") and abs(item["x_key"] - prev["x_key"]) <= 3.5:
+            # Check if intentionally vertically stacked at same x column (e.g. integral/sum limits _0^\infty):
+            # MUST have genuinely different y_key (>= 5pt apart), NEVER normal same-line neighbors!
+            if (
+                not item.get("is_block")
+                and not prev.get("is_block")
+                and abs(item["x_key"] - prev["x_key"]) <= 3.5
+                and abs(item.get("y_key", 0.0) - prev.get("y_key", 0.0)) >= 5.0
+            ):
                 y_ov = min(item["bb"][3], prev["bb"][3]) - max(item["bb"][1], prev["bb"][1])
                 if y_ov > -2.5:
                     if item["bb"][1] >= prev["bb"][1]:
@@ -242,39 +248,114 @@ def layout_latex_line_with_backend(
             "strokes": sts, "bb": list(bb), "is_block": False,
         })
 
-    # Rigid-body 2D fraction assembly:
-    # Separate each fraction's numerator & denominator, sweep each independently, enforce guaranteed
-    # vertical clearance above/below the fraction bar, center both over the bar, then bundle as 1 atomic block!
-    frac_rects = [
+    # Attach combining accents (\vec -> U+20D7) strictly onto their host LETTER so they never latch onto `=` or `)`!
+    accents = [it for it in placed if it["sym"] == "\u20d7"]
+    non_accents = [it for it in placed if it["sym"] != "\u20d7"]
+    for acc in accents:
+        hosts = [
+            h for h in non_accents
+            if h["sym"].isalpha() and abs(h["x_key"] - acc["x_key"]) <= 18.0 and abs(h["y_key"] - acc["y_key"]) <= 12.0
+        ]
+        if hosts:
+            host = min(hosts, key=lambda h: abs(h["x_key"] - acc["x_key"]))
+            acx = 0.5 * (acc["bb"][0] + acc["bb"][2])
+            hcx = 0.5 * (host["bb"][0] + host["bb"][2])
+            _shift_item(acc, hcx - acx, (host["bb"][1] - 3.2) - acc["bb"][3])
+            host["strokes"].extend(acc["strokes"])
+            host["bb"] = [
+                min(host["bb"][0], acc["bb"][0]),
+                min(host["bb"][1], acc["bb"][1]),
+                max(host["bb"][2], acc["bb"][2]),
+                max(host["bb"][3], acc["bb"][3]),
+            ]
+        else:
+            non_accents.append(acc)
+    placed = non_accents
+
+    # Recursive Rigid-Body 2D Assembly for Nested Fractions & Square-Root Radicals!
+    # Processes narrowest horizontal bars first so inner fractions (e.g. v^2/c^2) become rigid blocks
+    # that are cleanly swallowed into outer radicals (\sqrt{1 - v^2/c^2}) and outer fractions!
+    h_rects = [
         (rx1, ry1, rx2, ry2)
         for (rx1, ry1, rx2, ry2) in shipped.rects
         if (rx2 - rx1) >= 4.0 and abs(ry2 - ry1) <= 3.5
     ]
-    frac_rects.sort(key=lambda r: (r[2] - r[0]))  # inner fractions first if nested
+    h_rects.sort(key=lambda r: (r[2] - r[0]))
 
-    used = set()
-    mainline_blocks: List[Dict[str, Any]] = []
-    for rx1, ry1, rx2, ry2 in frac_rects:
+    active_items: List[Dict[str, Any]] = list(placed)
+    for rx1, ry1, rx2, ry2 in h_rects:
         x1_s, x2_s = rx1 * x_spread, rx2 * x_spread
         bar_cx_s = 0.5 * (x1_s + x2_s)
         bar_y_local = 0.5 * (ry1 + ry2) - box.height
         bar_drift = bar_cx_s * math.tan(line_slope) + wave_amp * math.sin(bar_cx_s * wave_freq + wave_phase)
         bar_y_abs = baseline_y + bar_y_local + bar_drift
 
-        num_items, den_items = [], []
-        for idx, it in enumerate(placed):
-            if idx in used:
-                continue
-            # Strictly inside the fraction bar's horizontal span (never capture outer closing `}` / `)`!)
-            if (x1_s - 1.2) <= it["x_key"] <= (x2_s - 0.5) and abs(it["y_key"] - bar_y_local) <= 36.0:
+        # Check FIRST if this horizontal bar is a Square-Root Overbar (has a `√` glyph immediately to its left!)
+        sqrt_idx = None
+        for idx_it, it in enumerate(active_items):
+            sym_ch = it.get("sym", "")
+            is_sqrt_glyph = (sym_ch == "√") or (ord(sym_ch[0]) >= 0xE000 if sym_ch else False)
+            if is_sqrt_glyph and (x1_s - 22.0) <= it["x_key"] <= (x1_s + 3.0) and abs(it["y_key"] - bar_y_local) <= 36.0:
+                sqrt_idx = idx_it
+                break
+
+        if sqrt_idx is not None:
+            sqrt_item = active_items.pop(sqrt_idx)
+            den_items, remaining = [], []
+            for it in active_items:
                 it_ymid = 0.5 * (it["bb"][1] + it["bb"][3])
-                if it_ymid < bar_y_abs:
+                # Radicand is strictly BELOW the overbar and inside [x1_s, x2_s] (never steal numerator above!)
+                if (x1_s - 2.0) <= it["x_key"] <= (x2_s + 1.0) and bar_y_abs <= it_ymid <= (bar_y_abs + 48.0):
+                    den_items.append(it)
+                else:
+                    remaining.append(it)
+            if den_items:
+                _sweep_items_collision_free(den_items, min_gap=1.8)
+                rbb = _union_bb(den_items)
+                rad_top = rbb[1] - 3.8
+                rad_bot = rbb[3] + 1.0
+                rad_left = rbb[0] - 2.5
+                rad_right = rbb[2] + 3.5
+                hook_w = max(7.5, min(12.5, (rad_bot - rad_top) * 0.42))
+                hx0 = rad_left - hook_w
+                hy_mid = rad_top + 0.58 * (rad_bot - rad_top)
+                sqrt_pts = [
+                    (hx0, hy_mid + 1.0, 0.85),
+                    (hx0 + 0.28 * hook_w, hy_mid - 0.5, 0.95),
+                    (hx0 + 0.58 * hook_w, rad_bot, 1.15),
+                    (rad_left, rad_top, 1.05),
+                    (0.5 * (rad_left + rad_right), rad_top - 0.4, 0.98),
+                    (rad_right, rad_top + 0.3, 0.85),
+                ]
+                rad_stroke = {"page": page_idx, "pts": sqrt_pts, "width": 0.58}
+                block_strokes = [rad_stroke] + [s for it in den_items for s in it["strokes"]]
+                ubb = [hx0, rad_top - 1.5, rad_right, rad_bot]
+                remaining.append({
+                    "x_key": 0.5 * (sqrt_item["x_key"] + x2_s),
+                    "y_key": 0.5 * (rbb[1] + rbb[3]) - baseline_y,
+                    "sym": "√",
+                    "strokes": block_strokes,
+                    "bb": ubb,
+                    "is_block": True,
+                })
+                active_items = remaining
+                continue
+            else:
+                active_items.append(sqrt_item)
+
+        # Standard / Nested Fraction Assembly
+        num_items, den_items, remaining = [], [], []
+        for it in active_items:
+            if (x1_s - 1.5) <= it["x_key"] <= (x2_s - 0.2) and abs(it["y_key"] - bar_y_local) <= 48.0:
+                # Use exact matplotlib y_key relative to bar_y_local (immune to ascender/descender height!)
+                if it["y_key"] < bar_y_local:
                     num_items.append(it)
                 else:
                     den_items.append(it)
-                used.add(idx)
+            else:
+                remaining.append(it)
 
-        # Sweep numerator and denominator independently (never interleaving them!)
+        # Standard / Nested Fraction Assembly
         _sweep_items_collision_free(num_items, min_gap=1.8)
         _sweep_items_collision_free(den_items, min_gap=1.8)
 
@@ -283,7 +364,6 @@ def layout_latex_line_with_backend(
         if num_items:
             nbb = _union_bb(num_items)
             num_w = nbb[2] - nbb[0]
-            # Center horizontally + guarantee >= 3.8pt vertical clearance ABOVE fraction bar
             dx_n = target_cx - 0.5 * (nbb[0] + nbb[2])
             dy_n = min(0.0, (bar_y_abs - 3.8) - nbb[3])
             for it in num_items:
@@ -292,7 +372,6 @@ def layout_latex_line_with_backend(
         if den_items:
             dbb = _union_bb(den_items)
             den_w = dbb[2] - dbb[0]
-            # Center horizontally + guarantee >= 4.2pt vertical clearance BELOW fraction bar
             dx_d = target_cx - 0.5 * (dbb[0] + dbb[2])
             dy_d = max(0.0, (bar_y_abs + 4.2) - dbb[1])
             for it in den_items:
@@ -318,18 +397,17 @@ def layout_latex_line_with_backend(
             ubb[3] = max(ubb[3], bar_y_abs + 2.0)
         else:
             ubb = [fx1, bar_y_abs - 2.0, fx2, bar_y_abs + 2.0]
-        mainline_blocks.append({
+        remaining.append({
             "x_key": bar_cx_s,
             "y_key": bar_y_local,
+            "sym": "/",
             "strokes": block_strokes,
             "bb": ubb,
             "is_block": True,
         })
+        active_items = remaining
 
-    # Add all non-fraction mainline glyphs
-    for idx, it in enumerate(placed):
-        if idx not in used:
-            mainline_blocks.append(it)
+    mainline_blocks = active_items
 
     # Final collision-free horizontal sweep across mainline glyphs & rigid fraction blocks
     _sweep_items_collision_free(mainline_blocks, min_gap=2.0)

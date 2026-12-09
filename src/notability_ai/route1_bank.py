@@ -33,7 +33,11 @@ SYMBOL_NAME_MAP = {
     "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
     "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
     "′": "'", "−": "-", "∗": "*", "×": "x", "ℒ": "L",
+    # Extended STEM Unicode mappings (reuse real personal strokes!)
+    "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ",
 }
+
+COMPOUND_STEM_GLYPHS = {"‖", "∬", "∮", "ħ", "\u20d7"}  # norm, double-int, contour-int, hbar, combining vec arrow
 
 
 def transform_raw_bezier_stroke(
@@ -170,6 +174,40 @@ class LosslessPersonalBank:
         """
         def _placer(sym: str, gx: float, g_base_y: float, fs: float, adv: float, ymax: float, ymin: float, line_slope: float):
             key = SYMBOL_NAME_MAP.get(sym, sym)
+            stroke_w = base_width * min(1.0, max(0.74, fs / 14.5))
+
+            # Compound STEM symbols built directly from the user's OWN lossless strokes!
+            if key == "‖" and "|" in self.bank:
+                s1, b1 = _placer("|", gx - 1.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                s2, b2 = _placer("|", gx + 2.2, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
+            if key == "∬" and "∫" in self.bank:
+                s1, b1 = _placer("∫", gx - 2.0, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                s2, b2 = _placer("∫", gx + 4.5, g_base_y, fs, adv * 0.55, ymax, ymin, line_slope)
+                return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
+            if key == "∮" and "∫" in self.bank:
+                s1, b1 = _placer("∫", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                cx, cy = 0.5 * (b1[0] + b1[2]), 0.5 * (b1[1] + b1[3])
+                rad = max(3.2, fs * 0.24)
+                ring = [(cx + rad * math.cos(2 * math.pi * k / 12), cy + rad * math.sin(2 * math.pi * k / 12), 0.95) for k in range(13)]
+                s1.append({"page": page_idx, "pts": ring, "width": stroke_w * 0.9})
+                return s1, (min(b1[0], cx - rad), b1[1], max(b1[2], cx + rad), b1[3])
+            if key == "ħ" and "h" in self.bank:
+                s1, b1 = _placer("h", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                bar_y = b1[1] + 0.28 * (b1[3] - b1[1])
+                bar = [(b1[0] - 1.0, bar_y + 1.0, 0.9), (b1[0] + 0.65 * (b1[2] - b1[0]), bar_y - 1.0, 1.0)]
+                s1.append({"page": page_idx, "pts": bar, "width": stroke_w * 0.9})
+                return s1, (min(b1[0], b1[0] - 1.0), b1[1], b1[2], b1[3])
+            if key == "\u20d7":  # \vec{x} combining right arrow placed cleanly above host letter
+                ay = g_base_y - 0.88 * fs
+                x0, x1 = gx - 1.5, gx + max(6.5, fs * 0.52)
+                shaft = [(x0, ay, 0.85), (0.5 * (x0 + x1), ay - 0.3, 0.95), (x1, ay, 0.90)]
+                head = [(x1 - 2.2, ay - 1.7, 0.85), (x1, ay, 1.0), (x1 - 2.2, ay + 1.6, 0.85)]
+                return [
+                    {"page": page_idx, "pts": shaft, "width": stroke_w * 0.85},
+                    {"page": page_idx, "pts": head, "width": stroke_w * 0.85},
+                ], (x0, ay - 2.0, x1, ay + 2.0)
+
             if key not in self.bank:
                 if key.lower() in self.bank:
                     key = key.lower()
@@ -234,6 +272,31 @@ class LosslessPersonalBank:
                     py = g_base_y - (0.35 * fs if key == "·" else 1.5)
                     pts = [(px - 0.6, py, 1.15), (px + 0.6, py + 0.5, 1.20), (px, py - 0.4, 0.90)]
                     return [{"page": page_idx, "pts": pts, "width": stroke_w}], (px - 1.0, py - 1.0, px + 1.0, py + 1.0)
+                if key == "ρ":
+                    cx, cy = gx + 0.5 * adv, g_base_y - 0.30 * fs
+                    r = fs * 0.24
+                    pts = [(cx - r, g_base_y + 0.28 * fs, 0.90), (cx - r * 0.7, cy, 1.10)] + [
+                        (cx + r * math.cos(a), cy + r * math.sin(a), 1.05) for a in (3.14, 4.2, 5.3, 6.28, 1.1, 2.2, 3.0)
+                    ]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w}], (cx - r - 1, cy - r - 1, cx + r + 1, g_base_y + 0.28 * fs)
+                if key == "η":
+                    x0, yb, yt = gx + 1.5, g_base_y, g_base_y - 0.52 * fs
+                    w = max(5.5, fs * 0.44)
+                    pts = [
+                        (x0, yt + 1.0, 0.95), (x0 + 0.5, yb, 1.10),
+                        (x0 + 0.8, yt + 1.5, 0.95), (x0 + w * 0.55, yt, 1.05),
+                        (x0 + w, yt + 1.5, 1.05), (x0 + w * 0.85, yb + 0.30 * fs, 0.85),
+                    ]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w}], (x0 - 1, yt - 1, x0 + w + 1, yb + 0.30 * fs)
+                if key == "ψ":
+                    cx, yb, yt = gx + 0.5 * adv, g_base_y, g_base_y - 0.62 * fs
+                    w = max(6.0, fs * 0.46)
+                    cup = [(cx - w * 0.5, yt + 1.5, 0.95), (cx - w * 0.35, yb - 0.5, 1.10), (cx, yb, 1.12), (cx + w * 0.35, yb - 0.5, 1.05), (cx + w * 0.5, yt + 1.5, 0.90)]
+                    stem = [(cx, yt - 1.5, 0.95), (cx - 0.3, yb + 0.28 * fs, 1.05)]
+                    return [
+                        {"page": page_idx, "pts": cup, "width": stroke_w},
+                        {"page": page_idx, "pts": stem, "width": stroke_w},
+                    ], (cx - w * 0.5 - 1, yt - 1.5, cx + w * 0.5 + 1, yb + 0.28 * fs)
                 x0 = gx + 1.0
                 x1 = gx + max(3.5, adv * 0.65)
                 ym = g_base_y - fs * 0.35
