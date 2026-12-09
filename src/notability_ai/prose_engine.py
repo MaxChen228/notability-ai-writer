@@ -1,0 +1,351 @@
+"""
+prose_engine.py — Full-Document Mixed English Prose + Inline Math + Display Equations Handwriting Engine.
+
+Designed for Benchmark #2 (transcribing entire STEM papers into authentic personal handwriting):
+  - Greedily fuses all 30 real 10x Apple Pencil English ligatures (ing, the, and, ion, for, mod,
+    th, he, in, er, an, re, on, at, en, nd, ti, es, or, te, of, ed, is, it, al, ar, st, to, nt, ng).
+  - Silhouette-based optical kerning within words + natural word-level rhythm & spacing.
+  - Optional subtle C1 tangent hair-stroke bridges (entry/exit co-articulation) between compatible
+    consecutive lowercase letters inside fast handwritten words.
+  - Seamless inline `$...$` math integration sharing the exact same baseline & correlated wrist drift.
+  - Automatic line wrapping & multi-page pagination with headings, paragraphs, theorem/proof blocks,
+    and display `$$...$$` equations.
+"""
+import math
+import random
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from .pdf_layout import shift_stroke_xy, synthesize_hand_rule
+from .tex_box_engine import Box, TeXBoxRenderer, _optical_x_target, _organic_segment, layout_latex_line_texbox
+
+# Lowercase letters that naturally accept quick cursive exit->entry hair-strokes
+CURSIVE_EXIT = set("acdehiklmnrtu")
+CURSIVE_ENTRY = set("aceimnorstuvwx")
+
+
+def _stroke_end_point(box: Box) -> Optional[Tuple[float, float]]:
+    if not box.strokes:
+        return None
+    st = box.strokes[-1]
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        if not cmds:
+            return None
+        last = cmds[-1]
+        if last[0] == "C":
+            return ox + last[5], oy + last[6]
+        return ox + last[1], oy + last[2]
+    if "pts" in st and st["pts"]:
+        return st["pts"][-1][0], st["pts"][-1][1]
+    return None
+
+
+def _stroke_start_point(box: Box) -> Optional[Tuple[float, float]]:
+    if not box.strokes:
+        return None
+    st = box.strokes[0]
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        if not cmds:
+            return None
+        first = cmds[0]
+        return ox + first[1], oy + first[2]
+    if "pts" in st and st["pts"]:
+        return st["pts"][0][0], st["pts"][0][1]
+    return None
+
+
+class ProseHandwritingEngine:
+    def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 11.5):
+        self.bank = bank
+        self.rng = rng
+        self.page_idx = page_idx
+        self.base_fs = base_fs
+        self.tex = TeXBoxRenderer(bank, rng=rng, page_idx=page_idx, base_fs=base_fs)
+
+    def _render_plain_char(self, ch: str, fs: float, in_word: bool = True) -> Box:
+        """Render a single English prose character (uses straight 'L' in words instead of calligraphic Laplace ℒ)."""
+        if ch == "L" and in_word:
+            h = fs * 0.80
+            w = fs * 0.46
+            v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.35, 0.35), 0.0, self.rng, bow_amp=0.40, wob_amp=0.16, n_pts=6)
+            h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.35, 0.35), self.rng, bow_amp=0.32, wob_amp=0.14, n_pts=5)
+            return Box(
+                [{"page": self.page_idx, "pts": v_st, "width": 0.52}, {"page": self.page_idx, "pts": h_st, "width": 0.52}],
+                min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
+            )
+        if ch == '"':
+            # Crisp hand-drawn double quote
+            p1 = self.tex._render_symbol("'", fs * 0.95)
+            p2 = self.tex._render_symbol("'", fs * 0.95).shifted(p1.w + 1.2, 0.0)
+            return Box(p1.strokes + p2.strokes, p1.minx, min(p1.miny, p2.miny), p2.maxx, max(p1.maxy, p2.maxy), sym='"')
+        if ch == "—":
+            pts = synthesize_hand_rule(0.0, -0.34 * fs, fs * 0.95, -0.34 * fs, self.rng)
+            return Box([{"page": self.page_idx, "pts": pts, "width": 0.50}], 0.0, -0.40 * fs, fs * 0.95, -0.28 * fs, sym="—")
+        if ch == "–":
+            pts = synthesize_hand_rule(0.0, -0.34 * fs, fs * 0.62, -0.34 * fs, self.rng)
+            return Box([{"page": self.page_idx, "pts": pts, "width": 0.50}], 0.0, -0.40 * fs, fs * 0.62, -0.28 * fs, sym="–")
+        if ch in ("“", "”"):
+            return self._render_plain_char('"', fs, in_word=False)
+        if ch in ("’", "‘"):
+            return self.tex._render_symbol("'", fs * 0.95)
+        return self.tex._render_symbol(ch, fs)
+
+    def render_word(self, word: str, fs: float) -> Box:
+        """
+        Render a single English word with:
+          1. Greedy 10x English ligature fusion (ing, the, and, ion, for, mod, th, he, in, er, ...).
+          2. Silhouette-based optical kerning within the word.
+          3. Subtle word-level rhythm (gentle micro-drift + occasional faint C1 co-articulation bridge).
+        """
+        out_boxes: List[Box] = []
+        bridge_strokes: List[Dict[str, Any]] = []
+        cur_x = 0.0
+        i = 0
+        n = len(word)
+        word_is_mixed = any(c.islower() for c in word)
+        prev_last_ch = ""
+
+        while i < n:
+            matched_lig = None
+            for lig in self.tex.english_ligatures:
+                if word.startswith(lig, i):
+                    matched_lig = lig
+                    break
+            if matched_lig is not None:
+                cb = self.tex._render_ligature(matched_lig, fs)
+                first_ch, last_ch = matched_lig[0], matched_lig[-1]
+                step = len(matched_lig)
+            else:
+                ch = word[i]
+                cb = self._render_plain_char(ch, fs, in_word=word_is_mixed)
+                first_ch = last_ch = ch
+                step = 1
+
+            # Gentle natural within-word baseline micro-flow
+            micro_dy = self.rng.uniform(-0.22, 0.22)
+            if out_boxes:
+                base_gap = 1.05 if first_ch in ".,;:!?)']\"" else (1.25 if prev_last_ch in "([{\"" else 1.38)
+                opt_x = _optical_x_target(out_boxes[-1], cb, micro_dy, base_gap)
+                cur_x = opt_x + self.rng.uniform(-0.12, 0.16)
+            bs = cb.shifted(cur_x - cb.minx, micro_dy)
+
+            # Physical co-articulation hair-stroke bridge between compatible lowercase neighbors (~28% probability)
+            if (
+                out_boxes
+                and prev_last_ch in CURSIVE_EXIT
+                and first_ch in CURSIVE_ENTRY
+                and self.rng.random() < 0.28
+            ):
+                p_end = _stroke_end_point(out_boxes[-1])
+                p_start = _stroke_start_point(bs)
+                if p_end and p_start:
+                    dx_b = p_start[0] - p_end[0]
+                    dy_b = p_start[1] - p_end[1]
+                    dist_b = math.hypot(dx_b, dy_b)
+                    if 0.6 <= dx_b <= 4.2 and abs(dy_b) <= 3.6 and dist_b <= 4.8:
+                        mid_x = 0.5 * (p_end[0] + p_start[0])
+                        mid_y = 0.5 * (p_end[1] + p_start[1]) + self.rng.uniform(0.2, 0.8)
+                        bridge_strokes.append({
+                            "page": self.page_idx,
+                            "pts": [(p_end[0], p_end[1], 0.42), (mid_x, mid_y, 0.36), (p_start[0], p_start[1], 0.45)],
+                            "width": 0.38,
+                        })
+
+            out_boxes.append(bs)
+            cur_x = max(cur_x, bs.maxx)
+            prev_last_ch = last_ch
+            i += step
+
+        if not out_boxes:
+            return Box([], 0, -fs * 0.6, 0, 0)
+        sts = [s for b in out_boxes for s in b.strokes] + bridge_strokes
+        return Box(
+            sts,
+            min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
+            max(b.maxx for b in out_boxes), max(b.maxy for b in out_boxes),
+        )
+
+    def tokenize_inline(self, text: str) -> List[Tuple[str, str]]:
+        """Split a paragraph into [('word', ...), ('math', ...)] tokens preserving inline $...$ spans."""
+        tokens: List[Tuple[str, str]] = []
+        pos = 0
+        # Match inline $...$ (non-greedy)
+        for m in re.finditer(r"(?<!\\)\$(.+?)(?<!\\)\$", text):
+            pre = text[pos:m.start()]
+            for w in pre.split():
+                tokens.append(("word", w))
+            tokens.append(("math", m.group(1).strip()))
+            pos = m.end()
+        tail = text[pos:]
+        for w in tail.split():
+            tokens.append(("word", w))
+        return tokens
+
+    def layout_paragraph_lines(
+        self,
+        text: str,
+        start_x: float,
+        max_width: float,
+        fs: float,
+    ) -> List[Tuple[List[Dict[str, Any]], Tuple[float, float, float, float]]]:
+        """
+        Wrap a mixed English + inline `$...$` math paragraph into lines at `max_width`,
+        applying a correlated low-frequency human wrist-drift wave to each line!
+        Returns list of `(line_strokes_at_y0, (minx, miny, maxx, maxy))` where y=0 is each line's baseline.
+        """
+        tokens = self.tokenize_inline(text)
+        word_gap = max(4.2, fs * 0.44)
+        rendered_tokens: List[Tuple[str, Box]] = []
+        for kind, val in tokens:
+            if kind == "word":
+                b = self.render_word(val, fs)
+            else:
+                try:
+                    self.tex.base_fs = fs
+                    b = self.tex.render_latex_fragment(val, fs)
+                except Exception:
+                    b = self.render_word(val, fs)
+            if b is not None and b.strokes:
+                rendered_tokens.append((kind, b))
+
+        # Greedy word-wrapping into visual lines
+        lines_toks: List[List[Tuple[str, Box]]] = []
+        cur_line: List[Tuple[str, Box]] = []
+        cur_w = 0.0
+        for kind, b in rendered_tokens:
+            add_w = b.w + (word_gap if cur_line else 0.0)
+            if cur_line and cur_w + add_w > max_width:
+                lines_toks.append(cur_line)
+                cur_line = [(kind, b)]
+                cur_w = b.w
+            else:
+                cur_line.append((kind, b))
+                cur_w += add_w
+        if cur_line:
+            lines_toks.append(cur_line)
+
+        out_lines = []
+        for l_toks in lines_toks:
+            cur_x = start_x + self.rng.uniform(-0.8, 1.0)
+            placed: List[Box] = []
+            for ti, (kind, b) in enumerate(l_toks):
+                if ti > 0:
+                    # Slight extra breathing room around inline math blocks
+                    g = word_gap * (1.12 if (kind == "math" or l_toks[ti - 1][0] == "math") else 1.0)
+                    # Punctuation immediately after inline math (e.g. `$x$,`) sits tightly!
+                    if kind == "word" and len(b.strokes) <= 2 and b.w < fs * 0.45:
+                        g = 1.4
+                    cur_x += g + self.rng.uniform(-0.35, 0.45)
+                bs = b.shifted(cur_x - b.minx, 0.0)
+                placed.append(bs)
+                cur_x = bs.maxx
+
+            # Apply smooth correlated wrist-drift wave across the entire line!
+            slope = self.rng.uniform(-0.004, 0.0035)
+            w1_a = self.rng.uniform(0.45, 0.95)
+            w1_p = self.rng.uniform(0.0, 2.0 * math.pi)
+
+            def _dy(xp: float) -> float:
+                dx = xp - start_x
+                return dx * slope + w1_a * math.sin(dx / 92.0 + w1_p)
+
+            line_sts = []
+            for pb in placed:
+                for st in pb.strokes:
+                    if "raw_bezier" in st:
+                        ox, oy, cmds = st["raw_bezier"]
+                        line_sts.append({**st, "raw_bezier": (ox, oy + _dy(ox), cmds)})
+                    else:
+                        line_sts.append({**st, "pts": [(x, y + _dy(x), w) for x, y, w in st["pts"]]})
+
+            minx = min(b.minx for b in placed)
+            miny = min(b.miny for b in placed) - 1.5
+            maxx = max(b.maxx for b in placed)
+            maxy = max(b.maxy for b in placed) + 1.5
+            out_lines.append((line_sts, (minx, miny, maxx, maxy)))
+
+        return out_lines
+
+
+def paginate_paper_blocks(
+    blocks: List[Tuple[str, str]],
+    bank,
+    rng: random.Random,
+    page_w: float = 612.0,
+    page_h: float = 792.0,
+    margin_x: float = 42.0,
+    margin_top: float = 54.0,
+    margin_bot: float = 40.0,
+    base_fs: float = 11.2,
+) -> List[List[Dict[str, Any]]]:
+    """
+    Paginate a list of structured paper blocks:
+      - ('title', text)
+      - ('h1', text) / ('h2', text)
+      - ('p', text_with_inline_$math$)
+      - ('eq', display_latex)
+    Returns `pages_strokes[page_idx] = list of strokes in page coordinates`.
+    """
+    max_w = page_w - 2.0 * margin_x
+    pages: List[List[Dict[str, Any]]] = [[]]
+    cur_y = margin_top
+    eng = ProseHandwritingEngine(bank, rng=rng, page_idx=0, base_fs=base_fs)
+
+    def _new_page():
+        nonlocal cur_y
+        pages.append([])
+        cur_y = margin_top
+        eng.page_idx = len(pages) - 1
+        eng.tex.page_idx = len(pages) - 1
+
+    for bkind, content in blocks:
+        if bkind in ("title", "h1", "h2"):
+            fs = base_fs * (1.35 if bkind == "title" else (1.18 if bkind == "h1" else 1.08))
+            if cur_y > margin_top + 10.0:
+                cur_y += 10.0 if bkind == "h2" else 14.0
+            lines = eng.layout_paragraph_lines(content, margin_x, max_w, fs)
+            for l_sts, bb in lines:
+                lh = max(fs * 1.4, bb[3] - bb[1])
+                if cur_y + lh > page_h - margin_bot:
+                    _new_page()
+                base_y = cur_y + max(fs * 0.9, -bb[1])
+                for st in l_sts:
+                    pages[-1].append(shift_stroke_xy(st, 0.0, base_y))
+                if bkind in ("title", "h1"):
+                    uy = base_y + max(3.0, bb[3] + 2.5)
+                    pages[-1].append({"page": len(pages) - 1, "pts": synthesize_hand_rule(bb[0], uy, bb[2], uy, rng), "width": 0.55})
+                cur_y = base_y + max(fs * 0.45, bb[3]) + (8.0 if bkind == "title" else 5.5)
+            cur_y += 4.0
+
+        elif bkind == "p":
+            lines = eng.layout_paragraph_lines(content, margin_x, max_w, base_fs)
+            for l_sts, bb in lines:
+                above = max(base_fs * 0.92, -bb[1])
+                below = max(base_fs * 0.42, bb[3])
+                if cur_y + above + below > page_h - margin_bot:
+                    _new_page()
+                base_y = cur_y + above
+                for st in l_sts:
+                    pages[-1].append(shift_stroke_xy(st, 0.0, base_y))
+                cur_y = base_y + below + 6.2
+            cur_y += 6.5
+
+        elif bkind == "eq":
+            cur_y += 4.0
+            sts, bb, eq_h = layout_latex_line_texbox(
+                latex=content, start_x=margin_x + 10.0, baseline_y=0.0, bank=bank, rng=rng,
+                fontsize=base_fs * 1.06, max_width=max_w - 20.0, box_final=False, page_idx=len(pages) - 1,
+            )
+            if cur_y + eq_h + 8.0 > page_h - margin_bot:
+                _new_page()
+            # Center display equation horizontally!
+            eq_w = max(1.0, bb[2] - bb[0])
+            dx = (margin_x + 0.5 * (max_w - eq_w)) - bb[0]
+            dy = (cur_y + 4.0) - bb[1]
+            for st in sts:
+                pages[-1].append(shift_stroke_xy(st, dx, dy))
+            cur_y = cur_y + 4.0 + eq_h + 12.0
+
+    return pages

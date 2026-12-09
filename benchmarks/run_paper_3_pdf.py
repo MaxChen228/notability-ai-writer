@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""
+run_paper_3_pdf.py — Benchmark #2: Transcribe 3 Full STEM Papers (Interleaved English Prose +
+Inline Math + Complex Display Equations) into a True Variable-Width Apple Pencil Ribbon PDF.
+
+Outputs:
+  - outputs/Paper_3_Prose_Benchmark.pdf
+"""
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+import fitz
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+
+from benchmarks.paper_3_suite import PAPERS
+from benchmarks.run_boss_100_pdf import _draw_strokes_vector_pdf
+from notability_ai.prose_engine import paginate_paper_blocks
+from notability_ai.route1_bank import LosslessPersonalBank
+
+
+def main():
+    t0 = time.time()
+    out_pdf = ROOT / "outputs" / "Paper_3_Prose_Benchmark.pdf"
+    bank = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=20261209)
+    rng = random.Random(20261209)
+
+    PAGE_W, PAGE_H = 612.0, 792.0  # Portrait US Letter (authentic iPad / Notability notebook feel!)
+    doc = fitz.open()
+    total_strokes = 0
+    paper_page_starts = []
+
+    for paper in PAPERS:
+        short_title = str(paper["short_title"])
+        blocks = paper["blocks"]
+        pages_strokes = paginate_paper_blocks(
+            blocks=blocks, bank=bank, rng=rng,
+            page_w=PAGE_W, page_h=PAGE_H,
+            margin_x=40.0, margin_top=52.0, margin_bot=38.0, base_fs=11.0,
+        )
+        paper_page_starts.append((short_title, len(doc), len(pages_strokes)))
+
+        for local_p, sts in enumerate(pages_strokes):
+            page = doc.new_page(width=PAGE_W, height=PAGE_H)
+            # Subtle notebook paper header & faint margin rule
+            page.insert_text(
+                (40, 26),
+                f"Benchmark #2 (Full-Paper Transcription) — {short_title}",
+                fontsize=8.5, fontname="helv", color=(0.24, 0.34, 0.54),
+            )
+            page.insert_text(
+                (PAGE_W - 86, 26),
+                f"Page {local_p + 1}/{len(pages_strokes)}",
+                fontsize=8.2, fontname="helv", color=(0.45, 0.50, 0.60),
+            )
+            page.draw_line((40, 32), (PAGE_W - 40, 32), color=(0.82, 0.86, 0.92), width=0.7)
+            _draw_strokes_vector_pdf(page, sts, ink_color=(0.05, 0.07, 0.14))
+            total_strokes += len(sts)
+
+    doc.save(str(out_pdf), deflate=True, garbage=4)
+    n_pages = len(doc)
+    # Render 1 representative page from each of the 3 papers for visual audit!
+    art = Path("/Users/chenliangyu/.gemini/antigravity/brain/2ade23d0-5d0a-4faf-ac46-86437ced61c8")
+    for idx, (stitle, p_start, p_cnt) in enumerate(paper_page_starts):
+        doc[p_start].get_pixmap(dpi=150).save(str(art / f"paper3_p{idx + 1}.png"))
+        print(f"  {stitle}: {p_cnt} pages (starts at PDF p.{p_start + 1})")
+    doc.close()
+
+    print(f"DONE in {time.time() - t0:.2f}s -> {out_pdf} ({n_pages} pages, {total_strokes:,} strokes)")
+
+
+if __name__ == "__main__":
+    main()
