@@ -29,13 +29,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from notability_ai.ntb_codec import write_ntb
-from notability_ai.pdf_layout import (
-    detect_pdf_writable_regions,
-    layout_latex_line_with_backend,
-    shift_stroke_xy,
-)
+from notability_ai.pdf_layout import detect_pdf_writable_regions, shift_stroke_xy
 from notability_ai.renderer import render_ntb_page_hq
 from notability_ai.route1_bank import LosslessPersonalBank
+from notability_ai.tex_box_engine import layout_latex_line_texbox
 
 
 def sanitize_mathtext(s: str) -> str:
@@ -82,18 +79,18 @@ def cmd_inspect(args):
 def _layout_zone_lines(
     lines: List[str],
     zone: Dict[str, Any],
-    placer,
+    bank: LosslessPersonalBank,
     rng: random.Random,
     page_idx: int,
     fontsize: float,
     box_last: bool = False,
 ) -> tuple:
     """
-    Layout all lines in a zone with strict line-to-line vertical collision prevention.
+    Layout all lines in a zone via recursive TeX-Box AST with strict vertical collision prevention.
     Returns (strokes, final_bottom_y).
     """
     all_sts = []
-    min_gap_y = 11.5  # minimum vertical whitespace between previous line bottom & next line top
+    min_gap_y = 12.0
     prev_bottom = zone["y0"] + 6.0
     cur_y = zone["y0"] + 22.0
     max_w = (zone["x1"] - zone["x0"]) - 12.0
@@ -103,20 +100,17 @@ def _layout_zone_lines(
         if not latex:
             continue
         is_box = bool(box_last and li == len(lines) - 1)
-        sts, bb, _ = layout_latex_line_with_backend(
+        sts, bb, _ = layout_latex_line_texbox(
             latex=latex,
             start_x=zone["x0"] + 6.0,
             baseline_y=cur_y,
-            glyph_placer=placer,
+            bank=bank,
             rng=rng,
             fontsize=fontsize,
             max_width=max_w,
-            x_spread=1.35,
             box_final=is_box,
             page_idx=page_idx,
         )
-        # Strict line-to-line vertical clearance: if this line's top (bb[1]) comes too close
-        # to the previous line's bottom, shift the ENTIRE line down cleanly!
         if bb[1] < prev_bottom + min_gap_y:
             dy = (prev_bottom + min_gap_y) - bb[1]
             sts = [shift_stroke_xy(s, 0.0, dy) for s in sts]
@@ -150,8 +144,6 @@ def cmd_build(args):
             continue
         touched_pages.add(pno)
         zones = regions[pno]["zones"]
-        placer = bank.make_glyph_placer(page_idx=pno)
-
         for z_str, z_spec in sorted(p_obj.get("zones", {}).items(), key=lambda kv: int(kv[0])):
             zi = int(z_str)
             if zi < 0 or zi >= len(zones):
@@ -169,7 +161,7 @@ def cmd_build(args):
             # Auto-fit zone height: try base_fs, and if bottom overflows zone["y1"], gently scale down!
             chosen_sts = []
             for fs_try in (base_fs, base_fs * 0.88, base_fs * 0.78, base_fs * 0.68):
-                sts, bottom_y = _layout_zone_lines(lines, z, placer, rng, pno, fontsize=fs_try, box_last=box_last)
+                sts, bottom_y = _layout_zone_lines(lines, z, bank, rng, pno, fontsize=fs_try, box_last=box_last)
                 chosen_sts = sts
                 if bottom_y <= z["y1"] - 4.0:
                     break
