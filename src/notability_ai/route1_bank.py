@@ -15,13 +15,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-DESCENDERS = set("gjpqy")
+ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔ∀∃")
+DESCENDERS = set("gjpqyρψηζχξμ")
 TALL_OPS = set("∫∑")
 BRACKETS = set("()[]{}|")
-MATH_OPS = set("=+-<>≤≥≠±→⇒·*")
+MATH_OPS = set("=+-<>≤≥≠±→⇒·*×≈≡∝∈∉⊂∪∩⊥∥~")
 PUNCT_LOW = set(".,")
-PUNCT_HIGH = set("'")
+PUNCT_HIGH = set("'°")
 
 SYMBOL_NAME_MAP = {
     "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
@@ -32,9 +32,9 @@ SYMBOL_NAME_MAP = {
     "uni2112": "L", "uniE238": "L", "\ue238": "L", "uni2212": "-", "uni222B": "∫",
     "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
     "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
-    "′": "'", "−": "-", "∗": "*", "×": "x", "ℒ": "L",
+    "′": "'", "−": "-", "∗": "*", "ℒ": "L",
     # Extended STEM Unicode mappings (reuse real personal strokes!)
-    "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ",
+    "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ", "∼": "~",
 }
 
 COMPOUND_STEM_GLYPHS = {"‖", "∬", "∮", "ħ", "\u20d7"}  # norm, double-int, contour-int, hbar, combining vec arrow
