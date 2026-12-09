@@ -149,18 +149,30 @@ def _draw_tall_delimiter(kind: str, x: float, y_top: float, y_bot: float, page_i
         s_bot = {"page": page_idx, "pts": [(x, y_bot, 1.05), (x + 0.5 * lip, y_bot, 1.0), (x + lip, y_bot, 0.9)], "width": w_s}
         return [s_top, s_mid, s_bot], (min(x, x + lip), y_top, max(x, x + lip), y_bot)
     if kind == "{":
+        # Two crisp strokes meeting at a sharp left-pointing middle cusp (so Schneider Bezier NEVER rounds it into '('!)
         lip = 5.5
-        pts = [
+        cusp_x = x - 4.2
+        upper = [
             (x + lip, y_top, 0.85),
-            (x + 1.5, y_top + h * 0.12, 1.0),
-            (x + 1.5, ym - h * 0.12, 1.0),
-            (x - 3.0, ym, 1.12),
-            (x + 1.5, ym + h * 0.12, 1.0),
-            (x + 1.5, y_bot - h * 0.12, 1.0),
+            (x + 1.0, y_top + h * 0.06, 1.00),
+            (x + 0.6, y_top + h * 0.22, 1.02),
+            (x + 0.6, ym - h * 0.14, 1.02),
+            (x - 0.5, ym - h * 0.05, 1.05),
+            (cusp_x, ym, 1.12),
+        ]
+        lower = [
+            (cusp_x, ym, 1.12),
+            (x - 0.5, ym + h * 0.05, 1.05),
+            (x + 0.6, ym + h * 0.14, 1.02),
+            (x + 0.6, y_bot - h * 0.22, 1.02),
+            (x + 1.0, y_bot - h * 0.06, 1.00),
             (x + lip, y_bot, 0.85),
         ]
-        xs = [p[0] for p in pts]
-        return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
+        xs = [p[0] for p in upper + lower]
+        return [
+            {"page": page_idx, "pts": upper, "width": w_s},
+            {"page": page_idx, "pts": lower, "width": w_s},
+        ], (min(xs), y_top, max(xs), y_bot)
     return [], (x, y_top, x, y_bot)
 
 
@@ -199,25 +211,35 @@ class TeXBoxRenderer:
         inner = self.render_node(radicand_node)
         if inner is None or not inner.strokes:
             return self._render_symbol("√", self.base_fs)
-        rad_top = inner.miny - 4.0
+        rad_top = inner.miny - 4.2
         rad_bot = inner.maxy + 1.2
-        hook_w = max(8.0, min(13.0, (rad_bot - rad_top) * 0.42))
-        inner_s = inner.shifted(hook_w + 3.0, 0.0)
-        rad_left = inner_s.minx - 2.5
+        hook_w = max(8.5, min(13.0, (rad_bot - rad_top) * 0.38))
+        # Shift radicand well to the right of the crisp radical corner (rad_left) so NOTHING can ever touch!
+        inner_s = inner.shifted(hook_w + 4.5, 0.0)
+        rad_left = hook_w
         rad_right = inner_s.maxx + 4.0
         hx0 = 0.0
         hy_mid = rad_top + 0.58 * (rad_bot - rad_top)
-        sqrt_pts = [
-            (hx0, hy_mid + 1.0, 0.85),
-            (hx0 + 0.28 * hook_w, hy_mid - 0.5, 0.95),
-            (hx0 + 0.58 * hook_w, rad_bot, 1.15),
-            (rad_left, rad_top, 1.05),
-            (0.5 * (rad_left + rad_right), rad_top - 0.4, 0.98),
-            (rad_right, rad_top + 0.3, 0.85),
-        ]
-        rad_st = {"page": self.page_idx, "pts": sqrt_pts, "width": 0.58}
+        vx = hx0 + 0.48 * hook_w
+        # 3 SEPARATE crisp strokes (tick+down, steep straight up-stroke, flat horizontal overbar)
+        # so Schneider cubic Bezier NEVER rounds the top corner inward through the radicand!
+        st_down = {
+            "page": self.page_idx,
+            "pts": [(hx0, hy_mid + 0.8, 0.85), (hx0 + 0.22 * hook_w, hy_mid - 0.6, 0.98), (vx, rad_bot, 1.15)],
+            "width": 0.58,
+        }
+        st_up = {
+            "page": self.page_idx,
+            "pts": [(vx, rad_bot, 1.10), (0.5 * (vx + rad_left), 0.5 * (rad_bot + rad_top), 1.02), (rad_left, rad_top, 1.00)],
+            "width": 0.58,
+        }
+        st_bar = {
+            "page": self.page_idx,
+            "pts": synthesize_hand_rule(rad_left, rad_top, rad_right, rad_top, self.rng),
+            "width": 0.56,
+        }
         return Box(
-            [rad_st] + inner_s.strokes,
+            [st_down, st_up, st_bar] + inner_s.strokes,
             0.0, rad_top - 1.5, rad_right, rad_bot,
             sym="√", is_block=True,
         )
@@ -394,12 +416,16 @@ class TeXBoxRenderer:
 
             b = self.render_node(ch)
             if b is not None and (b.strokes or b.is_space):
-                sh = float(getattr(ch, "shift_amount", 0.0))
-                # Amplify superscripts slightly so exponents (s^2, e^{-st}) look unmistakably elevated!
-                if sh < -1.0:
-                    sh *= 1.18
-                elif sh > 1.0:
-                    sh *= 1.12
+                # Vlist blocks (fractions, stacked \sum/\lim, accents) are ALREADY anchored to y=0 / math axis!
+                # Only apply matplotlib's shift_amount to Hlist sub/superscripts!
+                if isinstance(ch, Vlist):
+                    sh = 0.0
+                else:
+                    sh = float(getattr(ch, "shift_amount", 0.0))
+                    if sh < -1.0:
+                        sh *= 1.18
+                    elif sh > 1.0:
+                        sh *= 1.12
                 rendered.append((b, sh))
             i += 1
 
@@ -418,18 +444,18 @@ class TeXBoxRenderer:
                 prev_block = False
                 continue
             if out_boxes:
-                gap = 1.8
+                gap = 2.5
                 if b.sym in WIDE_OPS or prev_sym in WIDE_OPS:
-                    gap = 4.8
+                    gap = 5.2
                 elif b.sym in MED_OPS or prev_sym in MED_OPS:
-                    gap = 3.0
+                    gap = 3.4
                 elif b.is_block or prev_block:
-                    gap = 3.6
+                    gap = 4.0
                 elif prev_sym in (",", ":", ";"):
-                    gap = 4.2
+                    gap = 4.5
                 elif abs(sy) > 1.5:
-                    gap = 1.0  # snug sub/superscript attachment!
-                cur_x += gap + self.rng.uniform(-0.25, 0.35)
+                    gap = 1.4  # crisp sub/superscript separation!
+                cur_x += gap + self.rng.uniform(-0.20, 0.30)
             bs = b.shifted(cur_x - b.minx, sy)
             out_boxes.append(bs)
             cur_x = bs.maxx

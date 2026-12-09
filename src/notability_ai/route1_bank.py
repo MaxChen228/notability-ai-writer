@@ -309,12 +309,30 @@ class LosslessPersonalBank:
             src_mx = 0.5 * (x0 + x1)
 
             if "y_baseline" in chosen and "x_height_guide" in chosen:
-                # Hand-filled 10x template: use EXACT physical 4-line guide baseline & uniform x-height scale!
+                # Hand-filled 10x template: uniform x-height scale across ALL 120 symbols,
+                # PLUS exact typographic axis anchoring so baseline & math-axis align to < 0.3pt!
                 xh_guide = max(4.0, float(chosen["x_height_guide"]))
-                sc = min(max((fs * 0.58 * self.rng.uniform(0.96, 1.04)) / xh_guide, scale_clamp[0]), scale_clamp[1])
-                src_my = float(chosen["y_baseline"])
+                sc = min(max((fs * 0.58 * self.rng.uniform(0.97, 1.03)) / xh_guide, scale_clamp[0]), scale_clamp[1])
                 dst_mx = gx + 0.48 * adv
-                dst_my = g_base_y + self.rng.uniform(-0.30, 0.30)
+                if key in MATH_OPS or key in BRACKETS or key in TALL_OPS:
+                    # Center operators (=, +, -, =>, <=, >=) & delimiters ((), [], {}, |, ∫, ∑) on EXACT math axis!
+                    src_my = 0.5 * (y0 + y1)
+                    dst_my = g_base_y - 0.34 * fs
+                elif key in PUNCT_HIGH:
+                    src_my = 0.5 * (y0 + y1)
+                    dst_my = g_base_y - 0.72 * fs
+                elif key in PUNCT_LOW:
+                    src_my = y1
+                    dst_my = g_base_y + (0.12 * fs if key == "," else 0.0)
+                elif key in DESCENDERS or any(c in DESCENDERS for c in key):
+                    # Descenders (g, j, p, q, y, dy, exp, log) use the exact 4-line guide baseline!
+                    src_my = float(chosen["y_baseline"])
+                    dst_my = g_base_y + self.rng.uniform(-0.25, 0.25)
+                else:
+                    # Non-descender letters, digits, ligatures (a-z, A-Z, 0-9, det, sin, cos, lim, ln, dx, dt):
+                    # Pin true ink bottom directly onto the baseline so `det(A) = 11` aligns 100% flat!
+                    src_my = y1
+                    dst_my = g_base_y + self.rng.uniform(-0.25, 0.25)
             else:
                 src_my = 0.5 * (y0 + y1)
                 # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
