@@ -301,11 +301,12 @@ def layout_latex_line_with_backend(
 
         if sqrt_idx is not None:
             sqrt_item = active_items.pop(sqrt_idx)
+            # Bound radicand vertically by the √ glyph's own height so it NEVER reaches down into an outer denominator!
+            sqrt_h = max(14.0, sqrt_item["bb"][3] - sqrt_item["bb"][1])
             den_items, remaining = [], []
             for it in active_items:
                 it_ymid = 0.5 * (it["bb"][1] + it["bb"][3])
-                # Radicand is strictly BELOW the overbar and inside [x1_s, x2_s] (never steal numerator above!)
-                if (x1_s - 2.0) <= it["x_key"] <= (x2_s + 1.0) and bar_y_abs <= it_ymid <= (bar_y_abs + 48.0):
+                if (x1_s - 2.0) <= it["x_key"] <= (x2_s + 1.0) and bar_y_abs <= it_ymid <= (bar_y_abs + sqrt_h + 6.0):
                     den_items.append(it)
                 else:
                     remaining.append(it)
