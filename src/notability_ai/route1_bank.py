@@ -265,18 +265,29 @@ class LosslessPersonalBank:
                 p_st_pts.append([(ref_mx + (x - pmx) * sc_n, ref_yb + (y - pyb) * sc_n, w) for x, y, w in pts])
             norm_parents.append(p_st_pts)
 
-        # Verify stroke-by-stroke direction compatibility (prevent blending opposite-direction strokes!)
+        # Sort each parent's strokes canonically by (y_mid, x_mid) so '=' (top/bottom) and ':' (top/bot) NEVER cross-blend!
+        for pi in range(len(norm_parents)):
+            norm_parents[pi].sort(key=lambda pts: (sum(p[1] for p in pts) / len(pts), sum(p[0] for p in pts) / len(pts)))
+
+        # Verify stroke-by-stroke spatial centroid proximity AND direction compatibility!
+        max_dim = max(w0, h0, 8.0)
         for si in range(k_strokes):
             s0 = norm_parents[0][si]
+            c0x = sum(p[0] for p in s0) / len(s0)
+            c0y = sum(p[1] for p in s0) / len(s0)
             v0x, v0y = s0[-1][0] - s0[0][0], s0[-1][1] - s0[0][1]
             n0 = math.hypot(v0x, v0y)
             for pi in range(1, len(norm_parents)):
                 sp = norm_parents[pi][si]
+                cpx = sum(p[0] for p in sp) / len(sp)
+                cpy = sum(p[1] for p in sp) / len(sp)
+                if math.hypot(cpx - c0x, cpy - c0y) > 0.30 * max_dim:
+                    return None
                 vpx, vpy = sp[-1][0] - sp[0][0], sp[-1][1] - sp[0][1]
                 np_ = math.hypot(vpx, vpy)
                 if n0 > 1.5 and np_ > 1.5:
                     cos_sim = (v0x * vpx + v0y * vpy) / (n0 * np_)
-                    if cos_sim < 0.40:
+                    if cos_sim < 0.45:
                         return None
 
         # Blend each stroke with Dirichlet convex weights (per-stroke slight crossover for multi-stroke glyphs!)
@@ -558,6 +569,23 @@ class LosslessPersonalBank:
                 r = max(2.0, fs * 0.16)
                 ring = [(cx + r * math.cos(2 * math.pi * k / 10), cy + r * math.sin(2 * math.pi * k / 10), 0.98) for k in range(11)]
                 return [{"page": page_idx, "pts": ring, "width": stroke_w * 0.9}], (cx - r, cy - r, cx + r, cy + r)
+            if key == "δ" and "δ" not in self.bank:  # crisp organic lowercase Greek delta (never fall back to Δ!)
+                cx, cy = gx + 0.50 * adv, g_base_y - 0.28 * fs
+                r = max(2.8, fs * 0.24)
+                pts = [
+                    (cx + r * 0.85, cy - r * 2.1, 0.82),
+                    (cx + r * 0.10, cy - r * 2.35, 0.96),
+                    (cx - r * 0.65, cy - r * 1.75, 1.02),
+                    (cx - r * 0.25, cy - r * 0.95, 1.04),
+                    (cx + r * 0.72, cy - r * 0.20, 1.08),
+                    (cx + r * 0.88, cy + r * 0.62, 1.06),
+                    (cx + r * 0.12, cy + r * 1.10, 1.04),
+                    (cx - r * 0.78, cy + r * 0.72, 1.00),
+                    (cx - r * 0.82, cy - r * 0.15, 0.96),
+                    (cx - r * 0.05, cy - r * 0.72, 0.88),
+                ]
+                xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+                return [{"page": page_idx, "pts": pts, "width": stroke_w}], (min(xs), min(ys), max(xs), max(ys))
             if key == "⋆":  # \star
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
                 r = max(2.8, fs * 0.22)

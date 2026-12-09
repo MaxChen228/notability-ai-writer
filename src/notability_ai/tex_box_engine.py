@@ -583,13 +583,12 @@ class TeXBoxRenderer:
                     i += len(matched_lig)
                     continue
 
-            # Pattern C: Explicit whitespace glue/kern (e.g. `\ `, `\quad`, or operator trailing kern like `\dim `)
+            # Pattern C: Explicit whitespace glue/kern (e.g. `\ `, `\,`, `\quad`, or operator trailing kern like `\dim `)
             if isinstance(ch, (Kern, Glue)):
                 w = float(getattr(ch, "width", 0.0))
-                if w >= 3.0:
-                    rendered.append((Box([], 0, 0, 0, 0, is_space=True, space_w=min(18.0, w * 1.1)), 0.0))
+                if w >= 2.0:
+                    rendered.append((Box([], 0, 0, 0, 0, is_space=True, space_w=min(18.0, max(3.6, w * 1.15))), 0.0))
                 elif w >= 1.5 and i == n - 1:
-                    # Operator word trailing space (e.g. \dim before \ker)
                     rendered.append((Box([], 0, 0, 0, 0, is_space=True, space_w=4.8), 0.0))
                 i += 1
                 continue
@@ -652,7 +651,7 @@ class TeXBoxRenderer:
                     gap = 4.0
                 elif prev_sym in (",", ":", ";"):
                     gap = 4.5
-                if (b.is_script or is_sup or is_sub) and not prev_block:
+                if (b.is_script or is_sup or is_sub) and not prev_block and prev_sym != " ":
                     opt_x = _optical_x_target(out_boxes[-1], b, eff_sy, gap)
                     cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
                 else:
@@ -1053,6 +1052,32 @@ class TeXBoxRenderer:
         sts = list(ib.strokes) + [{"page": self.page_idx, "pts": sl, "width": 0.52}]
         return Box(sts, ib.minx - 1.4, ib.miny - 1.4, ib.maxx + 1.6, ib.maxy + 1.4, sym=ib.sym)
 
+    def _render_bigop_substack(self, op_cmd: str, sub_body: str, sup_tex: str, fs: float) -> Box:
+        """Render \\sum_{\\substack{r1 \\\\ r2 \\\\ ...}} or \\prod_{\\substack{...}} as a true centered multi-row stack!"""
+        op_sym = "∑" if op_cmd == r"\sum" else "∏"
+        op_b = self._render_symbol(op_sym, fs * 1.15)
+        rows = [r.strip() for r in self._split_top_level(sub_body, r"\\") if r.strip()]
+        row_boxes = [self.render_latex_fragment(r, fs * 0.68) for r in rows]
+        row_boxes = [b for b in row_boxes if b is not None and b.strokes]
+        sup_b = self.render_latex_fragment(sup_tex, fs * 0.72) if sup_tex.strip() else None
+
+        max_w = max([op_b.w] + [b.w for b in row_boxes] + ([sup_b.w] if sup_b and sup_b.strokes else []))
+        cx = 0.5 * max_w
+        placed: List[Box] = [op_b.shifted(cx - 0.5 * (op_b.minx + op_b.maxx), 0.0)]
+        if sup_b and sup_b.strokes:
+            placed.append(sup_b.shifted(cx - 0.5 * (sup_b.minx + sup_b.maxx), (placed[0].miny - 2.6) - sup_b.maxy))
+        cur_y = placed[0].maxy + 2.8
+        for rb in row_boxes:
+            rbs = rb.shifted(cx - 0.5 * (rb.minx + rb.maxx), cur_y - rb.miny)
+            placed.append(rbs)
+            cur_y = rbs.maxy + 2.2
+        sts = [s for b in placed for s in b.strokes]
+        return Box(
+            sts, min(b.minx for b in placed), min(b.miny for b in placed),
+            max(b.maxx for b in placed), max(b.maxy for b in placed),
+            sym=op_sym, is_block=True,
+        )
+
     def _render_underbrace(self, expr_tex: str, sub_tex: str, fs: float) -> Box:
         eb = self.render_latex_fragment(expr_tex, fs)
         if eb is None or not eb.strokes:
@@ -1099,11 +1124,15 @@ class TeXBoxRenderer:
             return None
 
         # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
-        latex = re.sub(r"\\text\{([^}]*)\}", r"\\mathrm{\1}", latex)
+        # Preserve word spaces inside \text{...} by converting spaces to `\:` (clean medium word space that never ends with bare `\`)
+        latex = re.sub(
+            r"\\text\{([^}]*)\}",
+            lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\:", m.group(1).strip()) + "}" + (r"\:" if m.group(1).endswith(" ") else ""),
+            latex,
+        )
         latex = re.sub(r"\\operatorname\{([^}]*)\}", r"\\mathrm{\1}", latex)
-        latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\;(\\mathrm{mod}\\;\1)", latex)
-        latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\;(\\mathrm{mod}\\;\1)", latex)
-        latex = re.sub(r"\\substack\{([^}]*)\}", lambda m: m.group(1).replace(r"\\", r",\,"), latex)
+        latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\;(\\mathrm{mod}\\:\1)", latex)
+        latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\;(\\mathrm{mod}\\:\1)", latex)
         for src_cmd, dst_cmd in (
             (r"\implies", r"\Rightarrow"),
             (r"\iff", r"\Leftrightarrow"),
@@ -1116,6 +1145,33 @@ class TeXBoxRenderer:
             (r"\Big", ""), (r"\big", ""), (r"\bigg", ""), (r"\Bigg", ""),
         ):
             latex = latex.replace(src_cmd, dst_cmd)
+
+        # 0. Real multi-row \sum_{\substack{...}} / \prod_{\substack{...}} at brace depth 0!
+        m_sub_op = re.search(r"(\\sum|\\prod)\s*_\s*\{\s*\\substack\s*\{", latex)
+        if m_sub_op and self._find_top_level(latex, m_sub_op.group(1), is_word_cmd=True) == m_sub_op.start():
+            outer_b_start = latex.find("{", m_sub_op.start())
+            inner_b_start = latex.find("{", m_sub_op.end() - 1)
+            sub_body, after_inner = self._extract_balanced_brace(latex, inner_b_start)
+            _, after_outer = self._extract_balanced_brace(latex, outer_b_start)
+            sup_tex = ""
+            rest_pos = after_outer
+            m_sup = re.match(r"\s*\^\s*(\{[^}]*\}|[a-zA-Z0-9])", latex[after_outer:])
+            if m_sup:
+                sup_tex = m_sup.group(1).strip("{}")
+                rest_pos = after_outer + m_sup.end()
+            parts = []
+            if latex[:m_sub_op.start()].strip():
+                pb = self.render_latex_fragment(latex[:m_sub_op.start()], fs)
+                if pb:
+                    parts.append(pb)
+            parts.append(self._render_bigop_substack(m_sub_op.group(1), sub_body, sup_tex, fs))
+            if latex[rest_pos:].strip():
+                pb = self.render_latex_fragment(latex[rest_pos:], fs)
+                if pb:
+                    parts.append(pb)
+            return self._concat_boxes(parts, gap=4.0)
+        # Fallback for any remaining inline \substack
+        latex = re.sub(r"\\substack\{([^}]*)\}", lambda m: m.group(1).replace(r"\\", r",\,"), latex)
 
         # 1. Nested-safe stack-based \begin{env}...\end{env} at brace depth 0!
         b_idx = self._find_top_level(latex, r"\begin{")
