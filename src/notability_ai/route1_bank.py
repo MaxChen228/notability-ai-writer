@@ -40,6 +40,75 @@ SYMBOL_NAME_MAP = {
 COMPOUND_STEM_GLYPHS = {"‖", "∬", "∮", "ħ", "\u20d7"}  # norm, double-int, contour-int, hbar, combining vec arrow
 
 
+def _sample_bezier_stroke_arclen(st: Dict[str, Any], n_samples: int = 16) -> Optional[List[Tuple[float, float, float]]]:
+    """Sample a raw_bezier stroke into `n_samples` uniform arc-length (x, y, w) points."""
+    ox, oy = float(st["ox"]), float(st["oy"])
+    dense: List[Tuple[float, float, float]] = []
+    cx, cy, cw = ox, oy, 1.0
+    for seg in st.get("segs", []):
+        op = seg[0]
+        if op == "M":
+            cx, cy, cw = ox + seg[1], oy + seg[2], float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.1
+            dense.append((cx, cy, cw))
+        elif op == "C":
+            x1, y1 = ox + seg[1], oy + seg[2]
+            x2, y2 = ox + seg[3], oy + seg[4]
+            x3, y3 = ox + seg[5], oy + seg[6]
+            w3 = float(seg[7]) if 0.2 < float(seg[7]) < 5.0 else 1.1
+            for k in range(1, 7):
+                t = k / 6.0
+                u = 1.0 - t
+                px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
+                py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+                pw = cw + (w3 - cw) * t
+                dense.append((px, py, pw))
+            cx, cy, cw = x3, y3, w3
+        elif op == "L":
+            x1, y1 = ox + seg[1], oy + seg[2]
+            w1 = float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.1
+            for k in range(1, 4):
+                t = k / 3.0
+                dense.append((cx + (x1 - cx) * t, cy + (y1 - cy) * t, cw + (w1 - cw) * t))
+            cx, cy, cw = x1, y1, w1
+    if len(dense) < 2:
+        return None
+    cum = [0.0]
+    for i in range(1, len(dense)):
+        cum.append(cum[-1] + math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]))
+    total = cum[-1]
+    if total < 1e-4:
+        return [dense[0]] * n_samples
+    out = []
+    j = 0
+    for k in range(n_samples):
+        target = total * (k / (n_samples - 1))
+        while j < len(cum) - 2 and cum[j + 1] < target:
+            j += 1
+        span = max(1e-6, cum[j + 1] - cum[j])
+        a = (target - cum[j]) / span
+        p0, p1 = dense[j], dense[j + 1]
+        out.append((p0[0] + (p1[0] - p0[0]) * a, p0[1] + (p1[1] - p0[1]) * a, p0[2] + (p1[2] - p0[2]) * a))
+    return out
+
+
+def _pts_to_catmull_bezier_stroke(pts: List[Tuple[float, float, float]], dur_ms: int = 160) -> Dict[str, Any]:
+    """Exact C1-smooth Catmull-Rom -> native Notability cubic Bezier conversion (zero fitting distortion)."""
+    ox, oy, w0 = pts[0]
+    segs: List[List[Any]] = [["M", 0.0, 0.0, w0]]
+    n = len(pts)
+    for i in range(n - 1):
+        p0 = pts[max(0, i - 1)]
+        p1 = pts[i]
+        p2 = pts[i + 1]
+        p3 = pts[min(n - 1, i + 2)]
+        c1x = p1[0] + (p2[0] - p0[0]) / 6.0 - ox
+        c1y = p1[1] + (p2[1] - p0[1]) / 6.0 - oy
+        c2x = p2[0] - (p3[0] - p1[0]) / 6.0 - ox
+        c2y = p2[1] - (p3[1] - p1[1]) / 6.0 - oy
+        segs.append(["C", c1x, c1y, c2x, c2y, p2[0] - ox, p2[1] - oy, p2[2]])
+    return {"ox": ox, "oy": oy, "segs": segs, "dur_ms": dur_ms}
+
+
 def transform_raw_bezier_stroke(
     st: Dict[str, Any],
     src_mx: float,
@@ -50,14 +119,18 @@ def transform_raw_bezier_stroke(
     rot: float,
     base_width: float = 0.5977,
     page_idx: int = 0,
+    shear_x: float = 0.0,
+    aspect_x: float = 1.0,
 ) -> Tuple[Optional[Dict[str, Any]], Tuple[float, float, float, float]]:
-    """Exact mathematically lossless affine transform on native Notability cubic Bezier segments."""
+    """Exact mathematically lossless affine + elastic micro-warp on native Notability cubic Bezier segments."""
     cr, sr = math.cos(rot), math.sin(rot)
     ox, oy = float(st["ox"]), float(st["oy"])
 
     def xform(x_abs: float, y_abs: float):
-        dx = (x_abs - src_mx) * sc
-        dy = (y_abs - src_my) * sc
+        rx = x_abs - src_mx
+        ry = y_abs - src_my
+        dx = (rx * aspect_x + ry * shear_x) * sc
+        dy = ry * sc
         return dst_mx + dx * cr - dy * sr, dst_my + dx * sr + dy * cr
 
     abs_cmds = []
@@ -105,7 +178,7 @@ class LosslessPersonalBank:
     def __init__(self, labeled_bank_path: Optional[str] = None, seed: int = 20261208):
         self.rng = random.Random(seed)
         self.bank: Dict[str, List[Dict[str, Any]]] = {}
-        self._last_id: Dict[str, str] = {}
+        self._recent_ids: Dict[str, List[str]] = {}
         self.median_x_height: float = 11.0
         if labeled_bank_path and Path(labeled_bank_path).exists():
             self.load(labeled_bank_path)
@@ -146,19 +219,117 @@ class LosslessPersonalBank:
             return max(w, h) <= 8.0
         return True
 
+    def _breed_child_variant(self, pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Genetic / Geodesic Handwriting Crossover:
+        Breeds a brand-new child glyph on the user's real handwriting manifold from 2-3
+        same-topology, direction-compatible parent variants via arc-length convex blending
+        + per-stroke weight crossover!
+        """
+        if len(pool) < 2:
+            return None
+        # Pick primary parent and find compatible mates with identical stroke count & similar aspect
+        p0 = self.rng.choice(pool)
+        k_strokes = len(p0.get("strokes", []))
+        if k_strokes == 0 or k_strokes > 4:
+            return None
+        w0 = max(1.0, float(p0.get("w", 10.0)))
+        h0 = max(1.0, float(p0.get("h", 10.0)))
+        ar0 = w0 / h0
+        mates = [
+            v for v in pool
+            if v is not p0
+            and len(v.get("strokes", [])) == k_strokes
+            and 0.68 <= (max(1.0, float(v.get("w", 10.0))) / max(1.0, float(v.get("h", 10.0)))) / ar0 <= 1.48
+        ]
+        if not mates:
+            return None
+        parents = [p0] + self.rng.sample(mates, min(2 if len(mates) >= 2 and self.rng.random() < 0.45 else 1, len(mates)))
+
+        # Normalize each parent's strokes to its (mx, y_base, xh_guide) frame and verify direction compatibility
+        norm_parents: List[List[List[Tuple[float, float, float]]]] = []
+        ref_xh = float(p0.get("x_height_guide", max(6.0, h0 * 0.6)))
+        ref_yb = float(p0.get("y_baseline", p0["bb"][3]))
+        ref_mx = 0.5 * (p0["bb"][0] + p0["bb"][2])
+
+        for pv in parents:
+            pxh = max(4.0, float(pv.get("x_height_guide", ref_xh)))
+            pyb = float(pv.get("y_baseline", pv["bb"][3]))
+            pmx = 0.5 * (pv["bb"][0] + pv["bb"][2])
+            sc_n = ref_xh / pxh
+            p_st_pts = []
+            for st in pv["strokes"]:
+                pts = _sample_bezier_stroke_arclen(st, n_samples=16)
+                if pts is None:
+                    return None
+                p_st_pts.append([(ref_mx + (x - pmx) * sc_n, ref_yb + (y - pyb) * sc_n, w) for x, y, w in pts])
+            norm_parents.append(p_st_pts)
+
+        # Verify stroke-by-stroke direction compatibility (prevent blending opposite-direction strokes!)
+        for si in range(k_strokes):
+            s0 = norm_parents[0][si]
+            v0x, v0y = s0[-1][0] - s0[0][0], s0[-1][1] - s0[0][1]
+            n0 = math.hypot(v0x, v0y)
+            for pi in range(1, len(norm_parents)):
+                sp = norm_parents[pi][si]
+                vpx, vpy = sp[-1][0] - sp[0][0], sp[-1][1] - sp[0][1]
+                np_ = math.hypot(vpx, vpy)
+                if n0 > 1.5 and np_ > 1.5:
+                    cos_sim = (v0x * vpx + v0y * vpy) / (n0 * np_)
+                    if cos_sim < 0.40:
+                        return None
+
+        # Blend each stroke with Dirichlet convex weights (per-stroke slight crossover for multi-stroke glyphs!)
+        base_raw = [self.rng.uniform(0.25, 1.0) for _ in parents]
+        child_strokes = []
+        all_xs, all_ys = [], []
+        for si in range(k_strokes):
+            raw_w = [max(0.15, w * self.rng.uniform(0.75, 1.25)) for w in base_raw]
+            sw = sum(raw_w)
+            lam = [w / sw for w in raw_w]
+            blended_pts = []
+            for ui in range(16):
+                bx = sum(lam[pi] * norm_parents[pi][si][ui][0] for pi in range(len(parents)))
+                by = sum(lam[pi] * norm_parents[pi][si][ui][1] for pi in range(len(parents)))
+                bw = sum(lam[pi] * norm_parents[pi][si][ui][2] for pi in range(len(parents)))
+                blended_pts.append((bx, by, bw))
+                all_xs.append(bx); all_ys.append(by)
+            child_strokes.append(_pts_to_catmull_bezier_stroke(blended_pts, dur_ms=int(p0["strokes"][si].get("dur_ms", 160))))
+
+        child_bb = [min(all_xs), min(all_ys), max(all_xs), max(all_ys)]
+        return {
+            **p0,
+            "id": f"child_{self.rng.randint(100000, 999999)}",
+            "strokes": child_strokes,
+            "bb": child_bb,
+            "w": max(1.0, child_bb[2] - child_bb[0]),
+            "h": max(1.0, child_bb[3] - child_bb[1]),
+        }
+
     def pick_size_matched(self, key: str, target_h: float) -> Optional[Dict[str, Any]]:
         variants = self.bank.get(key)
         if not variants:
             return None
         if len(variants) == 1:
             return variants[0]
-        prev = self._last_id.get(key)
-        pool = [v for v in variants if v.get("id") != prev] or variants
-        # Prefer top-K variants closest to target_h so scale stays near 1.0!
+        # 5-step LRU history so repeated symbols (\mu, \Phi, g, i) cycle smoothly without cloning!
+        recent = self._recent_ids.get(key, [])
+        pool = [v for v in variants if v.get("id") not in recent] or [v for v in variants if v.get("id") != (recent[-1] if recent else None)] or variants
         pool_sorted = sorted(pool, key=lambda v: abs(float(v.get("h", target_h)) - target_h))
         top_k = pool_sorted[: min(6, len(pool_sorted))]
+
+        # 65% of the time, breed a brand-new child variant from 2-3 compatible real parents!
+        if len(top_k) >= 2 and self.rng.random() < 0.65:
+            child = self._breed_child_variant(top_k)
+            if child is not None:
+                return child
+
         chosen = self.rng.choice(top_k)
-        self._last_id[key] = chosen.get("id", "")
+        cid = chosen.get("id", "")
+        recent.append(cid)
+        if len(recent) > min(5, len(variants) - 1):
+            recent = recent[-min(5, len(variants) - 1):]
+        self._recent_ids[key] = recent
         return chosen
 
     def make_glyph_placer(
@@ -259,6 +430,143 @@ class LosslessPersonalBank:
                     for k in range(3)
                 ]
                 return sts, (x0 - 0.6, y0 - 1.0, x0 + 2 * dx + 0.6, y0 + 2 * dy + 1.0)
+            if key == "⋮":  # \vdots
+                cx, y0 = gx + 0.45 * adv, g_base_y - 0.78 * fs
+                dy = max(3.2, fs * 0.28)
+                sts = [
+                    {"page": page_idx, "pts": [(cx - 0.4, y0 + k * dy, 1.1), (cx + 0.4, y0 + k * dy + 0.3, 1.1)], "width": stroke_w}
+                    for k in range(3)
+                ]
+                return sts, (cx - 0.8, y0 - 1.0, cx + 0.8, y0 + 2 * dy + 1.0)
+            if key == "Π":  # uppercase \Pi
+                x0, x1 = gx + 1.2, gx + max(8.5, fs * 0.64)
+                yt, yb = g_base_y - 0.78 * fs, g_base_y
+                return [
+                    {"page": page_idx, "pts": [(x0 - 0.6, yt, 0.92), (0.5 * (x0 + x1), yt - 0.3, 1.04), (x1 + 0.6, yt, 0.92)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(x0 + 1.2, yt, 1.0), (x0 + 1.0, yb, 1.04)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(x1 - 1.2, yt, 1.0), (x1 - 1.0, yb, 1.04)], "width": stroke_w},
+                ], (x0 - 0.8, yt - 0.8, x1 + 0.8, yb + 0.5)
+            if key == "Θ":  # uppercase \Theta
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.40 * fs
+                rx, ry = max(3.8, fs * 0.30), max(4.8, fs * 0.38)
+                oval = [(cx + rx * math.cos(2 * math.pi * k / 14), cy + ry * math.sin(2 * math.pi * k / 14), 0.98) for k in range(15)]
+                bar = [(cx - rx * 0.62, cy, 0.95), (cx + rx * 0.62, cy, 0.95)]
+                return [
+                    {"page": page_idx, "pts": oval, "width": stroke_w},
+                    {"page": page_idx, "pts": bar, "width": stroke_w * 0.92},
+                ], (cx - rx, cy - ry, cx + rx, cy + ry)
+            if key == "℘":  # Weierstrass \wp
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.32 * fs
+                r = max(3.2, fs * 0.25)
+                pts = [
+                    (cx - r * 1.1, cy - r * 0.6, 0.85), (cx - r * 0.6, cy - r * 1.1, 1.0),
+                    (cx - r * 0.3, cy + r * 1.3, 1.08), (cx - r * 0.2, cy - r * 0.2, 1.0),
+                    (cx + r * 0.6, cy - r * 0.8, 1.02), (cx + r * 1.0, cy, 1.05),
+                    (cx + r * 0.4, cy + r * 0.7, 0.98), (cx - r * 0.2, cy + r * 0.5, 0.85),
+                ]
+                return [{"page": page_idx, "pts": pts, "width": stroke_w}], (cx - r * 1.2, cy - r * 1.2, cx + r * 1.1, cy + r * 1.4)
+            if key in ("⊗", "⊕"):  # \otimes / \oplus
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                r = max(4.0, fs * 0.30)
+                ring = [(cx + r * math.cos(2 * math.pi * k / 14), cy + r * math.sin(2 * math.pi * k / 14), 0.96) for k in range(15)]
+                if key == "⊗":
+                    d = r * 0.70
+                    s1 = [(cx - d, cy - d, 0.95), (cx + d, cy + d, 0.95)]
+                    s2 = [(cx + d, cy - d, 0.95), (cx - d, cy + d, 0.95)]
+                else:
+                    s1 = [(cx - r * 0.85, cy, 0.95), (cx + r * 0.85, cy, 0.95)]
+                    s2 = [(cx, cy - r * 0.85, 0.95), (cx, cy + r * 0.85, 0.95)]
+                return [
+                    {"page": page_idx, "pts": ring, "width": stroke_w * 0.92},
+                    {"page": page_idx, "pts": s1, "width": stroke_w * 0.9},
+                    {"page": page_idx, "pts": s2, "width": stroke_w * 0.9},
+                ], (cx - r, cy - r, cx + r, cy + r)
+            if key in ("≪", "≫"):  # \ll / \gg
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                w, h = max(4.2, fs * 0.32), max(3.6, fs * 0.28)
+                sgn = -1.0 if key == "≪" else 1.0
+                sts = []
+                for off in (-2.2, 2.2):
+                    sts.append({"page": page_idx, "pts": [(cx + off - sgn * w * 0.5, cy - h, 0.92), (cx + off + sgn * w * 0.5, cy, 1.05)], "width": stroke_w})
+                    sts.append({"page": page_idx, "pts": [(cx + off + sgn * w * 0.5, cy, 1.05), (cx + off - sgn * w * 0.5, cy + h, 0.92)], "width": stroke_w})
+                return sts, (cx - 2.2 - w * 0.5, cy - h, cx + 2.2 + w * 0.5, cy + h)
+            if key in ("≻", "≺", "⪰", "⪯"):  # \succ / \prec / \succeq / \preceq
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.36 * fs
+                w, h = max(5.2, fs * 0.40), max(3.4, fs * 0.26)
+                sgn = 1.0 if key in ("≻", "⪰") else -1.0
+                c_top = [(cx - sgn * w * 0.5, cy - h, 0.92), (cx + sgn * w * 0.1, cy - h * 0.25, 1.0), (cx + sgn * w * 0.5, cy, 1.05)]
+                c_bot = [(cx + sgn * w * 0.5, cy, 1.05), (cx + sgn * w * 0.1, cy + h * 0.25, 1.0), (cx - sgn * w * 0.5, cy + h, 0.92)]
+                sts = [{"page": page_idx, "pts": c_top, "width": stroke_w}, {"page": page_idx, "pts": c_bot, "width": stroke_w}]
+                yb = cy + h
+                if key in ("⪰", "⪯"):
+                    yb = cy + h + 2.6
+                    sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.95), (cx + w * 0.5, yb, 0.95)], "width": stroke_w})
+                return sts, (cx - w * 0.5, cy - h, cx + w * 0.5, yb + 0.5)
+            if key == "∖":  # \setminus
+                x0, x1 = gx + 1.5, gx + max(5.5, fs * 0.42)
+                yt, yb = g_base_y - 0.72 * fs, g_base_y + 0.08 * fs
+                return [{"page": page_idx, "pts": [(x0, yt, 0.92), (0.5 * (x0 + x1), 0.5 * (yt + yb), 1.04), (x1, yb, 0.92)], "width": stroke_w}], (x0, yt, x1, yb)
+            if key == "⇔":  # \iff / \Leftrightarrow
+                x0, x1 = gx + 1.0, gx + max(11.5, fs * 0.90)
+                cy = g_base_y - 0.34 * fs
+                g = max(1.6, fs * 0.12)
+                return [
+                    {"page": page_idx, "pts": [(x0 + 2.2, cy - g, 0.95), (x1 - 2.2, cy - g, 0.95)], "width": stroke_w * 0.9},
+                    {"page": page_idx, "pts": [(x0 + 2.2, cy + g, 0.95), (x1 - 2.2, cy + g, 0.95)], "width": stroke_w * 0.9},
+                    {"page": page_idx, "pts": [(x0 + 3.2, cy - g - 1.8, 0.9), (x0, cy, 1.05), (x0 + 3.2, cy + g + 1.8, 0.9)], "width": stroke_w * 0.9},
+                    {"page": page_idx, "pts": [(x1 - 3.2, cy - g - 1.8, 0.9), (x1, cy, 1.05), (x1 - 3.2, cy + g + 1.8, 0.9)], "width": stroke_w * 0.9},
+                ], (x0, cy - g - 2.0, x1, cy + g + 2.0)
+            if key == "□":  # d'Alembertian \Box
+                x0, y0 = gx + 1.2, g_base_y - 0.68 * fs
+                s = max(6.5, fs * 0.52)
+                return [
+                    {"page": page_idx, "pts": [(x0, y0, 0.95), (x0 + s, y0, 0.95)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(x0 + s, y0, 0.95), (x0 + s, y0 + s, 0.95)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(x0 + s, y0 + s, 0.95), (x0, y0 + s, 0.95)], "width": stroke_w},
+                    {"page": page_idx, "pts": [(x0, y0 + s, 0.95), (x0, y0, 0.95)], "width": stroke_w},
+                ], (x0, y0, x0 + s, y0 + s)
+            if key in ("∴", "∵"):  # \therefore / \because
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                d = max(2.6, fs * 0.21)
+                coords = [(cx, cy - d), (cx - d, cy + d), (cx + d, cy + d)] if key == "∴" else [(cx - d, cy - d), (cx + d, cy - d), (cx, cy + d)]
+                sts = [{"page": page_idx, "pts": [(px - 0.5, py, 1.12), (px + 0.5, py + 0.3, 1.12)], "width": stroke_w} for px, py in coords]
+                return sts, (cx - d - 0.8, cy - d - 0.8, cx + d + 0.8, cy + d + 0.8)
+            if key in ("≅", "≃"):  # \cong / \simeq
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                w = max(7.0, fs * 0.56)
+                ty = cy - 2.4
+                tilde = [(cx - w * 0.5, ty + 0.9, 0.9), (cx - w * 0.17, ty - 0.9, 1.02), (cx + w * 0.17, ty + 0.9, 1.02), (cx + w * 0.5, ty - 0.9, 0.9)]
+                sts = [{"page": page_idx, "pts": tilde, "width": stroke_w * 0.92}, {"page": page_idx, "pts": [(cx - w * 0.5, cy + 0.6, 0.96), (cx + w * 0.5, cy + 0.6, 0.96)], "width": stroke_w}]
+                yb = cy + 0.8
+                if key == "≅":
+                    yb = cy + 3.0
+                    sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.96), (cx + w * 0.5, yb, 0.96)], "width": stroke_w})
+                return sts, (cx - w * 0.5, ty - 1.2, cx + w * 0.5, yb + 0.8)
+            if key == "⊆":  # \subseteq
+                s1, b1 = _placer("⊂", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
+                yb = b1[3] + 2.2
+                s1.append({"page": page_idx, "pts": [(b1[0], yb, 0.95), (b1[2], yb, 0.95)], "width": stroke_w})
+                return s1, (b1[0], b1[1], b1[2], yb + 0.6)
+            if key == "∅":  # \emptyset
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.36 * fs
+                r = max(3.6, fs * 0.28)
+                ring = [(cx + r * math.cos(2 * math.pi * k / 12), cy + r * math.sin(2 * math.pi * k / 12), 0.98) for k in range(13)]
+                sl = [(cx - r * 1.15, cy + r * 1.15, 0.92), (cx + r * 1.15, cy - r * 1.15, 0.96)]
+                return [{"page": page_idx, "pts": ring, "width": stroke_w}, {"page": page_idx, "pts": sl, "width": stroke_w}], (cx - r * 1.2, cy - r * 1.2, cx + r * 1.2, cy + r * 1.2)
+            if key == "∘":  # \circ
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                r = max(2.0, fs * 0.16)
+                ring = [(cx + r * math.cos(2 * math.pi * k / 10), cy + r * math.sin(2 * math.pi * k / 10), 0.98) for k in range(11)]
+                return [{"page": page_idx, "pts": ring, "width": stroke_w * 0.9}], (cx - r, cy - r, cx + r, cy + r)
+            if key == "⋆":  # \star
+                cx, cy = gx + 0.5 * adv, g_base_y - 0.34 * fs
+                r = max(2.8, fs * 0.22)
+                sts = [
+                    {"page": page_idx, "pts": [(cx, cy - r, 0.95), (cx, cy + r, 0.95)], "width": stroke_w * 0.88},
+                    {"page": page_idx, "pts": [(cx - r * 0.9, cy - r * 0.45, 0.95), (cx + r * 0.9, cy + r * 0.45, 0.95)], "width": stroke_w * 0.88},
+                    {"page": page_idx, "pts": [(cx + r * 0.9, cy - r * 0.45, 0.95), (cx - r * 0.9, cy + r * 0.45, 0.95)], "width": stroke_w * 0.88},
+                ]
+                return sts, (cx - r, cy - r, cx + r, cy + r)
             if key == "\ue0f0":  # Feynman slash \not{\partial}
                 s1, b1 = _placer("∂", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
                 sl = [
@@ -423,10 +731,13 @@ class LosslessPersonalBank:
                     src_my = float(chosen["y_baseline"])
                     dst_my = g_base_y + self.rng.uniform(-0.25, 0.25)
                 else:
-                    # Non-descender letters, digits, ligatures (a-z, A-Z, 0-9, det, sin, cos, lim, ln, dx, dt):
-                    # Pin true ink bottom directly onto the baseline so `det(A) = 11` aligns 100% flat!
-                    src_my = y1
-                    dst_my = g_base_y + self.rng.uniform(-0.25, 0.25)
+                    # Non-descender letters, digits, ligatures:
+                    # Curved-bottom glyphs get a gentle natural baseline blend; flat-bottoms pin cleanly to y=0!
+                    if key in ("0", "o", "O", "c", "C", "s", "S", "e", "a", "u", "d", "b", "σ", "δ", "ω", "Φ", "Ω"):
+                        src_my = 0.72 * y1 + 0.28 * float(chosen["y_baseline"])
+                    else:
+                        src_my = y1
+                    dst_my = g_base_y + self.rng.uniform(-0.18, 0.18)
             else:
                 src_my = 0.5 * (y0 + y1)
                 # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
@@ -449,9 +760,12 @@ class LosslessPersonalBank:
                 elif key in PUNCT_HIGH:
                     dst_my = g_base_y - 0.72 * fs
                 else:
-                    dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.35, 0.35)
+                    dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.22, 0.22)
 
-            rot = line_slope + self.rng.uniform(-0.032, 0.032)
+            # Small residual rotation + lossless Bezier elastic micro-warp (turns 10 variants into infinite non-cloning variants!)
+            rot = line_slope + self.rng.uniform(-0.015, 0.015)
+            shear_x = self.rng.uniform(-0.045, 0.045)
+            aspect_x = self.rng.uniform(0.95, 1.05)
             # Subtle stroke width scaling for sub/superscripts so small indices stay crisp!
             stroke_w = base_width * min(1.0, max(0.76, fs / 14.5))
             out_sts = []
@@ -460,6 +774,7 @@ class LosslessPersonalBank:
                 nst, sbb = transform_raw_bezier_stroke(
                     st, src_mx, src_my, dst_mx, dst_my, sc, rot,
                     base_width=stroke_w, page_idx=page_idx,
+                    shear_x=shear_x, aspect_x=aspect_x,
                 )
                 if nst is not None:
                     out_sts.append(nst)
