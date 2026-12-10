@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from . import engine_knobs, hbar_bank
 from .route2.trajectories import sample_bezier_stroke_dense
 
 
@@ -32,6 +33,9 @@ def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random
     have authentic human wrist drift & asymmetric pen-down -> firm middle -> light lift-off pressure!
     """
     dx, dy = x2 - x1, y2 - y1
+    kn = engine_knobs.current()
+    if kn.hbar("rules") and abs(dy) < abs(dx):
+        return hbar_bank.hand_rule(x1, y1, x2, y2, rng, amp=kn.hbar_amp)
     length = max(1.0, math.hypot(dx, dy))
     nx, ny = -dy / length, dx / length  # unit normal
     n = max(8, min(44, int(length / 5.0)))

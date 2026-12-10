@@ -89,3 +89,25 @@ def test_line_feats_finite_on_simple_line():
     img[10:30, 5:300] = 255
     f = line_feats(polys, img, "abcde", "math")
     assert f["n_gaps_per_width"] > 0 and np.isfinite(f["turn_mean_abs_deg"]) and np.isfinite(f["start_turn_deg"])
+
+
+def test_hbar_knobs_validated_and_bars_span_the_chord(monkeypatch):
+    from notability_ai import hbar_bank
+
+    assert not engine_knobs.DEFAULT.hbar("rules") and not engine_knobs.DEFAULT.hbar("glyphs")
+    with pytest.raises(ValueError):
+        engine_knobs.from_json('{"hbar_mode": "banks"}')
+    with pytest.raises(ValueError):
+        engine_knobs.from_json('{"hbar_scope": "everything"}')
+    k = engine_knobs.from_json('{"hbar_mode": "bank", "hbar_scope": "rules"}')
+    assert k.hbar("rules") and not k.hbar("glyphs")
+    # a hooked, bowed stroke: the landing hook backtracks, the end flicks up
+    u = np.r_[0.04, 0.0, np.linspace(0.02, 1.0, 30)]
+    v = np.r_[0.05, 0.0, 0.03 * np.sin(np.linspace(0, np.pi, 30))]
+    v[-1] -= 0.06
+    monkeypatch.setattr(hbar_bank, "load", lambda: hbar_bank.Bank([{"len": 10.0, "tilt": 0.0, "uv": np.c_[u, v].tolist()}]))
+    rng = random.Random(0)
+    for amp in (0.0, 1.0):
+        p = np.asarray(hbar_bank.bar_points(5.0, 2.0, 45.0, 2.0, rng, amp=amp))
+        assert np.ptp(p[:, 0]) == pytest.approx(40.0, rel=0.02) and abs(p[:, 0].min() - 5.0) < 0.5
+        assert (np.ptp(p[:, 1]) < 1e-9) if amp == 0.0 else (np.ptp(p[:, 1]) > 1.0)

@@ -48,11 +48,26 @@ class Knobs:
     wild_top: int = 0  # > 0: only the wild_top symbols with the most wild variants (0 = every eligible symbol)
     wild_card: str = "e3_wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
 
+    # E2 hand-drawn horizontal bars (hbar_bank): "off" | "bank" (harvested real bar residuals)
+    hbar_mode: str = "off"
+    # residual blend: 0 = straight chord, 1 = the harvested stroke as written
+    hbar_amp: float = 1.0
+    # where bank bars apply: "all" | "rules" (fraction bar, radical overbar, overline, arrow shafts) | "glyphs" (card = - + ...)
+    hbar_scope: str = "all"
+
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
             raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")
         if self.jit_trunc <= 0.0:
             raise ValueError(f"knob jit_trunc must be > 0, got {self.jit_trunc!r}")
+        if self.hbar_mode not in ("off", "bank"):
+            raise ValueError(f"knob hbar_mode must be 'off' or 'bank', got {self.hbar_mode!r}")
+        if self.hbar_scope not in ("all", "rules", "glyphs"):
+            raise ValueError(f"knob hbar_scope must be 'all', 'rules' or 'glyphs', got {self.hbar_scope!r}")
+
+    def hbar(self, scope: str) -> bool:
+        """Bank bars are on for `scope` ("rules" or "glyphs")."""
+        return self.hbar_mode == "bank" and self.hbar_scope in ("all", scope)
 
 
 DEFAULT = Knobs()
