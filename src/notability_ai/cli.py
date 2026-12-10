@@ -7,6 +7,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw publish plan.json               -> import into Notability folder, trash older same-title notes
   nbw score                           -> naturalness AUC (0.5 = indistinguishable from real)
   nbw glyphs | nbw verify | nbw card-sync [--dry]
+  nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI-format API)
 """
 from __future__ import annotations
 
@@ -117,6 +118,7 @@ def cmd_try(a) -> None:
     d = ROOT / "outputs" / "_try"
     d.mkdir(parents=True, exist_ok=True)
     plan = {"title": "try", "out": "try.ntb", "compose": [{"images": []}], "fontsize": a.fs, "seed": a.seed,
+            "layout": bool(a.layout),
             "flows": [{"page": 0, "region": [62, 40, 562, 760], "label": "try", "lines": a.latex}]}
     (d / "try.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     try:
@@ -169,7 +171,7 @@ def cmd_glyphs(a) -> None:
 
 
 def cmd_verify(a) -> None:
-    jobs = {"tests": ["tests/test_pipeline.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
+    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
             "paper3": ["benchmarks/run_paper_3_pdf.py"]}
     res = {}
     for k, cmd in jobs.items():
@@ -229,6 +231,29 @@ def cmd_card_sync(a) -> None:
     _emit({"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "log": tail})
 
 
+def cmd_agent(a) -> None:
+    from .agent.handwriting import make_agent
+    from .agent.llm import make_model
+
+    def confirm(name: str, args: dict) -> bool:
+        if a.yes:
+            return True
+        if not sys.stdin.isatty():
+            return False
+        return input(f"\n[agent] allow {name} {json.dumps(args, ensure_ascii=False)}? [y/N] ").strip().lower() == "y"
+
+    def show(kind: str, d: dict) -> None:
+        if kind == "turn" and d["content"]:
+            print(f"[{d['step']}] {d['content'][:400]}", file=sys.stderr)
+        elif kind == "tool":
+            print(f"[{d['step']}] {'ok ' if d['ok'] else 'ERR'} {d['name']} ({d['seconds']}s) {d['result'][:200]}", file=sys.stderr)
+
+    model = make_model(a.provider, a.model, api=a.api, effort=a.effort)
+    agent = make_agent(model, session=a.session, confirm=confirm, on_event=None if a.quiet else show, max_steps=a.max_steps)
+    res = agent.run(a.task)
+    _emit({**res.summary(), "model": model.name, "trace": str(agent.trace.path)})
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="nbw", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -245,6 +270,7 @@ def main(argv=None) -> None:
     s = sub.add_parser("try", help="render LaTeX lines to one PNG to check glyphs/layout")
     s.add_argument("latex", nargs="+")
     s.add_argument("--fs", type=float, default=13.0)
+    s.add_argument("--layout", action="store_true", help="apply the user's layout bank (spacing/size/scripts)")
     s.add_argument("--seed", type=int, default=1)
     s.set_defaults(fn=cmd_try)
     s = sub.add_parser("publish", help="import plan's .ntb (or a .ntb + --title) into Notability")
@@ -272,6 +298,17 @@ def main(argv=None) -> None:
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
     s.set_defaults(fn=cmd_card_sync)
+    s = sub.add_parser("agent", help="run the handwriting agent on a task (progress on stderr, summary JSON on stdout)")
+    s.add_argument("task")
+    s.add_argument("--provider", default="openai", help="openai | deepseek | gemini (keys from env or ~/.secrets)")
+    s.add_argument("--model", help="model id (default per provider, or $NBW_LLM_MODEL)")
+    s.add_argument("--api", choices=["chat", "responses"], help="wire format (default per provider: openai=responses)")
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"], help="reasoning effort (model default if unset)")
+    s.add_argument("--session", help="workspace name under outputs/agent/ (default: timestamp)")
+    s.add_argument("--max-steps", type=int, default=40)
+    s.add_argument("--yes", action="store_true", help="approve side effects (publish) without asking")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_agent)
     a = ap.parse_args(argv)
     a.fn(a)
 
