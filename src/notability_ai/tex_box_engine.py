@@ -608,24 +608,6 @@ class TeXBoxRenderer:
             eff_fs = max(fs, self.base_fs * 0.58)
         else:
             eff_fs = fs
-        # Plain math capital 'L' (e.g. D_{KL}, ELBO, L_k) renders as an organic non-repeating straight L
-        # (while \mathcal{L} -> 'ℒ' uses the user's real calligraphic ℒ from the card!)
-        if sym == "L":
-            h = eff_fs * self.rng.uniform(0.79, 0.89)
-            w = eff_fs * self.rng.uniform(0.44, 0.56)
-            slant = (getattr(self.bank, "natural_slant", 0.05) + self.rng.uniform(-0.06, 0.08)) * h
-            nib_w = 0.56 * min(1.04, max(0.72, (eff_fs / 13.5) ** 0.42))
-            bx = self.rng.uniform(-0.5, 0.5)
-            by = self.rng.uniform(-0.3, 0.3)
-            v_st = _organic_segment(slant, -h, bx, by, self.rng, bow_amp=0.65, wob_amp=0.26, n_pts=7)
-            h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, by + self.rng.uniform(-0.8, 0.7), self.rng, bow_amp=0.55, wob_amp=0.22, n_pts=6)
-            all_pts = v_st + h_st
-            minx = min(p[0] for p in all_pts)
-            sts = [
-                {"page": self.page_idx, "pts": [(p[0] - minx, p[1], p[2]) for p in v_st], "width": nib_w},
-                {"page": self.page_idx, "pts": [(p[0] - minx, p[1], p[2]) for p in h_st], "width": nib_w},
-            ]
-            return Box(sts, 0.0, min(p[1] for p in all_pts), max(p[0] for p in all_pts) - minx, max(p[1] for p in all_pts), sym="L")
         sts, bb = self.placer(sym, 0.0, 0.0, eff_fs, max(eff_fs * 0.48, 4.0), eff_fs * 0.7, 0.0, 0.0)
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.4, 0.0, sym=sym)
@@ -1193,16 +1175,17 @@ class TeXBoxRenderer:
                 pos = tm.end()
         return None
 
-    def _concat_boxes(self, parts: List[Box], gap: float = 3.5) -> Optional[Box]:
+    def _concat_boxes(self, parts: List[Box], gap: float = 3.5, gaps: Optional[List[float]] = None) -> Optional[Box]:
+        """Concatenate boxes horizontally; `gaps[i-1]` (if given) overrides `gap` before parts[i]."""
         if not parts:
             return None
         out: List[Box] = []
         cur_x = 0.0
-        for p in parts:
+        for i, p in enumerate(parts):
             if out:
                 prev_s = out[-1].sym
                 cur_s = p.sym
-                eff_gap = gap
+                eff_gap = gaps[i - 1] if gaps is not None else gap
                 if prev_s in WIDE_OPS or cur_s in WIDE_OPS:
                     eff_gap = max(eff_gap, 5.0)
                 elif prev_s in MED_OPS or cur_s in MED_OPS:
@@ -1388,7 +1371,7 @@ class TeXBoxRenderer:
         """
         Dedicated English/prose TextBox renderer for \\text{...}, \\operatorname{...}, and multi-letter \\mathrm{...}:
         Uses tight `mode='prose'` optical kerning, all 30 real English ligatures, smooth AR(1) baseline flow,
-        and crisp hand-drawn straight 'L' so math-mode words (MultiHead, Concat, Attention, s.t., model)
+        so math-mode words (MultiHead, Concat, Attention, s.t., model)
         match the exact handwriting rhythm of surrounding English prose!
         """
         if not text:
@@ -1689,17 +1672,35 @@ class TeXBoxRenderer:
                         )
                     )
                     if is_plain_word:
-                        parts = []
-                        if latex[:tx_idx].strip():
-                            pb = self.render_latex_fragment(latex[:tx_idx], fs)
+                        # Explicit spacing at either boundary (`x\ \text{ if }\ y`, `\quad`, or spaces inside
+                        # the braces) becomes a real word gap; it is stripped from the math fragments because
+                        # a dangling `\ ` is a mathtext parse error and ink-aligned concat would drop it anyway.
+                        sp_re = r"(?:\\ |\\,|\\;|\\:|\\quad|\\qquad|~|\s)+"
+                        word_gap = max(5.2, fs * 0.52)
+                        left_tex = latex[:tx_idx]
+                        right_tex = latex[a1:]
+                        m_l = re.search(sp_re + "$", left_tex)
+                        m_r = re.match(sp_re, right_tex)
+                        space_left = bool(m_l and m_l.group(0).strip()) or txt_body.startswith(" ")
+                        space_right = bool(m_r and m_r.group(0).strip()) or txt_body.endswith(" ")
+                        if m_l:
+                            left_tex = left_tex[:m_l.start()]
+                        if m_r:
+                            right_tex = right_tex[m_r.end():]
+                        parts, gaps = [], []
+                        if left_tex.strip():
+                            pb = self.render_latex_fragment(left_tex, fs)
                             if pb:
                                 parts.append(pb)
+                        if parts:
+                            gaps.append(word_gap if space_left else 2.2)
                         parts.append(self._render_text_box(txt_body, fs))
-                        if latex[a1:].strip():
-                            pb = self.render_latex_fragment(latex[a1:], fs)
+                        if right_tex.strip():
+                            pb = self.render_latex_fragment(right_tex, fs)
                             if pb:
+                                gaps.append(word_gap if space_right else 2.2)
                                 parts.append(pb)
-                        return self._concat_boxes(parts, gap=2.2)
+                        return self._concat_boxes(parts, gaps=gaps)
 
         # 8. If \frac{num}{den} contains inner \left, \not, or \begin, render top-level \frac recursively so inner macros work!
         fr_idx = self._find_top_level(latex, r"\frac", is_word_cmd=True)
@@ -1744,6 +1745,7 @@ def layout_latex_line_texbox(
     max_width: float = 475.0,
     box_final: bool = False,
     page_idx: int = 0,
+    stats: Optional[dict] = None,
 ):
     """
     Top-level driver: renders `latex` via recursive TeX-Box AST, applies subtle natural baseline
@@ -1791,6 +1793,8 @@ def layout_latex_line_texbox(
     cur_w = maxx - start_x
     if cur_w > max_width and cur_w > 1.0:
         sf = max_width / cur_w
+        if stats is not None:
+            stats["scale"] = sf
         w_comp = sf ** 0.45
         shrunk = []
         for st in all_strokes:

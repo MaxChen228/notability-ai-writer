@@ -11,6 +11,7 @@ Key guarantees for pixel-exact fidelity inside Notability:
 import json
 import math
 import random
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -250,6 +251,8 @@ class LosslessPersonalBank:
         self.global_med_pressure: float = 1.32
         self.natural_slant: float = 0.05
         self._sym_stats: Dict[str, Dict[str, float]] = {}
+        # Symbols that had no card glyph and were drawn as a placeholder dash (reset per build).
+        self.missing: Counter = Counter()
         # Biomechanical AR(1) wrist-inertia state (low-frequency smooth drift across consecutive glyphs!)
         self._motor_rot: float = 0.0
         self._motor_shear: float = 0.0
@@ -1059,6 +1062,8 @@ class LosslessPersonalBank:
                         {"page": page_idx, "pts": cup, "width": stroke_w},
                         {"page": page_idx, "pts": stem, "width": stroke_w},
                     ], (cx - w * 0.5 - 1, yt - 1.5, cx + w * 0.5 + 1, yb + 0.28 * fs)
+                # No card glyph and no native handler: draw a placeholder dash and record it.
+                self.missing[key] += 1
                 x0 = gx + 1.0
                 x1 = gx + max(3.5, adv * 0.65)
                 ym = g_base_y - fs * 0.35

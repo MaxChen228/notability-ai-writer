@@ -13,14 +13,17 @@ Dual-route AI handwriting synthesis & Notability `.ntb` automation system.
 
 ## Common Commands
 ```bash
+# 0. Handwrite into Notability (agent CLI; see skill notability-handwrite)
+nbw inspect <pdf|note>; nbw build plan.json; nbw publish plan.json
+
 # 1. Incrementally sync new .ntb notes from Google Drive Auto-Backup
 bash scripts/sync_notes.sh
 
 # 2. Rebuild Master Corpus + Route 1 Glyph Bank + Route 2 6D Trajectories
-python3 scripts/run_ingest.py
+uv run python scripts/run_ingest.py
 
 # 3. Verify full pipeline tests
-python3 tests/test_pipeline.py
+nbw verify   # tests + Boss-100 + Paper-3
 
 # 4. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
 notability --help

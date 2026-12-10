@@ -1,0 +1,236 @@
+"""nbw — agent-facing CLI for writing in the user's handwriting into Notability.
+
+Every command prints one compact JSON line on stdout. Workflow:
+  nbw inspect <pdf | note title/id>   -> page PNGs + writable zones (+ note's ink/attachments)
+  nbw try "<latex>" ...               -> render snippets, report missing glyphs (quick check)
+  nbw build plan.json                 -> .ntb + p<N>.png + sheet.png + warnings
+  nbw publish plan.json               -> import into Notability folder, trash older same-title notes
+  nbw glyphs | nbw verify | nbw card-sync [--dry]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, List
+
+ROOT = Path(__file__).resolve().parents[2]
+PY = str(ROOT / ".venv" / "bin" / "python")
+MASTER_NOTE = "4c12ba7a-4427-422b-911c-75fd00df9805"
+DEFAULT_FOLDER = "Handwriting AI"
+
+
+def _emit(obj: Any) -> None:
+    print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+
+
+def _nb() -> str:
+    exe = shutil.which("notability") or str(Path.home() / ".cargo" / "bin" / "notability")
+    if not Path(exe).exists():
+        sys.exit("notability CLI not found (expected ~/.cargo/bin/notability)")
+    return exe
+
+
+def _nb_json(*args: str) -> Any:
+    r = subprocess.run([_nb(), *args, "--format", "json"], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"notability {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:400]}")
+    return json.loads(r.stdout)
+
+
+def _walk(o: Any):
+    if isinstance(o, dict):
+        yield o
+        for v in o.values():
+            yield from _walk(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _walk(v)
+
+
+# ---------------------------------------------------------------- inspect
+def cmd_inspect(a) -> None:
+    import fitz
+
+    from .pdf_layout import detect_pdf_writable_regions
+
+    name = Path(a.src).stem if Path(a.src).expanduser().exists() else a.src
+    out = Path(a.out or (ROOT / "outputs" / "_inspect" / name.replace("/", "_"))).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    res: dict = {"dir": str(out), "note_paths": "pngs/assets are relative to dir"}
+    src = Path(a.src).expanduser()
+    pdf = src if src.exists() else None
+    if pdf is None:  # Notability note reference
+        info = _nb_json("files", "export", a.src, "--to", "source-pdf", "--to", "pdf", "--no-label", "--out", str(out))
+        files = [f for d in _walk(info) for f in d.get("files", []) if isinstance(f, str)]
+        res["note"] = next((d.get("title") for d in _walk(info) if d.get("title")), a.src)
+        srcs = [f for f in files if f.endswith(".source.pdf")]
+        res["ink_pdf"] = next((f for f in files if f.endswith(".pdf") and not f.endswith(".source.pdf")), None)
+        if srcs:
+            pdf = Path(srcs[0])
+        else:
+            assets = _nb_json("files", "export", a.src, "--to", "assets", "--out", str(out / "assets"))
+            res["assets"] = [str(Path(f).relative_to(out)) for d in _walk(assets) for f in d.get("files", []) if isinstance(f, str)]
+            res["hint"] = "no worksheet PDF: problems are in assets/ink_pdf; use plan.compose with asset images"
+            pdf = Path(res["ink_pdf"]) if res["ink_pdf"] else None
+    if pdf is None:
+        _emit(res)
+        return
+    res["pdf"] = str(pdf)
+    doc = fitz.open(str(pdf))
+    pngs = []
+    for i, pg in enumerate(doc):
+        p = out / f"page{i + 1}.png"
+        pg.get_pixmap(dpi=a.dpi).save(str(p))
+        pngs.append(p.name)
+    res["size"] = [round(doc[0].rect.width), round(doc[0].rect.height)]
+    res["pngs"] = pngs
+    zones = []
+    for pg in detect_pdf_writable_regions(str(pdf)):
+        for z in pg.get("zones", []):
+            zones.append({"page": z["page"], "rect": [round(z["x0"]), round(z["y0"]), round(z["x1"]), round(z["y1"])],
+                          "after": z.get("after_text", "")[:60]})
+        for k, b in (pg.get("inline_blanks") or {}).items():
+            zones.append({"page": pg["page"], "field": k, "rect": [round(b["x0"]), round(b["y0"]), round(b["x1"]), round(b["y1"])]})
+    res["zones"] = zones
+    _emit(res)
+
+
+# ---------------------------------------------------------------- build / try
+def cmd_build(a) -> None:
+    from .flow import build
+
+    try:
+        _emit(build(a.plan, out=a.out, previews=not a.no_preview))
+    except ValueError as e:
+        _emit({"error": str(e)})
+        sys.exit(1)
+
+
+def cmd_try(a) -> None:
+    from .flow import build
+
+    d = ROOT / "outputs" / "_try"
+    d.mkdir(parents=True, exist_ok=True)
+    plan = {"title": "try", "out": "try.ntb", "compose": [{"images": []}], "fontsize": a.fs, "seed": a.seed,
+            "flows": [{"page": 0, "region": [62, 40, 562, 760], "label": "try", "lines": a.latex}]}
+    (d / "try.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    try:
+        r = build(str(d / "try.json"))
+    except ValueError as e:
+        _emit({"error": str(e)})
+        sys.exit(1)
+    _emit({"png": str(d / "try" / "p1.png"), "pages": r["pages"], "warn": r["warn"]})
+
+
+# ---------------------------------------------------------------- publish
+def _folder_notes(folder: str) -> List[dict]:
+    data = _nb_json("notes", "list", "--folder", folder)
+    return [{"id": d["id"], "title": d["title"]} for d in _walk(data) if "id" in d and "title" in d]
+
+
+def cmd_publish(a) -> None:
+    target = Path(a.target).expanduser().resolve()
+    if target.suffix == ".json":
+        plan = json.loads(target.read_text(encoding="utf-8"))
+        ntb = Path(plan.get("out") or target.with_suffix(".ntb").name)
+        ntb = ntb if ntb.is_absolute() else (target.parent / ntb).resolve()
+        title, folder = a.title or plan["title"], a.folder or plan.get("folder", DEFAULT_FOLDER)
+    else:
+        ntb, title, folder = target, a.title, a.folder or DEFAULT_FOLDER
+        if not title:
+            sys.exit("--title is required when publishing a .ntb directly")
+    if not ntb.exists():
+        sys.exit(f"{ntb} not found; run `nbw build` first")
+    old = [n["id"] for n in _folder_notes(folder) if n["title"] == title]
+    info = _nb_json("files", "import", "ntb", str(ntb), "--title", title, "--folder", folder)
+    new_id = next((d["id"] for d in _walk(info) if "id" in d), None)
+    if not new_id:
+        sys.exit(f"import returned no note id: {json.dumps(info)[:300]}")
+    trashed = []
+    if not a.keep_old:
+        for oid in old:
+            if oid != new_id:
+                _nb_json("notes", "delete", oid, "--yes")
+                trashed.append(oid)
+    _emit({"id": new_id, "title": title, "folder": folder, "trashed": trashed})
+
+
+# ---------------------------------------------------------------- misc
+def cmd_glyphs(a) -> None:
+    card = json.loads((ROOT / "data" / "penmark_card" / "personal_card.json").read_text(encoding="utf-8"))["symbols"]
+    singles = sorted(k for k in card if len(k) == 1)
+    _emit({"symbols": len(card), "chars": "".join(singles), "ligatures": sorted(k for k in card if len(k) > 1),
+           "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)"})
+
+
+def cmd_verify(a) -> None:
+    jobs = {"tests": ["tests/test_pipeline.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
+            "paper3": ["benchmarks/run_paper_3_pdf.py"]}
+    res = {}
+    for k, cmd in jobs.items():
+        r = subprocess.run([PY, "-W", "ignore", *cmd], cwd=ROOT, capture_output=True, text=True)
+        lines = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
+        key = next((ln for pat in ("SCOREBOARD", "PASSED", "DONE") for ln in lines if pat in ln), lines[-1] if lines else "")
+        ok = r.returncode == 0 and ("SCOREBOARD" not in key or ("FALLBACK=0" in key and "ERROR=0" in key))
+        res[k] = {"ok": ok, "summary": key.strip()[:120]}
+    _emit(res)
+    sys.exit(0 if all(v["ok"] for v in res.values()) else 1)
+
+
+def cmd_card_sync(a) -> None:
+    exp = ROOT / "data" / "penmark_card" / "exports"
+    _nb_json("files", "export", MASTER_NOTE, "--to", "ntb", "--out", str(exp))
+    ntb = max(exp.glob("*.ntb"), key=lambda p: p.stat().st_mtime)
+    card = ROOT / "data" / "penmark_card" / "personal_card.json"
+    sheet = ROOT / "data" / "penmark_card" / "personal_card_sheet.png"
+    if a.dry:
+        d = ROOT / "outputs" / "_card_dry"
+        d.mkdir(parents=True, exist_ok=True)
+        shutil.copy(card, d / "personal_card.json")
+        card, sheet = d / "personal_card.json", d / "personal_card_sheet.png"
+    r = subprocess.run([PY, "-W", "ignore", "scripts/ingest_template_ntb.py", str(ntb), "--spec",
+                        str(ROOT / "data" / "penmark_card" / "master_spec.json"), "--card", str(card), "--sheet", str(sheet)],
+                       cwd=ROOT, capture_output=True, text=True)
+    tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-3:]
+    _emit({"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "log": tail})
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="nbw", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("inspect", help="PDF or Notability note -> page PNGs + writable zones")
+    s.add_argument("src")
+    s.add_argument("--out")
+    s.add_argument("--dpi", type=int, default=100)
+    s.set_defaults(fn=cmd_inspect)
+    s = sub.add_parser("build", help="plan.json -> .ntb + previews + sheet.png + warn")
+    s.add_argument("plan")
+    s.add_argument("--out")
+    s.add_argument("--no-preview", action="store_true")
+    s.set_defaults(fn=cmd_build)
+    s = sub.add_parser("try", help="render LaTeX lines to one PNG to check glyphs/layout")
+    s.add_argument("latex", nargs="+")
+    s.add_argument("--fs", type=float, default=13.0)
+    s.add_argument("--seed", type=int, default=1)
+    s.set_defaults(fn=cmd_try)
+    s = sub.add_parser("publish", help="import plan's .ntb (or a .ntb + --title) into Notability")
+    s.add_argument("target")
+    s.add_argument("--title")
+    s.add_argument("--folder")
+    s.add_argument("--keep-old", action="store_true", help="do not trash older notes with the same title")
+    s.set_defaults(fn=cmd_publish)
+    sub.add_parser("glyphs", help="list what the handwriting card can write").set_defaults(fn=cmd_glyphs)
+    sub.add_parser("verify", help="tests + Boss-100 + Paper-3 regression").set_defaults(fn=cmd_verify)
+    s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
+    s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
+    s.set_defaults(fn=cmd_card_sync)
+    a = ap.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

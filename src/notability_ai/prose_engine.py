@@ -17,7 +17,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .pdf_layout import shift_stroke_xy, synthesize_hand_rule
-from .tex_box_engine import Box, TeXBoxRenderer, _optical_x_target, _organic_segment, layout_latex_line_texbox
+from .tex_box_engine import Box, TeXBoxRenderer, _optical_x_target, layout_latex_line_texbox
 
 # Lowercase letters that naturally accept quick cursive exit->entry hair-strokes
 CURSIVE_EXIT = set("acdehiklmnrtu")
@@ -65,16 +65,7 @@ class ProseHandwritingEngine:
         self.tex = TeXBoxRenderer(bank, rng=rng, page_idx=page_idx, base_fs=base_fs)
 
     def _render_plain_char(self, ch: str, fs: float, in_word: bool = True) -> Box:
-        """Render a single English prose character (uses straight 'L' in words instead of calligraphic Laplace ℒ)."""
-        if ch == "L" and in_word:
-            h = fs * 0.80
-            w = fs * 0.46
-            v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.35, 0.35), 0.0, self.rng, bow_amp=0.40, wob_amp=0.16, n_pts=6)
-            h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.35, 0.35), self.rng, bow_amp=0.32, wob_amp=0.14, n_pts=5)
-            return Box(
-                [{"page": self.page_idx, "pts": v_st, "width": 0.52}, {"page": self.page_idx, "pts": h_st, "width": 0.52}],
-                min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
-            )
+        """Render a single English prose character; every letter (including L) comes from the user's card."""
         if ch == '"':
             # Crisp hand-drawn double quote
             p1 = self.tex._render_symbol("'", fs * 0.95)

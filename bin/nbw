@@ -1,0 +1,4 @@
+#!/bin/sh
+# nbw — handwriting CLI wrapper; runnable from any cwd.
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$ROOT/.venv/bin/python" -W ignore -m notability_ai.cli "$@"
