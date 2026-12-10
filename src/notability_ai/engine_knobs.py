@@ -28,6 +28,22 @@ class Knobs:
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
     damp_gain: float = 0.25
     damp_clip: float = 0.05
+    # E2 hand-drawn horizontal bars (hbar_bank): "off" | "bank" (harvested real bar residuals)
+    hbar_mode: str = "off"
+    # residual blend: 0 = straight chord, 1 = the harvested stroke as written
+    hbar_amp: float = 1.0
+    # where bank bars apply: "all" | "rules" (fraction bar, radical overbar, overline, arrow shafts) | "glyphs" (card = - + ...)
+    hbar_scope: str = "all"
+
+    def __post_init__(self) -> None:
+        if self.hbar_mode not in ("off", "bank"):
+            raise ValueError(f"knob hbar_mode must be 'off' or 'bank', got {self.hbar_mode!r}")
+        if self.hbar_scope not in ("all", "rules", "glyphs"):
+            raise ValueError(f"knob hbar_scope must be 'all', 'rules' or 'glyphs', got {self.hbar_scope!r}")
+
+    def hbar(self, scope: str) -> bool:
+        """Bank bars are on for `scope` ("rules" or "glyphs")."""
+        return self.hbar_mode == "bank" and self.hbar_scope in ("all", scope)
 
 
 DEFAULT = Knobs()

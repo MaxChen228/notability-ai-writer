@@ -17,8 +17,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import engine_knobs
-from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
+import numpy as np
+
+from . import engine_knobs, hbar_bank
+from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy, stroke_pts
 from .symbols import (
     ASCENDERS,
     BRACKETS,
@@ -33,6 +35,9 @@ from .symbols import (
     classify_symbol,
     tex_char,
 )
+
+# Card glyphs whose straight horizontal strokes E2 (`hbar_mode="bank"`) redraws with harvested real bars.
+HBAR_GLYPHS = frozenset("=-−+±≠≡→⇒")
 
 
 def _pts_to_catmull_bezier_stroke(pts: list[tuple[float, float, float]], dur_ms: int = 160) -> dict[str, Any]:
@@ -779,7 +784,52 @@ class LosslessPersonalBank:
         p_scale = float(chosen.get("_p_scale", 1.0))
         nib_scale = min(1.04, max(0.72, (c.fs / 13.5) ** 0.42))
         stroke_w = c.base_width * nib_scale * p_scale
-        return self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c)
+        out = self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c)
+        if key in HBAR_GLYPHS and kn.hbar("glyphs"):
+            return self._hand_drawn_bars(*out, kn.hbar_amp)
+        return out
+
+    def _hand_drawn_bars(self, sts: list[dict[str, Any]], bbox: tuple[float, float, float, float], amp: float):
+        """E2: redraw the glyph's straight horizontal strokes with harvested real bars (hbar_bank).
+
+        Only clean bars are touched (x extent > 35% of the glyph, y/x < 0.25, extent/arc length > 0.85, so a
+        one-stroke arrow keeps its head); with several bars (=, ≡, ⇒) the closest approach between any two
+        must stay >= 0.4x the original, else amp is halved, then the card glyph is kept as is.
+        """
+        dense = [stroke_pts(st) for st in sts]
+        gw = max(1e-3, bbox[2] - bbox[0])
+        bars = []
+        for i, p in enumerate(dense):
+            wx, wy = np.ptp(p[:, 0]), np.ptp(p[:, 1])
+            arc = float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
+            if wx > 0.35 * gw and wy < 0.25 * wx and wx / max(arc, 1e-6) > 0.85:
+                bars.append(i)
+        if not bars:
+            return sts, bbox
+        orig_gap = _min_pair_gap([dense[i] for i in bars])
+        for a in (amp, 0.5 * amp):
+            new = {}
+            for i in bars:
+                p = dense[i]
+                left, right = p[int(np.argmin(p[:, 0]))], p[int(np.argmax(p[:, 0]))]
+                new[i] = hbar_bank.bar_points(float(left[0]), float(left[1]), float(right[0]), float(right[1]), self.rng, amp=a, keep_tilt=False)
+            if orig_gap is None or _min_pair_gap([np.asarray(v) for v in new.values()]) >= 0.4 * orig_gap:
+                break
+        else:
+            return sts, bbox
+        out = list(sts)
+        x0, y0, x1, y1 = bbox
+        for i, pts in new.items():
+            st = sts[i]
+            ws = [float(c[-1]) for c in st["raw_bezier"][2]]
+            w_med = float(np.median(ws)) if ws else 1.1
+            n = len(pts)
+            wpts = [(x, y, w_med * hbar_bank.pressure_env(k / (n - 1)) / 1.10) for k, (x, y) in enumerate(pts)]
+            cat = _pts_to_catmull_bezier_stroke(wpts, dur_ms=int(st.get("dur_ms", 160)))
+            out[i] = {**st, "raw_bezier": (cat["ox"], cat["oy"], [tuple(sg) for sg in cat["segs"]])}
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            x0, y0, x1, y1 = min(x0, *xs), min(y0, *ys), max(x1, *xs), max(y1, *ys)
+        return out, (x0, y0, x1, y1)
 
     def _advance_motor(self) -> float:
         """Advance the AR(1) wrist-inertia state one glyph; returns this glyph's micro scale variation."""
@@ -1371,9 +1421,25 @@ class LosslessPersonalBank:
         pen = c.pen_width(0.74)
         ay = c.g_base_y - 0.88 * c.fs
         x0, x1 = c.gx - 1.5, c.gx + max(6.5, c.fs * 0.52)
-        shaft = [(x0, ay, 0.85), (0.5 * (x0 + x1), ay - 0.3, 0.95), (x1, ay, 0.90)]
+        kn = engine_knobs.current()
+        if kn.hbar("rules"):
+            shaft = [(x, y, 0.85 * w) for x, y, w in hbar_bank.hand_rule(x0, ay, x1, ay, self.rng, amp=kn.hbar_amp)]
+        else:
+            shaft = [(x0, ay, 0.85), (0.5 * (x0 + x1), ay - 0.3, 0.95), (x1, ay, 0.90)]
         head = [(x1 - 2.2, ay - 1.7, 0.85), (x1, ay, 1.0), (x1 - 2.2, ay + 1.6, 0.85)]
         return [c.stroke(shaft, pen * 0.85), c.stroke(head, pen * 0.85)], (x0, ay - 2.0, x1, ay + 2.0)
+
+
+def _min_pair_gap(polys: list[np.ndarray]) -> float | None:
+    """Closest approach between any two of `polys` (None with fewer than two)."""
+    if len(polys) < 2:
+        return None
+    best = math.inf
+    for i in range(len(polys)):
+        for j in range(i + 1, len(polys)):
+            d = np.linalg.norm(polys[i][:, None, :2] - polys[j][None, :, :2], axis=2)
+            best = min(best, float(d.min()))
+    return best
 
 
 def _target_height(key: str, fs: float) -> float:

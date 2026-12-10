@@ -1,0 +1,180 @@
+"""Hand-drawn horizontal bars from the user's own ink (experiment E2, knob `hbar_mode="bank"`).
+
+Real horizontal strokes (=, -, +, fraction bars, arrow shafts) carry a landing hook, a lift-off flick,
+backtracking and a bow; the card's '=' / '-' and the synthesized rules are nearly ruler-straight
+(straightness 0.98-0.997 vs 0.90 real). The bank holds flat strokes harvested from HARVEST-split notes only
+(never opt/audit), de-tilted and normalized to unit x-extent; a bar of any length is drawn by picking a
+bank stroke of similar length and stretching it along the target chord.
+
+Bank file (`data/penmark_card/e2_hbar_bank.json`, built by `python -m notability_ai.hbar_bank`):
+  entries[i] = {len: x-extent in engine pt (fontsize 13), tilt: fitted angle (rad, y down), uv: [[u, v], ...]}
+  u = position along the fitted line / extent (0..1, may overshoot on backtracks), v = offset / extent.
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import math
+import random
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from .paths import PENMARK
+
+BANK_PATH = PENMARK / "e2_hbar_bank.json"
+FLAT_YX = 0.25  # flat stroke: y extent < FLAT_YX * x extent (same rule as the naturalness flat-stroke feature)
+MIN_W_OVER_H = 0.25  # ... and x extent > MIN_W_OVER_H * line ink height
+K_NEAREST = 24  # sample among the K bank strokes nearest in log length
+STEP_PT = 0.8  # output sampling step (engine pt); real ink is sampled at 2pt of note scale (~1.1 engine pt)
+
+
+class Bank:
+    def __init__(self, entries: list[dict]):
+        entries = sorted(entries, key=lambda e: e["len"])
+        self.loglen = [math.log(e["len"]) for e in entries]
+        self.uv = [np.asarray(e["uv"], dtype=np.float64) for e in entries]
+        tilts = [float(e["tilt"]) for e in entries]
+        # keep only the tilt VARIATION: the median includes the writer's page/line skew, which the line layout owns
+        med = float(np.median(tilts))
+        self.tilt = [t - med for t in tilts]
+
+    def pick(self, length: float, rng: random.Random) -> tuple[np.ndarray, float]:
+        """A bank stroke of similar length: (uv, tilt)."""
+        i = bisect.bisect_left(self.loglen, math.log(max(length, 1e-3)))
+        lo = max(0, min(i - K_NEAREST // 2, len(self.loglen) - K_NEAREST))
+        j = lo + rng.randrange(min(K_NEAREST, len(self.loglen)))
+        return self.uv[j], self.tilt[j]
+
+
+@lru_cache(maxsize=2)
+def load(path: str = str(BANK_PATH)) -> Bank:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"hbar bank {p} missing; build it with `uv run python -m notability_ai.hbar_bank`")
+    return Bank(json.loads(p.read_text(encoding="utf-8"))["entries"])
+
+
+def _resample(uv: np.ndarray, n: int) -> np.ndarray:
+    seg = np.linalg.norm(np.diff(uv, axis=0), axis=1)
+    cum = np.r_[0.0, np.cumsum(seg)]
+    if cum[-1] < 1e-9:
+        return np.repeat(uv[:1], n, axis=0)
+    t = np.linspace(0.0, cum[-1], n)
+    return np.c_[np.interp(t, cum, uv[:, 0]), np.interp(t, cum, uv[:, 1])]
+
+
+def pressure_env(t: float) -> float:
+    """Same asymmetric landing -> body -> lift-off envelope as the synthetic rule."""
+    if t < 0.14:
+        return 0.84 + 0.28 * (t / 0.14)
+    if t > 0.82:
+        return 1.12 - 0.42 * ((t - 0.82) / 0.18)
+    return 1.10
+
+
+def bar_points(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0, keep_tilt: bool = True) -> list[tuple[float, float]]:
+    """A harvested bar stretched so its x-extent spans (x1, y1) -> (x2, y2).
+
+    amp blends the residual with the straight chord (0 = straight, 1 = the real stroke). keep_tilt adds the
+    real stroke's own tilt (synthetic rules); glyph strokes already carry the card's tilt, so they pass False.
+    """
+    dx, dy = x2 - x1, y2 - y1
+    length = max(1.0, math.hypot(dx, dy))
+    uv, tilt = load().pick(length, rng)
+    n = max(8, min(400, int(length * 1.15 / STEP_PT)))
+    uv = _resample(uv, n)
+    straight = np.c_[np.linspace(0.0, 1.0, n), np.zeros(n)]
+    uv = straight + amp * (uv - straight)
+    ang = math.atan2(dy, dx) + (amp * tilt if keep_tilt else 0.0)
+    ca, sa = math.cos(ang), math.sin(ang)
+    mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+    # u in [0, 1] spans the target chord; scale by the chord length (tilt rotates about the midpoint)
+    u = (uv[:, 0] - 0.5) * length
+    v = uv[:, 1] * length
+    return [(mx + a * ca - b * sa, my + a * sa + b * ca) for a, b in zip(u, v)]
+
+
+def hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0) -> list[tuple[float, float, float]]:
+    """Drop-in for strokes.synthesize_hand_rule in bank mode: (x, y, pressure) points."""
+    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True)
+    n = len(pts)
+    return [(x, y, max(0.55, pressure_env(i / (n - 1)) + rng.uniform(-0.04, 0.04))) for i, (x, y) in enumerate(pts)]
+
+
+# ------------------------------------------------------------------ build (harvest split only)
+def _normalize(p: np.ndarray) -> tuple[np.ndarray, float, float] | None:
+    """Left-to-right flat stroke -> (uv about the fitted line, x-extent, tilt) or None."""
+    if p[-1, 0] <= p[0, 0]:
+        return None
+    c = p.mean(0)
+    _, _, vt = np.linalg.svd(p - c, full_matrices=False)
+    d = vt[0] if vt[0][0] > 0 else -vt[0]
+    nrm = np.array([-d[1], d[0]])
+    a = (p - c) @ d
+    b = (p - c) @ nrm
+    ext = float(a.max() - a.min())
+    if ext < 1e-6:
+        return None
+    u = (a - a.min()) / ext
+    v = b / ext
+    return np.c_[u, v], ext, float(math.atan2(d[1], d[0]))
+
+
+def build(out: Path = BANK_PATH) -> dict:
+    """Harvest flat strokes from HARVEST-split math/mixed lines; lengths converted to engine pt per line."""
+    from statistics import median
+
+    from . import naturalness as N
+    from .layout_fit import _reset_bank
+    from .route1_bank import LosslessPersonalBank
+    from .tex_box_engine import layout_latex_line_texbox
+
+    rows, _ = N.universe("harvest", label_fix=True, pen=N.PEN_PX)
+    rows = [r for r in rows if r["kind"] in ("math", "mixed")]
+    bank = LosslessPersonalBank(str(N.CARD), seed=0)
+    scales: dict[str, float] = {}
+    for r in rows:
+        _reset_bank(bank, f"hbar:{r['id']}")
+        try:
+            sts, _, _ = layout_latex_line_texbox(r["latex"], 0.0, 0.0, bank, random.Random(r["id"]), fontsize=13.0, max_width=1e9)
+        except Exception:
+            continue
+        if sts:
+            ys = np.concatenate([N.sample_bezier_stroke_dense(N.stroke_as_segs(s), step_pt=0.5)[:, 1] for s in sts])
+            if np.ptp(ys) > 1.0:
+                scales[r["id"]] = float(np.ptp(ys)) / r["h_pt"]
+    med_scale = median(scales.values())
+    entries = []
+    for r in rows:
+        P = [np.asarray(p, dtype=np.float64) for p in r["polys"]]
+        h = r["h_pt"]
+        sc = scales.get(r["id"], med_scale)
+        for p in P:
+            if len(p) < 3:
+                continue
+            wx, wy = np.ptp(p[:, 0]), np.ptp(p[:, 1])
+            L = float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
+            if wx <= MIN_W_OVER_H * h or wy >= FLAT_YX * wx or wx / L < 0.5:
+                continue
+            nz = _normalize(p)
+            if nz is None:
+                continue
+            uv, ext, tilt = nz
+            entries.append({"len": round(ext * sc, 3), "tilt": round(tilt, 4), "line": r["id"], "uv": np.round(uv, 4).tolist()})
+    obj = {
+        "version": 1,
+        "source": "naturalness.universe('harvest'), kinds math/mixed, flat strokes drawn left-to-right",
+        "n_lines": len(rows),
+        "median_engine_scale": round(med_scale, 4),
+        "entries": entries,
+    }
+    out.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+    load.cache_clear()
+    return {"path": str(out), "entries": len(entries), "lines": len(rows), "median_engine_scale": med_scale}
+
+
+if __name__ == "__main__":
+    print(json.dumps(build()))
