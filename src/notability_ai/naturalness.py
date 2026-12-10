@@ -235,22 +235,11 @@ def _core_ratio(img: np.ndarray) -> float:
     return float((rows > 0.35 * rows.max()).sum() / (nz[-1] - nz[0] + 1))
 
 
-def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) -> Dict:
+def _train_eval(keep, seed: int, epochs: int):
+    """Train a fresh detector on a seed-specific split; return (test ids, test logits [real..., engine...], acc)."""
     import torch
 
-    t0 = time.time()
     torch.manual_seed(seed)
-    real = real_lines(limit=limit)
-    synth = synth_lines(real, seed=seed)
-    skipped: Dict[str, int] = {}
-    keep = []
-    for r, (s, why) in zip(real, synth):
-        if s is not None and not (1 / MAX_ASPECT_RATIO <= r["aspect"] / s["aspect"] <= MAX_ASPECT_RATIO):
-            s, why = None, "aspect_mismatch"
-        if s is None:
-            skipped[why] = skipped.get(why, 0) + 1
-        else:
-            keep.append((r, s))
     n = len(keep)
     idx = np.random.RandomState(seed).permutation(n)
     n_te = n // 5
@@ -266,6 +255,7 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
     m = _model().to(dev)
     opt = torch.optim.AdamW(m.parameters(), lr=2e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=2e-3, total_steps=epochs * ((len(xtr) + 63) // 64))
     lossf = torch.nn.BCEWithLogitsLoss()
     g = torch.Generator().manual_seed(seed)
     for _ in range(epochs):
@@ -275,17 +265,38 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
             b = perm[k:k + 64]
             xb = _shift(xtr[b], int(torch.randint(-6, 7, (1,), generator=g)))
             opt.zero_grad()
-            loss = lossf(m(xb.to(dev)).squeeze(1), ytr[b].to(dev))
-            loss.backward()
+            lossf(m(xb.to(dev)).squeeze(1), ytr[b].to(dev)).backward()
             opt.step()
+            sched.step()
     m.eval()
     with torch.no_grad():
         s = torch.cat([m(xte[k:k + 256].to(dev)).squeeze(1).cpu() for k in range(0, len(xte), 256)]).numpy()
-    y = yte.numpy()
+    return te, s, float(((s > 0) == (yte.numpy() == 1)).mean())
+
+
+def score(limit: int = 4000, epochs: int = 8, seed: int = 0, repeats: int = 3, diag: bool = True) -> Dict:
+    t0 = time.time()
+    real = real_lines(limit=limit)
+    synth = synth_lines(real, seed=seed)
+    skipped: Dict[str, int] = {}
+    keep = []
+    for r, (s, why) in zip(real, synth):
+        if s is not None and not (1 / MAX_ASPECT_RATIO <= r["aspect"] / s["aspect"] <= MAX_ASPECT_RATIO):
+            s, why = None, "aspect_mismatch"
+        if s is None:
+            skipped[why] = skipped.get(why, 0) + 1
+        else:
+            keep.append((r, s))
+    n = len(keep)
+    aucs, accs = [], []
+    for rep in range(repeats):
+        te, s, acc = _train_eval(keep, seed + rep, epochs)
+        aucs.append(_auc(np.r_[np.zeros(len(te)), np.ones(len(te))], s))
+        accs.append(acc)
     en = [(r, sy) for r, sy in keep if r["kind"] == "en"]
     res = {
-        "auc": round(_auc(y, s), 4), "acc": round(float(((s > 0) == (y == 1)).mean()), 4),
-        "pairs": n, "test_pairs": int(n_te), "skipped": skipped, "secs": None,
+        "auc": round(float(np.mean(aucs)), 4), "auc_std": round(float(np.std(aucs)), 4),
+        "acc": round(float(np.mean(accs)), 4), "pairs": n, "repeats": repeats, "skipped": skipped, "secs": None,
         # interpretable gaps (real vs engine on the same text; ratios of ink height)
         "metrics": {
             "log_aspect_real_over_engine": round(float(np.median([np.log(r["aspect"] / sy["aspect"]) for r, sy in keep])), 3),
@@ -294,7 +305,7 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
         },
     }
     if diag:
-        res["worst"] = str(_diag_sheet(keep, te, s[n_te:]))
+        res["worst"] = str(_diag_sheet(keep, te, s[len(te):]))
     res["secs"] = round(time.time() - t0, 1)
     return res
 

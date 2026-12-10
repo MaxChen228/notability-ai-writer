@@ -189,7 +189,7 @@ def cmd_score(a) -> None:
         sys.exit("torch missing: run `uv sync --extra ml` in the project")
     from .naturalness import score
 
-    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed))  # seed: engine rng + split; real subset is fixed
+    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats))  # seed: engine rng + split; real subset is fixed
 
 
 def cmd_card_sync(a) -> None:
@@ -240,6 +240,7 @@ def main(argv=None) -> None:
     s.add_argument("--limit", type=int, default=4000)
     s.add_argument("--epochs", type=int, default=8)
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--repeats", type=int, default=3, help="detectors trained per run (AUC averaged)")
     s.set_defaults(fn=cmd_score)
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
