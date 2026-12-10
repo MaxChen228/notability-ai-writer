@@ -11,6 +11,7 @@ Consolidates EVERYTHING into ONE editable Notability `.ntb` notebook (14 pages):
     (`th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng ing the and ion for mod`).
 """
 
+import argparse
 import json
 from typing import Any
 
@@ -171,6 +172,7 @@ def _place_existing_variant_in_cell(variant: dict[str, Any], cell: dict[str, Any
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()  # --help must not regenerate the templates/specs
     core_120 = list(mt.SYMBOLS_ORDERED)
     master_symbols = core_120 + EXT_SYMBOLS + MISSING_STEM_30 + ENGLISH_LIG_30
     assert len(master_symbols) == 210, f"Expected 210 symbols, got {len(master_symbols)}"

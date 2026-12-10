@@ -286,6 +286,8 @@ def ingest_ntb_directory(
     crops_dir.mkdir(parents=True, exist_ok=True)
 
     ntb_files = sorted(raw_root.rglob("*.ntb"))
+    if not ntb_files:  # never truncate the corpus/bank/trajectory outputs from an empty or mistyped input dir
+        raise FileNotFoundError(f"no .ntb files under {raw_root}")
     notes_index: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
 

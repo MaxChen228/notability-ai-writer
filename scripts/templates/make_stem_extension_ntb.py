@@ -8,6 +8,8 @@ with the exact same 4-line Example guide column! Filling takes ~4 minutes and me
 into `data/penmark_card/personal_card.json` via `ingest_template_ntb.py --spec data/penmark_card/extension_spec.json`.
 """
 
+import argparse
+
 import make_template_ntb as mt
 
 from notability_ai.paths import OUTPUTS, PENMARK
@@ -82,6 +84,7 @@ EXT_SUBLABELS = {
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()  # --help must not regenerate the templates/specs
     mt.SYMBOLS_ORDERED = EXT_SYMBOLS
     mt.SYMBOL_SUBLABELS.update(EXT_SUBLABELS)
     out_pdf = OUTPUTS / "STEM_Extension_Template_10x.pdf"
