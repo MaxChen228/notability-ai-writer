@@ -200,6 +200,16 @@ def cmd_fit_layout(a) -> None:
     _emit(res)
 
 
+def cmd_layout_stats(a) -> None:
+    from .layout_stats import build_all
+
+    res = build_all()
+    if not a.full:  # compact: headline numbers + top 5 engine-vs-user gaps per quantity
+        res["engine_vs_user"] = {q: v[:5] for q, v in res["engine_vs_user"].items()}
+        res["heldout"] = {q: {k: v for k, v in d.items() if k != "levels"} for q, d in res["heldout"].items()}
+    _emit(res)
+
+
 def cmd_card_sync(a) -> None:
     exp = ROOT / "data" / "penmark_card" / "exports"
     _nb_json("files", "export", MASTER_NOTE, "--to", "ntb", "--out", str(exp))
@@ -255,6 +265,9 @@ def main(argv=None) -> None:
     s.add_argument("--workers", type=int, default=8)
     s.add_argument("--requalify", action="store_true", help="re-apply acceptance thresholds to existing fits (no refit)")
     s.set_defaults(fn=cmd_fit_layout)
+    s = sub.add_parser("layout-stats", help="build the user's layout bank from fits.jsonl -> data/layout_fit/layout_bank.json + validation")
+    s.add_argument("--full", action="store_true", help="include backoff levels and top-12 gaps")
+    s.set_defaults(fn=cmd_layout_stats)
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
     s.set_defaults(fn=cmd_card_sync)
