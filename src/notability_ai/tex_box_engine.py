@@ -676,7 +676,7 @@ class TeXBoxRenderer:
             "width": 0.56,
         }
         return Box(
-            [st_down, st_up, st_bar] + inner_s.strokes,
+            self._tag([st_down, st_up, st_bar], "√") + inner_s.strokes,
             0.0, rad_top - 1.5, rad_right, rad_bot,
             sym="√", is_block=True,
         )
@@ -1040,10 +1040,12 @@ class TeXBoxRenderer:
         minx, maxx = g_minx, g_maxx
         if ld:
             ls, lbb = _draw_tall_delimiter(ld, g_minx - 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+            ls = self._tag(ls, "tall" + ld)
             sts.extend(ls)
             minx = min(minx, lbb[0])
         if rd:
             rs, rbb = _draw_tall_delimiter(rd, g_maxx + 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+            rs = self._tag(rs, "tall" + rd)
             sts.extend(rs)
             maxx = max(maxx, rbb[2])
         return Box(sts, minx, g_miny - 3.0, maxx, g_maxy + 3.0, sym=ld or "", is_block=True)
@@ -1231,6 +1233,7 @@ class TeXBoxRenderer:
             if si > 0:
                 cur_x += 4.5
                 ms, mbb = _draw_tall_delimiter("|", cur_x, g_miny - 2.0, g_maxy + 2.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                ms = self._tag(ms, "tall" + "|")
                 inner_sts.extend(ms)
                 minx = min(minx, mbb[0]); maxx = max(maxx, mbb[2])
                 cur_x = mbb[2] + 4.5
@@ -1246,6 +1249,7 @@ class TeXBoxRenderer:
         if ld:
             if tall:
                 ls, lbb = _draw_tall_delimiter(ld, minx - delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                ls = self._tag(ls, "tall" + ld)
                 out_sts.extend(ls)
                 minx = min(minx, lbb[0]); g_miny = min(g_miny, lbb[1]); g_maxy = max(g_maxy, lbb[3])
             else:
@@ -1256,6 +1260,7 @@ class TeXBoxRenderer:
         if rd:
             if tall:
                 rs, rbb = _draw_tall_delimiter(rd, maxx + delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                rs = self._tag(rs, "tall" + rd)
                 out_sts.extend(rs)
                 maxx = max(maxx, rbb[2]); g_miny = min(g_miny, rbb[1]); g_maxy = max(g_maxy, rbb[3])
             else:
@@ -1321,7 +1326,9 @@ class TeXBoxRenderer:
         bs = bb.shifted(cx - 0.5 * (bb.minx + bb.maxx), (ym + 2.5) - bb.miny)
         y_top, y_bot = ts.miny - 2.0, bs.maxy + 2.0
         ls, lbb = _draw_tall_delimiter("(", min(ts.minx, bs.minx) - 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+        ls = self._tag(ls, "tall" + "(")
         rs, rbb = _draw_tall_delimiter(")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+        rs = self._tag(rs, "tall" + ")")
         return Box(ts.strokes + bs.strokes + ls + rs, lbb[0], y_top, rbb[2], y_bot, is_block=True)
 
     def _render_xrightarrow(self, label_tex: str, fs: float) -> Box:
@@ -1330,7 +1337,7 @@ class TeXBoxRenderer:
         ay = -0.34 * fs
         shaft = synthesize_hand_rule(0.0, ay, aw, ay, self.rng)
         head = [(aw - 3.6, ay - 2.5, 0.88), (aw, ay, 1.05), (aw - 3.6, ay + 2.5, 0.88)]
-        sts = [{"page": self.page_idx, "pts": shaft, "width": 0.54}, {"page": self.page_idx, "pts": head, "width": 0.54}]
+        sts = self._tag([{"page": self.page_idx, "pts": shaft, "width": 0.54}, {"page": self.page_idx, "pts": head, "width": 0.54}], "→")
         minx, miny, maxx, maxy = 0.0, ay - 3.0, aw, ay + 3.0
         if lb and lb.strokes:
             ls = lb.shifted(0.5 * aw - 0.5 * (lb.minx + lb.maxx), (ay - 3.6) - lb.maxy)

@@ -193,9 +193,9 @@ def cmd_score(a) -> None:
 
 
 def cmd_fit_layout(a) -> None:
-    from .layout_fit import qa_sheet, run
+    from .layout_fit import qa_sheet, requalify, run
 
-    res = run(limit=a.limit, workers=a.workers)
+    res = requalify() if a.requalify else run(limit=a.limit, workers=a.workers)
     res["qa"] = str(qa_sheet())
     _emit(res)
 
@@ -253,6 +253,7 @@ def main(argv=None) -> None:
     s = sub.add_parser("fit-layout", help="fit engine layout onto every real line -> data/layout_fit/fits.jsonl + qa.png")
     s.add_argument("--limit", type=int)
     s.add_argument("--workers", type=int, default=8)
+    s.add_argument("--requalify", action="store_true", help="re-apply acceptance thresholds to existing fits (no refit)")
     s.set_defaults(fn=cmd_fit_layout)
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
