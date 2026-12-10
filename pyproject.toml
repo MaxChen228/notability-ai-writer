@@ -12,7 +12,7 @@ dependencies = [
     "pillow",
     "numpy",
     "scipy",
-    "matplotlib",
+    "matplotlib>=3.11,<3.12",  # tex_box_engine walks the private matplotlib._mathtext AST: bump deliberately, then run the golden test
     "openai>=3.66.0",
 ]
 
@@ -23,3 +23,21 @@ ml = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:cacheprovider"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 160
+target-version = "py311"
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E731", "E741", "B905"]
