@@ -56,6 +56,65 @@ def _stroke_start_point(box: Box) -> Optional[Tuple[float, float]]:
     return None
 
 
+_Tok = Tuple[str, str, Box, bool]  # (kind 'word'|'math', source text, rendered box, attached to previous token)
+_PUNCT_TOKENS = frozenset({".", ",", ";", ":", "!", "?", ")", "]", "}"})
+
+
+def _wrist_drift(x: float, start_x: float, slope: float, amp: float, phase: float) -> float:
+    dx = x - start_x
+    return dx * slope + amp * math.sin(dx / 92.0 + phase)
+
+
+def _group_width(grp: List[_Tok]) -> float:
+    w = 0.0
+    for gi, (_, _, gb, _) in enumerate(grp):
+        w += gb.w + (1.3 if gi > 0 else 0.0)
+    return w
+
+
+def _group_nonbreaking(rendered: List[_Tok]) -> List[List[_Tok]]:
+    """Attached tokens (e.g. `$pos$` + `:`) form one group so punctuation never wraps alone."""
+    groups: List[List[_Tok]] = []
+    for tok in rendered:
+        if tok[3] and groups:
+            groups[-1].append(tok)
+        else:
+            groups.append([tok])
+    return groups
+
+
+def _wrap_groups(groups: List[List[_Tok]], max_width: float, word_gap: float) -> List[List[_Tok]]:
+    """Greedy line breaking over non-breaking groups."""
+    lines_toks: List[List[_Tok]] = []
+    cur_line: List[_Tok] = []
+    cur_w = 0.0
+    for grp in groups:
+        gw = _group_width(grp)
+        add_w = gw + (word_gap if cur_line else 0.0)
+        if cur_line and cur_w + add_w > max_width:
+            lines_toks.append(cur_line)
+            cur_line = list(grp)
+            cur_w = gw
+        else:
+            cur_line.extend(grp)
+            cur_w += add_w
+    if cur_line:
+        lines_toks.append(cur_line)
+    return lines_toks
+
+
+def _token_gap(toks: List[_Tok], ti: int, word_gap: float) -> float:
+    """Horizontal gap before token `ti` within a line."""
+    kind, val, _, attach_prev = toks[ti]
+    if attach_prev:
+        # Tightly attached punctuation directly after inline math (e.g. `$pos$:`, `$x$,`)
+        return 1.25
+    if kind == "word" and val in _PUNCT_TOKENS:
+        # Explicit punctuation check only (NEVER collapses short words like '1', 'a', 'I' in 'Lemma 1'!)
+        return 1.35
+    return word_gap * (1.12 if (kind == "math" or toks[ti - 1][0] == "math") else 1.0)
+
+
 class ProseHandwritingEngine:
     def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 11.5):
         self.bank = bank
@@ -202,6 +261,61 @@ class ProseHandwritingEngine:
             tokens.append(("word", w, False))
         return tokens
 
+    def _render_token(self, kind: str, val: str, fs: float) -> Optional[Box]:
+        """Box for a word or inline-math token; math that fails to render falls back to plain letters."""
+        if kind == "word":
+            return self.render_word(val, fs)
+        try:
+            self.tex.base_fs = fs
+            return self.tex.render_latex_fragment(val, fs)
+        except Exception:
+            return self.render_word(val, fs)
+
+    def _render_tokens(self, tokens: List[Tuple[str, str, bool]], fs: float) -> List[_Tok]:
+        rendered: List[_Tok] = []
+        for kind, val, attach_prev in tokens:
+            b = self._render_token(kind, val, fs)
+            if b is not None and b.strokes:
+                rendered.append((kind, val, b, attach_prev))
+        return rendered
+
+    def _place_line(self, l_toks: List[_Tok], start_x: float, word_gap: float) -> List[Box]:
+        cur_x = start_x + self.rng.uniform(-0.8, 1.0)
+        placed: List[Box] = []
+        for ti, (_, _, b, _) in enumerate(l_toks):
+            if ti > 0:
+                cur_x += _token_gap(l_toks, ti, word_gap) + self.rng.uniform(-0.30, 0.38)
+            bs = b.shifted(cur_x - b.minx, 0.0)
+            placed.append(bs)
+            cur_x = bs.maxx
+        return placed
+
+    def _wrist_drifted_strokes(self, placed: List[Box], start_x: float) -> List[Dict[str, Any]]:
+        """Apply one smooth correlated wrist-drift wave across the entire line."""
+        slope = self.rng.uniform(-0.004, 0.0035)
+        amp = self.rng.uniform(0.45, 0.95)
+        phase = self.rng.uniform(0.0, 2.0 * math.pi)
+        line_sts: List[Dict[str, Any]] = []
+        for pb in placed:
+            for st in pb.strokes:
+                if "raw_bezier" in st:
+                    ox, oy, cmds = st["raw_bezier"]
+                    dy = _wrist_drift(ox, start_x, slope, amp, phase)
+                    line_sts.append({**st, "raw_bezier": (ox, oy + dy, cmds)})
+                else:
+                    pts = [(x, y + _wrist_drift(x, start_x, slope, amp, phase), w) for x, y, w in st["pts"]]
+                    line_sts.append({**st, "pts": pts})
+        return line_sts
+
+    def _layout_line(self, l_toks: List[_Tok], start_x: float, word_gap: float):
+        placed = self._place_line(l_toks, start_x, word_gap)
+        line_sts = self._wrist_drifted_strokes(placed, start_x)
+        minx = min(b.minx for b in placed)
+        miny = min(b.miny for b in placed) - 1.5
+        maxx = max(b.maxx for b in placed)
+        maxy = max(b.maxy for b in placed) + 1.5
+        return line_sts, (minx, miny, maxx, maxy)
+
     def layout_paragraph_lines(
         self,
         text: str,
@@ -215,97 +329,11 @@ class ProseHandwritingEngine:
         human wrist-drift wave to each line!
         Returns list of `(line_strokes_at_y0, (minx, miny, maxx, maxy))` where y=0 is each line's baseline.
         """
-        tokens = self.tokenize_inline(text)
         # Clear 4-5:1 word-gap vs intra-word letter-gap SNR for effortless reading rhythm
         word_gap = max(5.6, fs * 0.56)
-        rendered_tokens: List[Tuple[str, str, Box, bool]] = []
-        for kind, val, attach_prev in tokens:
-            if kind == "word":
-                b = self.render_word(val, fs)
-            else:
-                try:
-                    self.tex.base_fs = fs
-                    b = self.tex.render_latex_fragment(val, fs)
-                except Exception:
-                    b = self.render_word(val, fs)
-            if b is not None and b.strokes:
-                rendered_tokens.append((kind, val, b, attach_prev))
-
-        # Group non-breaking attached tokens (e.g. `$pos$` + `:`) so punctuation NEVER wraps alone!
-        groups: List[List[Tuple[str, str, Box, bool]]] = []
-        for tok in rendered_tokens:
-            if tok[3] and groups:
-                groups[-1].append(tok)
-            else:
-                groups.append([tok])
-
-        def _group_width(grp: List[Tuple[str, str, Box, bool]]) -> float:
-            w = 0.0
-            for gi, (_, _, gb, _) in enumerate(grp):
-                w += gb.w + (1.3 if gi > 0 else 0.0)
-            return w
-
-        # Greedy word-wrapping by non-breaking groups
-        lines_toks: List[List[Tuple[str, str, Box, bool]]] = []
-        cur_line: List[Tuple[str, str, Box, bool]] = []
-        cur_w = 0.0
-        for grp in groups:
-            gw = _group_width(grp)
-            add_w = gw + (word_gap if cur_line else 0.0)
-            if cur_line and cur_w + add_w > max_width:
-                lines_toks.append(cur_line)
-                cur_line = list(grp)
-                cur_w = gw
-            else:
-                cur_line.extend(grp)
-                cur_w += add_w
-        if cur_line:
-            lines_toks.append(cur_line)
-
-        out_lines = []
-        for l_toks in lines_toks:
-            cur_x = start_x + self.rng.uniform(-0.8, 1.0)
-            placed: List[Box] = []
-            for ti, (kind, val, b, attach_prev) in enumerate(l_toks):
-                if ti > 0:
-                    if attach_prev:
-                        # Tightly attached punctuation directly after inline math (e.g. `$pos$:`, `$x$,`)
-                        g = 1.25
-                    elif kind == "word" and val in {".", ",", ";", ":", "!", "?", ")", "]", "}"}:
-                        # Explicit punctuation check only (NEVER collapses short words like '1', 'a', 'I' in 'Lemma 1'!)
-                        g = 1.35
-                    else:
-                        g = word_gap * (1.12 if (kind == "math" or l_toks[ti - 1][0] == "math") else 1.0)
-                    cur_x += g + self.rng.uniform(-0.30, 0.38)
-                bs = b.shifted(cur_x - b.minx, 0.0)
-                placed.append(bs)
-                cur_x = bs.maxx
-
-            # Apply smooth correlated wrist-drift wave across the entire line!
-            slope = self.rng.uniform(-0.004, 0.0035)
-            w1_a = self.rng.uniform(0.45, 0.95)
-            w1_p = self.rng.uniform(0.0, 2.0 * math.pi)
-
-            def _dy(xp: float) -> float:
-                dx = xp - start_x
-                return dx * slope + w1_a * math.sin(dx / 92.0 + w1_p)
-
-            line_sts = []
-            for pb in placed:
-                for st in pb.strokes:
-                    if "raw_bezier" in st:
-                        ox, oy, cmds = st["raw_bezier"]
-                        line_sts.append({**st, "raw_bezier": (ox, oy + _dy(ox), cmds)})
-                    else:
-                        line_sts.append({**st, "pts": [(x, y + _dy(x), w) for x, y, w in st["pts"]]})
-
-            minx = min(b.minx for b in placed)
-            miny = min(b.miny for b in placed) - 1.5
-            maxx = max(b.maxx for b in placed)
-            maxy = max(b.maxy for b in placed) + 1.5
-            out_lines.append((line_sts, (minx, miny, maxx, maxy)))
-
-        return out_lines
+        rendered = self._render_tokens(self.tokenize_inline(text), fs)
+        lines_toks = _wrap_groups(_group_nonbreaking(rendered), max_width, word_gap)
+        return [self._layout_line(l_toks, start_x, word_gap) for l_toks in lines_toks]
 
 
 def paginate_paper_blocks(

@@ -15,7 +15,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from ..adapt import profile
 from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS, PY, ROOT
@@ -122,40 +122,85 @@ def _plan_schema() -> Dict[str, Any]:
         "flows": {"type": "array", "items": flow}}}
 
 
-def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
-    reg = ToolRegistry()
-    workspace.mkdir(parents=True, exist_ok=True)
+class _HandwritingTools:
+    """Tool handlers bound to one run's workspace and remembered facts."""
 
-    def plan_path(name: str) -> Path:
+    def __init__(self, workspace: Path, memory: MemoryStore):
+        self.workspace = workspace
+        self.memory = memory
+
+    def _plan_path(self, name: str) -> Path:
         if not name or any(c in name for c in "/\\") or name.startswith("."):
             raise ValueError("plan name must be a simple file stem")
-        return workspace / f"{name}.json"
+        return self.workspace / f"{name}.json"
 
-    @reg.tool("What the glyph card can write: characters, ligatures, and what is not writable.")
-    def capabilities() -> Any:
+    def _built_ntb(self, name: str) -> Path:
+        p, ntb = self._plan_path(name), self.workspace / f"{name}.ntb"
+        if not ntb.exists():
+            raise FileNotFoundError(f"{name}.ntb not built; call build first")
+        if p.stat().st_mtime > ntb.stat().st_mtime:
+            raise RuntimeError(f"plan {name!r} changed after the last build; build again before publishing")
+        return ntb
+
+    def _practice_files(self, name: str) -> Dict[str, Path]:
+        d = DATA / "practice" / name
+        f = {"ntb": d / f"Practice-{name}.ntb", "spec": d / "spec.json"}
+        if not f["ntb"].exists():
+            raise FileNotFoundError(f"no practice sheet {name!r}; call make_practice_sheet first")
+        return f
+
+    def describe_publish(self, name: str) -> str:
+        self._built_ntb(name)
+        d = nbw("publish", str(self._plan_path(name)), "--dry", timeout=120)
+        trash = f"; moves {len(d['would_trash'])} older note(s) with this title to the trash" if d["would_trash"] else ""
+        return f"import '{d['title']}' into Notability folder '{d['folder']}'{trash}"
+
+    # --- glyph card and capabilities ---
+    def capabilities(self) -> Any:
         return nbw("glyphs")
 
-    @reg.tool("Open a worksheet PDF (absolute path) or a Notability note (title or id): page images and "
-              "writable zones [x0,y0,x1,y1] in pt.", params(["src"], src={"type": "string"}))
-    def inspect_source(src: str) -> Any:
+    def audit_card(self, top: int = 15) -> Any:
+        return nbw("audit", "--top", str(top), timeout=900)
+
+    def sync_template(self, dry: bool = True) -> Any:
+        return nbw("card-sync", *(["--dry"] if dry else []), timeout=900)
+
+    def ingest_practice(self, name: str, dry: bool = True) -> Any:
+        f = self._practice_files(name)
+        return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto",
+                   *(["--dry"] if dry else []), timeout=900)
+
+    def make_practice_sheet(self, symbols: List[str], name: str) -> Any:
+        return nbw("practice", "--name", name, "--", *symbols, timeout=300)
+
+    def publish_practice_sheet(self, name: str) -> Any:
+        f = self._practice_files(name)
+        return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem, timeout=300)
+
+    def adapt_layout(self, refit: bool = False) -> Any:
+        out: Dict[str, Any] = {}
+        if refit:
+            fit = nbw("fit-layout", timeout=3600)
+            out["fit"] = {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units", "units_ok", "symbols_covered", "qa")}
+        stats = nbw("layout-stats", timeout=1800)
+        out["bank"] = {k: stats.get(k) for k in ("bank", "chart", "samples", "heldout", "loso_size")}
+        return out
+
+    def style_status(self) -> Any:
+        return profile()
+
+    # --- write and publish ---
+    def inspect_source(self, src: str) -> Any:
         return nbw("inspect", src, timeout=300)
 
-    @reg.tool("Render a few LaTeX lines to a scratch page to check glyph coverage and fit. Returns warnings "
-              "and the PNG path (for the user).",
-              params(["lines"], lines={"type": "array", "items": {"type": "string"}},
-                     layout={"type": "boolean", "description": "apply the learned layout (default true)"},
-                     fontsize={"type": "number"}))
-    def preview(lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
+    def preview(self, lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
         flags = ["--fs", str(fontsize), *(["--layout"] if layout and LAYOUT_BANK.exists() else [])]
         return nbw("try", *flags, "--", *lines)  # "--": lines such as "-2x=4" are not options
 
-    @reg.tool("Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
-              params(["name", "plan"], name={"type": "string", "description": "file stem, e.g. hw2"},
-                     plan=_plan_schema()))
-    def save_plan(name: str, plan: Dict[str, Any]) -> Any:
-        p = plan_path(name)
+    def save_plan(self, name: str, plan: Dict[str, Any]) -> Any:
+        p = self._plan_path(name)
         plan = drop_nulls(plan)
-        for key, v in memory.entries.items():  # remembered plan defaults: key "plan.<field>"
+        for key, v in self.memory.entries.items():  # remembered plan defaults: key "plan.<field>"
             if key.startswith("plan."):
                 plan.setdefault(key[5:], v["value"])
         plan.setdefault("layout", LAYOUT_BANK.exists())
@@ -165,10 +210,8 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
         p.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
         return {"plan": str(p), "lines": sum(len(f["lines"]) for f in plan["flows"]), "layout": plan["layout"]}
 
-    @reg.tool("Build a saved plan into a native note + previews. Returns pages, sheet.png path and `warn`.",
-              params(["name"], name={"type": "string"}))
-    def build(name: str) -> Any:
-        p = plan_path(name)
+    def build(self, name: str) -> Any:
+        p = self._plan_path(name)
         if not p.exists():
             raise FileNotFoundError(f"no plan {name!r}; call save_plan first")
         res = nbw("build", str(p), timeout=900)
@@ -180,100 +223,102 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
                                "build again, and tell the user what was left out (CJK cannot be written).")
         return res
 
-    def built_ntb(name: str) -> Path:
-        p, ntb = plan_path(name), workspace / f"{name}.ntb"
-        if not ntb.exists():
-            raise FileNotFoundError(f"{name}.ntb not built; call build first")
-        if p.stat().st_mtime > ntb.stat().st_mtime:
-            raise RuntimeError(f"plan {name!r} changed after the last build; build again before publishing")
-        return ntb
+    def publish(self, name: str) -> Any:
+        self._built_ntb(name)
+        return nbw("publish", str(self._plan_path(name)), timeout=300)
 
-    def describe_publish(name: str) -> str:
-        built_ntb(name)
-        d = nbw("publish", str(plan_path(name)), "--dry", timeout=120)
-        trash = f"; moves {len(d['would_trash'])} older note(s) with this title to the trash" if d["would_trash"] else ""
-        return f"import '{d['title']}' into Notability folder '{d['folder']}'{trash}"
+    def remember(self, key: str, value: Any, source: str = "") -> Any:
+        return self.memory.remember(key, value, source)
 
-    @reg.tool("Import a built plan into Notability (older notes with the same title in that folder go to the "
-              "trash). Needs the user's confirmation; use only when the user asked for it.",
-              params(["name"], name={"type": "string"}), confirm=True, describe=describe_publish)
-    def publish(name: str) -> Any:
-        built_ntb(name)
-        return nbw("publish", str(plan_path(name)), timeout=300)
+    def forget(self, key: str) -> Any:
+        return self.memory.forget(key)
 
-    @reg.tool("Pull the user's master template note from Notability and rebuild the glyph card. dry=true (default) "
-              "writes a scratch copy - inspect its log first; dry=false replaces the live card (backed up, asks the "
-              "user).", params([], dry={"type": "boolean"}), confirm=lambda a: a.get("dry", True) is False,
-              describe=lambda dry=True: "rebuild the live glyph card from the master template note (a backup is kept)")
-    def sync_template(dry: bool = True) -> Any:
-        return nbw("card-sync", *(["--dry"] if dry else []), timeout=900)
 
-    @reg.tool("Find where the glyph card is weak, from the user's own notes: symbols their notes need but the card "
-              "lacks, symbols with few variants, and card glyphs that match their real writing worst. Returns a "
-              "suggested practice list.", params([], top={"type": "integer"}))
-    def audit_card(top: int = 15) -> Any:
-        return nbw("audit", "--top", str(top), timeout=900)
+class _ToolSpec(NamedTuple):
+    fn: Callable[..., Any]
+    description: str
+    parameters: Optional[Dict[str, Any]] = None
+    confirm: Any = False
+    describe: Optional[Callable[..., str]] = None
 
-    @reg.tool("Make a practice template note for up to 30 symbols (10 boxes each, same guide lines as the master "
-              "template). Returns its files and a page preview; publish it with publish_practice_sheet.",
-              params(["symbols", "name"], symbols={"type": "array", "items": {"type": "string"}},
-                     name={"type": "string", "description": "letters/digits/-/_ only"}))
-    def make_practice_sheet(symbols: List[str], name: str) -> Any:
-        return nbw("practice", "--name", name, "--", *symbols, timeout=300)
 
-    def practice_files(name: str) -> Dict[str, Path]:
-        d = DATA / "practice" / name
-        f = {"ntb": d / f"Practice-{name}.ntb", "spec": d / "spec.json"}
-        if not f["ntb"].exists():
-            raise FileNotFoundError(f"no practice sheet {name!r}; call make_practice_sheet first")
-        return f
+def _tool_specs(t: _HandwritingTools) -> List[_ToolSpec]:
+    """Declarations of every tool the model sees, in registration order."""
+    return [
+        _ToolSpec(t.capabilities,
+                  "What the glyph card can write: characters, ligatures, and what is not writable."),
+        _ToolSpec(t.inspect_source,
+                  "Open a worksheet PDF (absolute path) or a Notability note (title or id): page images and "
+                  "writable zones [x0,y0,x1,y1] in pt.",
+                  params(["src"], src={"type": "string"})),
+        _ToolSpec(t.preview,
+                  "Render a few LaTeX lines to a scratch page to check glyph coverage and fit. Returns warnings "
+                  "and the PNG path (for the user).",
+                  params(["lines"], lines={"type": "array", "items": {"type": "string"}},
+                         layout={"type": "boolean", "description": "apply the learned layout (default true)"},
+                         fontsize={"type": "number"})),
+        _ToolSpec(t.save_plan,
+                  "Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
+                  params(["name", "plan"], name={"type": "string", "description": "file stem, e.g. hw2"},
+                         plan=_plan_schema())),
+        _ToolSpec(t.build,
+                  "Build a saved plan into a native note + previews. Returns pages, sheet.png path and `warn`.",
+                  params(["name"], name={"type": "string"})),
+        _ToolSpec(t.publish,
+                  "Import a built plan into Notability (older notes with the same title in that folder go to the "
+                  "trash). Needs the user's confirmation; use only when the user asked for it.",
+                  params(["name"], name={"type": "string"}), confirm=True, describe=t.describe_publish),
+        _ToolSpec(t.sync_template,
+                  "Pull the user's master template note from Notability and rebuild the glyph card. dry=true (default) "
+                  "writes a scratch copy - inspect its log first; dry=false replaces the live card (backed up, asks the "
+                  "user).",
+                  params([], dry={"type": "boolean"}),
+                  confirm=lambda a: a.get("dry", True) is False,
+                  describe=lambda dry=True: "rebuild the live glyph card from the master template note (a backup is kept)"),
+        _ToolSpec(t.audit_card,
+                  "Find where the glyph card is weak, from the user's own notes: symbols their notes need but the card "
+                  "lacks, symbols with few variants, and card glyphs that match their real writing worst. Returns a "
+                  "suggested practice list.",
+                  params([], top={"type": "integer"})),
+        _ToolSpec(t.make_practice_sheet,
+                  "Make a practice template note for up to 30 symbols (10 boxes each, same guide lines as the master "
+                  "template). Returns its files and a page preview; publish it with publish_practice_sheet.",
+                  params(["symbols", "name"], symbols={"type": "array", "items": {"type": "string"}},
+                         name={"type": "string", "description": "letters/digits/-/_ only"})),
+        _ToolSpec(t.publish_practice_sheet,
+                  "Put a practice sheet into Notability for the user to fill on the iPad (asks the user).",
+                  params(["name"], name={"type": "string"}), confirm=True,
+                  describe=lambda name: f"import practice sheet 'Practice-{name}' into Notability folder 'Handwriting AI'"),
+        _ToolSpec(t.ingest_practice,
+                  "Read a filled practice sheet back from Notability into the glyph card. dry=true (default) writes a "
+                  "scratch copy; dry=false updates the live card (backed up, asks the user). A symbol filled 6+ times "
+                  "replaces its old variants, fewer are added to them.",
+                  params(["name"], name={"type": "string"}, dry={"type": "boolean"}),
+                  confirm=lambda a: a.get("dry", True) is False,
+                  describe=lambda name, dry=True: f"update the live glyph card from the filled 'Practice-{name}' note (backup kept)"),
+        _ToolSpec(t.adapt_layout,
+                  "Learn the user's layout habits from their past notes: refit=true re-measures every line "
+                  "(slow, ~10 min), then rebuilds the layout bank with held-out validation.",
+                  params([], refit={"type": "boolean"})),
+        _ToolSpec(t.style_status,
+                  "What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings)."),
+        _ToolSpec(t.remember,
+                  "Store a durable fact about the user (preference, correction, adaptation result). "
+                  "Keys 'plan.<field>' (e.g. plan.fontsize, plan.folder, plan.grid_blank) become defaults of every new plan.",
+                  params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"},
+                         source={"type": "string", "description": "why / where it came from"})),
+        _ToolSpec(t.forget,
+                  "Delete a remembered fact.",
+                  params(["key"], key={"type": "string"})),
+    ]
 
-    @reg.tool("Put a practice sheet into Notability for the user to fill on the iPad (asks the user).",
-              params(["name"], name={"type": "string"}), confirm=True,
-              describe=lambda name: f"import practice sheet 'Practice-{name}' into Notability folder 'Handwriting AI'")
-    def publish_practice_sheet(name: str) -> Any:
-        f = practice_files(name)
-        return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem, timeout=300)
 
-    @reg.tool("Read a filled practice sheet back from Notability into the glyph card. dry=true (default) writes a "
-              "scratch copy; dry=false updates the live card (backed up, asks the user). A symbol filled 6+ times "
-              "replaces its old variants, fewer are added to them.",
-              params(["name"], name={"type": "string"}, dry={"type": "boolean"}),
-              confirm=lambda a: a.get("dry", True) is False,
-              describe=lambda name, dry=True: f"update the live glyph card from the filled 'Practice-{name}' note (backup kept)")
-    def ingest_practice(name: str, dry: bool = True) -> Any:
-        f = practice_files(name)
-        return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto",
-                   *(["--dry"] if dry else []), timeout=900)
-
-    @reg.tool("Learn the user's layout habits from their past notes: refit=true re-measures every line "
-              "(slow, ~10 min), then rebuilds the layout bank with held-out validation.",
-              params([], refit={"type": "boolean"}))
-    def adapt_layout(refit: bool = False) -> Any:
-        out: Dict[str, Any] = {}
-        if refit:
-            fit = nbw("fit-layout", timeout=3600)
-            out["fit"] = {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units", "units_ok", "symbols_covered", "qa")}
-        stats = nbw("layout-stats", timeout=1800)
-        out["bank"] = {k: stats.get(k) for k in ("bank", "chart", "samples", "heldout", "loso_size")}
-        return out
-
-    @reg.tool("What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings).")
-    def style_status() -> Any:
-
-        return profile()
-
-    @reg.tool("Store a durable fact about the user (preference, correction, adaptation result). "
-              "Keys 'plan.<field>' (e.g. plan.fontsize, plan.folder, plan.grid_blank) become defaults of every new plan.",
-              params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"},
-                     source={"type": "string", "description": "why / where it came from"}))
-    def remember(key: str, value: Any, source: str = "") -> Any:
-        return memory.remember(key, value, source)
-
-    @reg.tool("Delete a remembered fact.", params(["key"], key={"type": "string"}))
-    def forget(key: str) -> Any:
-        return memory.forget(key)
-
+def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
+    reg = ToolRegistry()
+    workspace.mkdir(parents=True, exist_ok=True)
+    tools = _HandwritingTools(workspace, memory)
+    for spec in _tool_specs(tools):
+        reg.tool(spec.description, spec.parameters, spec.confirm, spec.describe)(spec.fn)
     return reg
 
 

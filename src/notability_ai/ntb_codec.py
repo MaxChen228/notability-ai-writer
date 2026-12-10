@@ -318,46 +318,35 @@ def encode_notability_path(cmds: List[Tuple], use_f32: bool = False, opacity: in
 # ============================================================================
 # 3. .ntb Writer (spec-compliant for BOTH Mac Desktop & iPad Notability!)
 # ============================================================================
-def write_ntb(
-    out_ntb_path: str,
-    pdf_path: str,
-    title: str,
-    strokes: List[Dict[str, Any]],
-    owner_id: str = "1fd75e92-cacc-4eae-9179-43738aa8a1e5",
-    base_ts_ms: Optional[int] = None,
-    thumbnail_png_bytes: Optional[bytes] = None,
-    subject_id: str = "27278416-d9e5-411c-af93-0b0dd45dc00c",
-    subject_name: str = "微積分2",
-    bezier_max_error: float = 0.25,
-) -> Dict[str, Any]:
-    pdf_bytes = open(pdf_path, "rb").read()
-    sha512_raw = hashlib.sha512(pdf_bytes).digest()
-    sha512_hex = sha512_raw.hex()
+_APP_VERSION = "16.15.1"
+_OWNER_ID_DEFAULT = "1fd75e92-cacc-4eae-9179-43738aa8a1e5"
+_SUBJECT_ID_DEFAULT = "27278416-d9e5-411c-af93-0b0dd45dc00c"
+_SUBJECT_NAME_DEFAULT = "微積分2"
 
-    doc = fitz.open(pdf_path)
-    page_sizes = [(float(p.rect.width), float(p.rect.height)) for p in doc]
-    num_pages = len(page_sizes)
-    doc.close()
 
-    if base_ts_ms is None:
-        base_ts_ms = int(time.time() * 1000)
+def _make_event(
+    b: FBBuilder,
+    site: int,
+    op: int,
+    ts1: int,
+    ts2: int,
+    etype: int,
+    payload_off: int,
+    ts3: Optional[int] = None,
+) -> int:
+    b.start_object()
+    b.add_field_bytes(0, struct.pack("<II", site, op), align=4)
+    b.add_field_u64(1, ts1)
+    b.add_field_u64(2, ts2)
+    if ts3 is not None:
+        b.add_field_u64(3, ts3)
+    b.add_field_u8(4, etype)
+    b.add_field_uoffset(5, payload_off)
+    return b.end_object()
 
-    b = FBBuilder(65536)
 
-    def make_event(site: int, op: int, ts1: int, ts2: int, etype: int, payload_off: int, ts3: Optional[int] = None) -> int:
-        b.start_object()
-        b.add_field_bytes(0, struct.pack("<II", site, op), align=4)
-        b.add_field_u64(1, ts1)
-        b.add_field_u64(2, ts2)
-        if ts3 is not None:
-            b.add_field_u64(3, ts3)
-        b.add_field_u8(4, etype)
-        b.add_field_uoffset(5, payload_off)
-        return b.end_object()
-
-    event_offs = []
-
-    # Event 0: Type 1 (Document settings)
+def _doc_settings_payload(b: FBBuilder, title: str, page_w: float, page_h: float) -> int:
+    """Type 1 payload for event 0: title, page style, locale and default font."""
     title_s = b.create_string(title)
     b.start_object(); b.add_field_uoffset(0, title_s); t1_f0 = b.end_object()
 
@@ -366,7 +355,7 @@ def write_ntb(
     t1_p_style = b.end_object()
     b.start_object()
     b.add_field_uoffset(0, t1_p_style)
-    b.add_field_bytes(3, struct.pack("<ff", page_sizes[0][0], page_sizes[0][1]), align=4)
+    b.add_field_bytes(3, struct.pack("<ff", page_w, page_h), align=4)
     b.add_field_bytes(4, struct.pack("<ff", 0.0, 0.0), align=4)
     t1_p_wrap = b.end_object()
     b.start_object(); b.add_field_uoffset(0, t1_p_wrap); t1_f1 = b.end_object()
@@ -378,14 +367,19 @@ def write_ntb(
     b.add_field_uoffset(0, t1_f0); b.add_field_uoffset(1, t1_f1); b.add_field_uoffset(2, t1_f2)
     b.add_field_u8(3, 1); b.add_field_uoffset(4, font_s); b.add_field_f32(5, 14.0)
     b.add_field_u8(6, 0); b.add_field_u8(7, 0)
-    event_offs.append(make_event(0, 0, base_ts_ms, base_ts_ms + 50, 1, b.end_object()))
+    return b.end_object()
 
-    # Event 1: Type 3 (PDF page group, id=(0, 1))
+
+def _pdf_group_payload(
+    b: FBBuilder, title: str, sha512_raw: bytes, pdf_len: int, page_sizes: List[Tuple[float, float]],
+) -> int:
+    """Type 3 payload for event 1: the embedded PDF asset and its per-page sizes."""
+    num_pages = len(page_sizes)
     pdf_title_s = b.create_string(title)
     mime_s = b.create_string("application/pdf")
     b.start_object()
     b.add_field_bytes(0, sha512_raw, align=1); b.add_field_uoffset(1, pdf_title_s)
-    b.add_field_uoffset(2, mime_s); b.add_field_u32(3, len(pdf_bytes))
+    b.add_field_uoffset(2, mime_s); b.add_field_u32(3, pdf_len)
     asset_ref = b.end_object()
 
     page_size_vec = b.create_struct_vector([struct.pack("<ff", w, h) for w, h in page_sizes], elem_align=4)
@@ -398,68 +392,108 @@ def write_ntb(
     b.add_field_bytes(3, struct.pack("<ff", page_sizes[0][0], page_sizes[0][1]), align=4)
     t3_f1 = b.end_object()
     b.start_object(); b.add_field_uoffset(1, t3_f1); b.add_field_u32(2, num_pages)
-    event_offs.append(make_event(0, 1, base_ts_ms + 10, base_ts_ms + 50, 3, b.end_object()))
+    return b.end_object()
 
-    # Event 2: Type 1 (Paper margins, id=(0, 2))
+
+def _margins_payload(b: FBBuilder, page_w: float, page_h: float) -> int:
+    """Type 1 payload for event 2: paper margins (36 pt)."""
     b.start_object(); b.add_field_u8(2, 1); b.add_field_u8(3, 0); b.add_field_u8(5, 13); t1b_s = b.end_object()
     b.start_object()
     b.add_field_uoffset(0, t1b_s)
-    b.add_field_bytes(3, struct.pack("<ff", page_sizes[0][0], page_sizes[0][1]), align=4)
+    b.add_field_bytes(3, struct.pack("<ff", page_w, page_h), align=4)
     b.add_field_bytes(4, struct.pack("<ff", 36.0, 36.0), align=4)
     t1b_w = b.end_object()
     b.start_object(); b.add_field_uoffset(0, t1b_w); t1b_f1 = b.end_object()
     b.start_object(); b.add_field_uoffset(1, t1b_f1); b.add_field_u8(3, 0)
-    event_offs.append(make_event(0, 2, base_ts_ms + 15, base_ts_ms + 50, 1, b.end_object()))
+    return b.end_object()
 
-    # Event 3: Type 2 (Asset Registration, id=(65535, 1))
+
+def _document_events(
+    b: FBBuilder, title: str, sha512_raw: bytes, pdf_len: int,
+    page_sizes: List[Tuple[float, float]], base_ts_ms: int,
+) -> List[int]:
+    """Events 0-3: document settings, PDF page group, paper margins, asset registration."""
+    page_w, page_h = page_sizes[0]
+    offs = [
+        _make_event(b, 0, 0, base_ts_ms, base_ts_ms + 50, 1,
+                    _doc_settings_payload(b, title, page_w, page_h)),
+        _make_event(b, 0, 1, base_ts_ms + 10, base_ts_ms + 50, 3,
+                    _pdf_group_payload(b, title, sha512_raw, pdf_len, page_sizes)),
+        _make_event(b, 0, 2, base_ts_ms + 15, base_ts_ms + 50, 1,
+                    _margins_payload(b, page_w, page_h)),
+    ]
     b.start_object(); b.add_field_bytes(0, sha512_raw, align=1)
-    event_offs.append(make_event(65535, 1, base_ts_ms + 20, base_ts_ms + 60, 2, b.end_object()))
+    offs.append(_make_event(b, 65535, 1, base_ts_ms + 20, base_ts_ms + 60, 2, b.end_object()))
+    return offs
 
-    # Events 4..N: Type 15 (Ink Strokes)
+
+def _cmds_max_rel(cmds: List[Tuple]) -> float:
+    """Largest absolute coordinate in raw Bezier commands; decides f16 vs f32 encoding."""
+    max_rel = 0.0
+    for c in cmds:
+        if c[0] == "M":
+            max_rel = max(max_rel, abs(c[1]), abs(c[2]))
+        elif c[0] == "C":
+            max_rel = max(max_rel, abs(c[1]), abs(c[2]), abs(c[3]), abs(c[4]), abs(c[5]), abs(c[6]))
+    return max_rel
+
+
+def _stroke_path(st: Dict[str, Any], bezier_max_error: float) -> Optional[Tuple[float, float, List[Tuple], bool, float]]:
+    """(ox, oy, cmds, use_f32, length) for one input stroke; None when it carries no path."""
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        if not cmds:
+            return None
+        return ox, oy, cmds, _cmds_max_rel(cmds) > 1500.0, max(4.0, len(cmds) * 3.0)
+    pts = st["pts"]
+    if not pts:
+        return None
+    ox, oy, cmds = fit_schneider_bezier(pts, max_error=bezier_max_error)
+    max_rel = max(abs(x - ox) for x, _, _ in pts) + max(abs(y - oy) for _, y, _ in pts)
+    length = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
+    return ox, oy, cmds, max_rel > 1500.0, length
+
+
+def _stroke_payload(
+    b: FBBuilder, st: Dict[str, Any], ox: float, oy: float, rgba: Tuple[int, ...], dur_ms: int, path_vec: int,
+) -> int:
+    """Type 15 (ink stroke) payload."""
+    b.start_object()
+    b.add_field_bytes(0, struct.pack("<III", 0, 1, int(st["page"])), align=4)
+    b.add_field_bytes(1, struct.pack("<ff", ox, oy), align=4)
+    b.add_field_bytes(7, bytes(rgba), align=1)
+    b.add_field_f32(8, float(st.get("width", 0.5977)))
+    b.add_field_uoffset(9, path_vec)
+    b.add_field_u32(15, dur_ms)
+    return b.end_object()
+
+
+def _stroke_events(b: FBBuilder, strokes: List[Dict[str, Any]], base_ts_ms: int, bezier_max_error: float) -> List[int]:
+    """Type 15 events for every drawable stroke, timestamped back-to-back with per-stroke pauses."""
+    offs: List[int] = []
     cur_ts = base_ts_ms + 1000
     op_counter = 4
     for st in strokes:
-        if "raw_bezier" in st:
-            ox, oy, cmds = st["raw_bezier"]
-            if not cmds:
-                continue
-            max_rel = 0.0
-            for c in cmds:
-                if c[0] == "M":
-                    max_rel = max(max_rel, abs(c[1]), abs(c[2]))
-                elif c[0] == "C":
-                    max_rel = max(max_rel, abs(c[1]), abs(c[2]), abs(c[3]), abs(c[4]), abs(c[5]), abs(c[6]))
-            use_f32 = max_rel > 1500.0
-            length = max(4.0, len(cmds) * 3.0)
-        else:
-            pts = st["pts"]
-            if not pts:
-                continue
-            ox, oy, cmds = fit_schneider_bezier(pts, max_error=bezier_max_error)
-            max_rel = max(abs(x - ox) for x, _, _ in pts) + max(abs(y - oy) for _, y, _ in pts)
-            use_f32 = max_rel > 1500.0
-            length = sum(math.hypot(pts[i+1][0]-pts[i][0], pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1))
-
+        path = _stroke_path(st, bezier_max_error)
+        if path is None:
+            continue
+        ox, oy, cmds, use_f32, length = path
         rgba = st.get("rgba", (0, 0, 0, 255))
-        path_bytes = encode_notability_path(cmds, use_f32=use_f32, opacity=rgba[3])
-        path_vec = b.create_byte_vector(path_bytes)
+        path_vec = b.create_byte_vector(encode_notability_path(cmds, use_f32=use_f32, opacity=rgba[3]))
 
         dur_ms = int(st.get("dur_ms", max(60, min(900, int(length * 8.0 + 70)))))
         ts_start = cur_ts
         ts_end = ts_start + dur_ms
         cur_ts = ts_end + int(st.get("pause_ms", 95))
 
-        b.start_object()
-        b.add_field_bytes(0, struct.pack("<III", 0, 1, int(st["page"])), align=4)
-        b.add_field_bytes(1, struct.pack("<ff", ox, oy), align=4)
-        b.add_field_bytes(7, bytes(rgba), align=1)
-        b.add_field_f32(8, float(st.get("width", 0.5977)))
-        b.add_field_uoffset(9, path_vec)
-        b.add_field_u32(15, dur_ms)
-        event_offs.append(make_event(0, op_counter, ts_end, ts_end + 30, 15, b.end_object(), ts3=ts_start))
+        payload = _stroke_payload(b, st, ox, oy, rgba, dur_ms, path_vec)
+        offs.append(_make_event(b, 0, op_counter, ts_end, ts_end + 30, 15, payload, ts3=ts_start))
         op_counter += 2
+    return offs
 
-    # Root table (matching official iPad 16.15.1 export)
+
+def _note_bundle_bytes(b: FBBuilder, owner_id: str, base_ts_ms: int, event_offs: List[int]) -> bytes:
+    """Root noteBundle table (matches the official iPad 16.15.1 export layout)."""
     ev_vec = b.create_uoffset_vector(event_offs)
     owner_s1 = b.create_string(owner_id)
     owner_s2 = b.create_string(owner_id)
@@ -470,33 +504,81 @@ def write_ntb(
     b.add_field_uoffset(5, owner_s2)
     b.add_field_uoffset(6, ev_vec)
     b.add_field_u16(7, 24)
-    note_bundle_bytes = b.finish(b.end_object())
+    return b.finish(b.end_object())
 
-    if thumbnail_png_bytes is None:
-        d_thumb = fitz.open(pdf_path)
-        p0_pix = d_thumb[0].get_pixmap(matrix=fitz.Matrix(864.0 / d_thumb[0].rect.width, 1118.0 / d_thumb[0].rect.height))
-        buf_io = io.BytesIO()
-        Image.frombytes("RGB", [p0_pix.width, p0_pix.height], p0_pix.samples).save(buf_io, format="PNG")
-        thumbnail_png_bytes = buf_io.getvalue()
-        d_thumb.close()
 
-    manifest_bytes = json.dumps(
-        {"appVersion": "16.15.1", "subjectId": subject_id, "subjectName": subject_name},
+def _render_thumbnail_png(pdf_path: str) -> bytes:
+    """First page of the PDF as an 864x1118 PNG."""
+    doc = fitz.open(pdf_path)
+    pix = doc[0].get_pixmap(matrix=fitz.Matrix(864.0 / doc[0].rect.width, 1118.0 / doc[0].rect.height))
+    buf = io.BytesIO()
+    Image.frombytes("RGB", [pix.width, pix.height], pix.samples).save(buf, format="PNG")
+    doc.close()
+    return buf.getvalue()
+
+
+def _pdf_page_sizes(pdf_path: str) -> List[Tuple[float, float]]:
+    doc = fitz.open(pdf_path)
+    page_sizes = [(float(p.rect.width), float(p.rect.height)) for p in doc]
+    doc.close()
+    return page_sizes
+
+
+def _manifest_bytes(subject_id: str, subject_name: str) -> bytes:
+    return json.dumps(
+        {"appVersion": _APP_VERSION, "subjectId": subject_id, "subjectName": subject_name},
         ensure_ascii=False, indent=2,
     ).encode("utf-8")
 
+
+def _write_zip(
+    out_ntb_path: str, note_bundle: bytes, pdf_bytes: bytes, sha512_hex: str,
+    manifest: bytes, thumbnail_png: bytes,
+) -> None:
+    """ZIP_STORED container with the five entries Notability expects."""
     with zipfile.ZipFile(out_ntb_path, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("version", b"1")
-        zf.writestr("noteBundle", note_bundle_bytes)
+        zf.writestr("noteBundle", note_bundle)
         zf.writestr(f"assets/{sha512_hex}", pdf_bytes)
-        zf.writestr("manifest.json", manifest_bytes)
-        zf.writestr("thumbnail.png", thumbnail_png_bytes)
+        zf.writestr("manifest.json", manifest)
+        zf.writestr("thumbnail.png", thumbnail_png)
 
+
+def write_ntb(
+    out_ntb_path: str,
+    pdf_path: str,
+    title: str,
+    strokes: List[Dict[str, Any]],
+    owner_id: str = _OWNER_ID_DEFAULT,
+    base_ts_ms: Optional[int] = None,
+    thumbnail_png_bytes: Optional[bytes] = None,
+    subject_id: str = _SUBJECT_ID_DEFAULT,
+    subject_name: str = _SUBJECT_NAME_DEFAULT,
+    bezier_max_error: float = 0.25,
+) -> Dict[str, Any]:
+    pdf_bytes = open(pdf_path, "rb").read()
+    sha512_raw = hashlib.sha512(pdf_bytes).digest()
+    sha512_hex = sha512_raw.hex()
+    page_sizes = _pdf_page_sizes(pdf_path)
+    if base_ts_ms is None:
+        base_ts_ms = int(time.time() * 1000)
+
+    b = FBBuilder(65536)
+    event_offs = _document_events(b, title, sha512_raw, len(pdf_bytes), page_sizes, base_ts_ms)
+    event_offs += _stroke_events(b, strokes, base_ts_ms, bezier_max_error)
+    note_bundle_bytes = _note_bundle_bytes(b, owner_id, base_ts_ms, event_offs)
+
+    if thumbnail_png_bytes is None:
+        thumbnail_png_bytes = _render_thumbnail_png(pdf_path)
+    _write_zip(
+        out_ntb_path, note_bundle_bytes, pdf_bytes, sha512_hex,
+        _manifest_bytes(subject_id, subject_name), thumbnail_png_bytes,
+    )
     return {
         "ntb_path": out_ntb_path,
         "noteBundle_bytes": len(note_bundle_bytes),
         "pdf_sha512": sha512_hex,
-        "num_pages": num_pages,
+        "num_pages": len(page_sizes),
         "num_strokes": len(event_offs) - 4,
     }
 
@@ -504,24 +586,133 @@ def write_ntb(
 # ============================================================================
 # 4. .ntb Reader (handles Type 15, Type 24 lasso moves, Type 25 erasures, f16/f32, linear/cubic)
 # ============================================================================
+class _FlatReader:
+    """Random access into a FlatBuffers byte string: scalars, and vtable-resolved table fields."""
+
+    def __init__(self, fb: bytes):
+        self.fb = fb
+
+    def unpack(self, fmt: str, off: int) -> Tuple[Any, ...]:
+        return struct.unpack_from(fmt, self.fb, off)
+
+    def u16(self, off: int) -> int:
+        return self.unpack("<H", off)[0]
+
+    def u32(self, off: int) -> int:
+        return self.unpack("<I", off)[0]
+
+    def i32(self, off: int) -> int:
+        return self.unpack("<i", off)[0]
+
+    def u64(self, off: int) -> int:
+        return self.unpack("<Q", off)[0]
+
+    def f32(self, off: int) -> float:
+        return self.unpack("<f", off)[0]
+
+    def fields(self, table: int) -> Dict[int, int]:
+        """slot -> absolute position of each present field of the table at `table`."""
+        vt = table - self.i32(table)
+        vl = self.u16(vt)
+        return {i: table + self.u16(vt + 4 + i * 2) for i in range((vl - 4) // 2) if self.u16(vt + 4 + i * 2) != 0}
+
+
+def _segments_v0(b9: bytes, ncmd: int) -> List[Tuple]:
+    """Header-0 path: f16 coordinates, 10/18-byte cubic/move records plus 6-byte linear/move records."""
+    segs: List[Tuple] = []
+    pos = 3
+    for _ in range(ncmd):
+        if pos >= len(b9):
+            break
+        cmd = b9[pos]; pos += 1
+        if cmd == 3 and pos + 10 <= len(b9):
+            x, y, w, s = struct.unpack_from("<eeee", b9, pos); op = b9[pos + 8]; pos += 10
+            segs.append(("M", float(x), float(y), float(w), op))
+        elif cmd == 0 and pos + 18 <= len(b9):
+            c1x, c1y, c2x, c2y, x, y, w, s = struct.unpack_from("<eeeeeeee", b9, pos); op = b9[pos + 16]; pos += 18
+            segs.append(("C", float(c1x), float(c1y), float(c2x), float(c2y), float(x), float(y), float(w), op))
+        elif cmd == 7 and pos + 6 <= len(b9):
+            x, y, w = struct.unpack_from("<eee", b9, pos); pos += 6
+            segs.append(("M", float(x), float(y), float(w), 255))
+        elif cmd == 6 and pos + 6 <= len(b9):
+            x, y, w = struct.unpack_from("<eee", b9, pos); pos += 6
+            segs.append(("L", float(x), float(y), float(w), 255))
+        else:
+            break
+    return segs
+
+
+def _segments_v1(b9: bytes, ncmd: int) -> List[Tuple]:
+    """Header-1 path: f32 coordinates, 18/34-byte move/cubic records."""
+    segs: List[Tuple] = []
+    pos = 3
+    for _ in range(ncmd):
+        if pos >= len(b9):
+            break
+        cmd = b9[pos]; pos += 1
+        if cmd == 3 and pos + 18 <= len(b9):
+            x, y, w, s = struct.unpack_from("<ffff", b9, pos); op = b9[pos + 16]; pos += 18
+            segs.append(("M", float(x), float(y), float(w), op))
+        elif cmd == 0 and pos + 34 <= len(b9):
+            c1x, c1y, c2x, c2y, x, y, w, s = struct.unpack_from("<ffffffff", b9, pos); op = b9[pos + 32]; pos += 34
+            segs.append(("C", float(c1x), float(c1y), float(c2x), float(c2y), float(x), float(y), float(w), op))
+        else:
+            break
+    return segs
+
+
+_SEGMENT_PARSERS = {0: _segments_v0, 1: _segments_v1}
+
+
+def _read_stroke(r: _FlatReader, eid: Tuple[int, int], f: Dict[int, int], pf: Dict[int, int]) -> Optional[Dict[str, Any]]:
+    """Type 15 ink stroke; None when required fields are missing or the path has no segments."""
+    if not (0 in pf and 1 in pf and 9 in pf):
+        return None
+    fb = r.fb
+    pg = r.unpack("<III", pf[0])
+    ox, oy = r.unpack("<ff", pf[1])
+    rgba = tuple(fb[pf[7]:pf[7] + 4]) if 7 in pf else (0, 0, 0, 255)
+    width = r.f32(pf[8]) if 8 in pf else 0.5977
+    dur = r.u32(pf[15]) if 15 in pf else 0
+    p9 = pf[9] + r.u32(pf[9])
+    l9 = r.u32(p9)
+    b9 = fb[p9 + 4:p9 + 4 + l9]
+    if len(b9) < 3:
+        return None
+    parser = _SEGMENT_PARSERS.get(b9[0])
+    segs = parser(b9, struct.unpack_from("<H", b9, 1)[0]) if parser else []
+    if not segs:
+        return None
+    return {
+        "eid": eid, "page": pg, "ox": ox, "oy": oy, "rgba": rgba, "width": width,
+        "dur_ms": dur, "ts_start": r.u64(f[3]) if 3 in f else r.u64(f[1]),
+        "ts_end": r.u64(f[1]), "segs": segs,
+    }
+
+
+def _apply_lasso_moves(r: _FlatReader, pf: Dict[int, int], strokes: Dict[Tuple[int, int], Dict[str, Any]]) -> None:
+    """Type 24: re-positions (page, origin) of already-read strokes."""
+    vp = pf[0] + r.u32(pf[0])
+    for i in range(r.u32(vp)):
+        ep_i = vp + 4 + i * 4
+        fi = r.fields(ep_i + r.u32(ep_i))
+        if 0 not in fi:
+            continue
+        tid = r.unpack("<II", fi[0])
+        if tid in strokes:
+            if 1 in fi:
+                strokes[tid]["page"] = r.unpack("<III", fi[1])
+            if 2 in fi:
+                strokes[tid]["ox"], strokes[tid]["oy"] = r.unpack("<ff", fi[2])
+
+
 def read_note_bundle(fb: bytes) -> Dict[str, Any]:
-    def u32(o): return struct.unpack_from("<I", fb, o)[0]
-    def i32(o): return struct.unpack_from("<i", fb, o)[0]
-    def u16(o): return struct.unpack_from("<H", fb, o)[0]
-    def u64(o): return struct.unpack_from("<Q", fb, o)[0]
-    def f32(o): return struct.unpack_from("<f", fb, o)[0]
-
-    def get_f(t):
-        vt = t - i32(t)
-        vl = u16(vt)
-        return {i: t + u16(vt + 4 + i * 2) for i in range((vl - 4) // 2) if u16(vt + 4 + i * 2) != 0}
-
-    root = u32(0)
-    rf = get_f(root)
+    r = _FlatReader(fb)
+    rf = r.fields(r.u32(0))
     if 6 not in rf:
         return {"assets": [], "pages": [], "live_strokes": [], "total_events": 0}
-    vec_pos = rf[6] + u32(rf[6])
-    n = u32(vec_pos)
+    vec_pos = rf[6] + r.u32(rf[6])
+    n = r.u32(vec_pos)
 
     strokes: Dict[Tuple[int, int], Dict[str, Any]] = {}
     deleted = set()
@@ -530,85 +721,29 @@ def read_note_bundle(fb: bytes) -> Dict[str, Any]:
 
     for idx in range(n):
         ep = vec_pos + 4 + idx * 4
-        t = ep + u32(ep)
-        f = get_f(t)
+        f = r.fields(ep + r.u32(ep))
         if 0 not in f or 4 not in f or 5 not in f:
             continue
-        eid = struct.unpack_from("<II", fb, f[0])
+        eid = r.unpack("<II", f[0])
         et = fb[f[4]]
-        pt = f[5] + u32(f[5])
-        pf = get_f(pt)
+        pt = f[5] + r.u32(f[5])
+        pf = r.fields(pt)
 
-        if et == 2 and 0 in pf and pf[0] + 64 <= len(fb):
-            assets.append(fb[pf[0]:pf[0] + 64].hex())
+        if et == 2:
+            if 0 in pf and pf[0] + 64 <= len(fb):
+                assets.append(fb[pf[0]:pf[0] + 64].hex())
         elif et == 3:
-            pages_info.append({"id": eid, "fields": sorted(pf.keys()), "count": u32(pf[2]) if 2 in pf else 1})
-        elif et == 15 and 0 in pf and 1 in pf and 9 in pf:
-            pg = struct.unpack_from("<III", fb, pf[0])
-            ox, oy = struct.unpack_from("<ff", fb, pf[1])
-            rgba = tuple(fb[pf[7]:pf[7] + 4]) if 7 in pf else (0, 0, 0, 255)
-            width = f32(pf[8]) if 8 in pf else 0.5977
-            dur = u32(pf[15]) if 15 in pf else 0
-            p9 = pf[9] + u32(pf[9])
-            l9 = u32(p9)
-            b9 = fb[p9 + 4:p9 + 4 + l9]
-            if len(b9) < 3:
-                continue
-            hdr = b9[0]
-            ncmd = struct.unpack_from("<H", b9, 1)[0]
-            pos = 3
-            segs = []
-            for _ in range(ncmd):
-                if pos >= len(b9):
-                    break
-                cmd = b9[pos]; pos += 1
-                if hdr == 0:
-                    if cmd == 3 and pos + 10 <= len(b9):
-                        x, y, w, s = struct.unpack_from("<eeee", b9, pos); op = b9[pos + 8]; pos += 10
-                        segs.append(("M", float(x), float(y), float(w), op))
-                    elif cmd == 0 and pos + 18 <= len(b9):
-                        c1x, c1y, c2x, c2y, x, y, w, s = struct.unpack_from("<eeeeeeee", b9, pos); op = b9[pos + 16]; pos += 18
-                        segs.append(("C", float(c1x), float(c1y), float(c2x), float(c2y), float(x), float(y), float(w), op))
-                    elif cmd == 7 and pos + 6 <= len(b9):
-                        x, y, w = struct.unpack_from("<eee", b9, pos); pos += 6
-                        segs.append(("M", float(x), float(y), float(w), 255))
-                    elif cmd == 6 and pos + 6 <= len(b9):
-                        x, y, w = struct.unpack_from("<eee", b9, pos); pos += 6
-                        segs.append(("L", float(x), float(y), float(w), 255))
-                    else:
-                        break
-                elif hdr == 1:
-                    if cmd == 3 and pos + 18 <= len(b9):
-                        x, y, w, s = struct.unpack_from("<ffff", b9, pos); op = b9[pos + 16]; pos += 18
-                        segs.append(("M", float(x), float(y), float(w), op))
-                    elif cmd == 0 and pos + 34 <= len(b9):
-                        c1x, c1y, c2x, c2y, x, y, w, s = struct.unpack_from("<ffffffff", b9, pos); op = b9[pos + 32]; pos += 34
-                        segs.append(("C", float(c1x), float(c1y), float(c2x), float(c2y), float(x), float(y), float(w), op))
-                    else:
-                        break
-            if segs:
-                strokes[eid] = {
-                    "eid": eid, "page": pg, "ox": ox, "oy": oy, "rgba": rgba, "width": width,
-                    "dur_ms": dur, "ts_start": u64(f[3]) if 3 in f else u64(f[1]),
-                    "ts_end": u64(f[1]), "segs": segs,
-                }
+            pages_info.append({"id": eid, "fields": sorted(pf.keys()), "count": r.u32(pf[2]) if 2 in pf else 1})
+        elif et == 15:
+            st = _read_stroke(r, eid, f, pf)
+            if st is not None:
+                strokes[eid] = st
         elif et == 25 and 0 in pf:
-            vp = pf[0] + u32(pf[0])
-            for i in range(u32(vp)):
-                deleted.add(struct.unpack_from("<II", fb, vp + 4 + i * 8))
+            vp = pf[0] + r.u32(pf[0])
+            for i in range(r.u32(vp)):
+                deleted.add(r.unpack("<II", vp + 4 + i * 8))
         elif et == 24 and 0 in pf:
-            vp = pf[0] + u32(pf[0])
-            for i in range(u32(vp)):
-                ep_i = vp + 4 + i * 4
-                fi = get_f(ep_i + u32(ep_i))
-                if 0 not in fi:
-                    continue
-                tid = struct.unpack_from("<II", fb, fi[0])
-                if tid in strokes:
-                    if 1 in fi:
-                        strokes[tid]["page"] = struct.unpack_from("<III", fb, fi[1])
-                    if 2 in fi:
-                        strokes[tid]["ox"], strokes[tid]["oy"] = struct.unpack_from("<ff", fb, fi[2])
+            _apply_lasso_moves(r, pf, strokes)
 
     live_strokes = [st for eid, st in strokes.items() if eid not in deleted]
     live_strokes.sort(key=lambda s: (s["page"][0], s["page"][1], s["page"][2], s["ts_start"], s["eid"]))

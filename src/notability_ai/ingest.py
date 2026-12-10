@@ -9,8 +9,9 @@ Scans a directory of raw .ntb files (e.g. synced from gdrive:Notability or nb-cl
 """
 import hashlib
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -130,6 +131,133 @@ def segment_page_into_glyphs(page_strokes: List[Dict[str, Any]]) -> List[Dict[st
     return out
 
 
+def _short_hash(key: str) -> str:
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+@dataclass
+class _Totals:
+    raw_strokes: int = 0
+    clean_strokes: int = 0
+    glyph_candidates: int = 0
+    training_lines: int = 0
+    crops_rendered: int = 0
+
+
+@dataclass
+class _Sinks:
+    """Output handles and accumulators shared by every note in one ingestion run."""
+    out_root: Path
+    glyph_f: Any
+    lines_f: Any
+    crops_dir: Path
+    crop_budget: int
+    seq: Dict[str, np.ndarray] = field(default_factory=dict)
+    totals: _Totals = field(default_factory=_Totals)
+
+    def render_crop(self, lid: str, strokes: List[Dict[str, Any]]) -> Optional[str]:
+        """Sample line crop for visual inspection, until the budget is spent; returns its path relative to out_root."""
+        if self.totals.crops_rendered >= self.crop_budget:
+            return None
+        crop_file = self.crops_dir / f"{lid}.png"
+        render_strokes_crop(strokes, str(crop_file), pad=8.0, scale=2.0)
+        self.totals.crops_rendered += 1
+        return str(crop_file.relative_to(self.out_root))
+
+
+def _glyph_record(rel: str, page: int, gid: str, cl: Dict[str, Any]) -> Dict[str, Any]:
+    x0, y0, x1, y1 = cl["bb"]
+    return {
+        "id": gid,
+        "note": rel,
+        "page": page,
+        "bb": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+        "w": round(x1 - x0, 2),
+        "h": round(y1 - y0, 2),
+        "strokes": [
+            {
+                "ox": round(s["ox"], 3),
+                "oy": round(s["oy"], 3),
+                "width": round(s["width"], 4),
+                "dur_ms": s["dur_ms"],
+                "segs": [[c[0]] + [round(float(v), 3) for v in c[1:]] for c in s["segs"]],
+            }
+            for s in cl["strokes"]
+        ],
+    }
+
+
+def _write_glyphs(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[str, Any]]) -> int:
+    """Route 1: lossless raw-Bezier glyph candidates. Returns the number written."""
+    clusters = segment_page_into_glyphs(page_strokes)
+    for ci, cl in enumerate(clusters):
+        first_eid = cl["strokes"][0].get("eid", ci)
+        gid = "g_" + _short_hash(f"{rel}|{page}|{first_eid}|{len(cl['strokes'])}")
+        sinks.glyph_f.write(json.dumps(_glyph_record(rel, page, gid, cl), ensure_ascii=False) + "\n")
+    sinks.totals.glyph_candidates += len(clusters)
+    return len(clusters)
+
+
+def _write_lines(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[str, Any]]) -> int:
+    """Route 2: line / equation 6D trajectories. Returns the number written."""
+    written = 0
+    for li, l_strokes in enumerate(segment_page_into_lines(page_strokes)):
+        first_eid = l_strokes[0].get("eid", li)
+        lid = "l_" + _short_hash(f"{rel}|{page}|{first_eid}|{len(l_strokes)}")
+        seq_6d, meta = strokes_to_6d_sequence(l_strokes, step_pt=2.0, normalize_scale=True)
+        if len(seq_6d) < 12 or len(seq_6d) > 2500:
+            continue
+        sinks.seq[lid] = seq_6d
+        crop_rel = sinks.render_crop(lid, l_strokes)
+        bbs = [stroke_bbox(s) for s in l_strokes]
+        lbb = [
+            round(min(b[0] for b in bbs), 2), round(min(b[1] for b in bbs), 2),
+            round(max(b[2] for b in bbs), 2), round(max(b[3] for b in bbs), 2),
+        ]
+        sinks.lines_f.write(json.dumps({
+            "id": lid,
+            "note": rel,
+            "page": page,
+            "num_strokes": len(l_strokes),
+            "seq_len": int(len(seq_6d)),
+            "bb": lbb,
+            "norm": {k: round(float(v), 4) for k, v in meta.items()},
+            "crop": crop_rel,
+            "label": None,  # To be populated by batch VLM/OCR auto-labeler
+        }, ensure_ascii=False) + "\n")
+        sinks.totals.training_lines += 1
+        written += 1
+    return written
+
+
+def _ingest_note(sinks: _Sinks, rel: str, res: Dict[str, Any]) -> Dict[str, Any]:
+    """Route both outputs from one parsed note; returns its notes_index row."""
+    live = res["live_strokes"]
+    clean = [s for s in live if is_clean_pen_stroke(s)]
+    sinks.totals.raw_strokes += len(live)
+    sinks.totals.clean_strokes += len(clean)
+
+    by_page: Dict[Tuple[int, int, int], List[Dict[str, Any]]] = {}
+    for s in clean:
+        by_page.setdefault(s["page"], []).append(s)
+
+    note_glyphs = 0
+    note_lines = 0
+    for pg, pg_strokes in by_page.items():
+        note_glyphs += _write_glyphs(sinks, rel, pg[2], pg_strokes)
+        note_lines += _write_lines(sinks, rel, pg[2], pg_strokes)
+
+    return {
+        "note": rel,
+        "subject": res.get("manifest", {}).get("subjectName", ""),
+        "pages_with_ink": len(by_page),
+        "live_strokes": len(live),
+        "clean_pen_strokes": len(clean),
+        "glyph_candidates": note_glyphs,
+        "training_lines": note_lines,
+    }
+
+
 def ingest_ntb_directory(
     raw_ntb_dir: str,
     data_root: str,
@@ -144,112 +272,23 @@ def ingest_ntb_directory(
     crops_dir.mkdir(parents=True, exist_ok=True)
 
     ntb_files = sorted(raw_root.rglob("*.ntb"))
-    notes_index = []
-    total_raw_strokes = 0
-    total_clean_pen_strokes = 0
-    total_glyph_cands = 0
-    total_lines = 0
-    errors = []
+    notes_index: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
 
-    glyph_f = open(out_root / "route1_bank" / "glyph_candidates.jsonl", "w", encoding="utf-8")
-    lines_f = open(out_root / "route2_seq" / "lines_manifest.jsonl", "w", encoding="utf-8")
-    seq_dict: Dict[str, np.ndarray] = {}
-    crops_saved = 0
+    with open(out_root / "route1_bank" / "glyph_candidates.jsonl", "w", encoding="utf-8") as glyph_f, \
+            open(out_root / "route2_seq" / "lines_manifest.jsonl", "w", encoding="utf-8") as lines_f:
+        sinks = _Sinks(out_root, glyph_f, lines_f, crops_dir, render_sample_line_crops)
+        for ntb_path in ntb_files:
+            rel = str(ntb_path.relative_to(raw_root))
+            try:
+                res = read_ntb(str(ntb_path))
+            except Exception as e:
+                errors.append({"file": rel, "error": str(e)})
+                continue
+            notes_index.append(_ingest_note(sinks, rel, res))
 
-    for ntb_idx, ntb_path in enumerate(ntb_files):
-        rel = str(ntb_path.relative_to(raw_root))
-        try:
-            res = read_ntb(str(ntb_path))
-        except Exception as e:
-            errors.append({"file": rel, "error": str(e)})
-            continue
-
-        live = res["live_strokes"]
-        clean = [s for s in live if is_clean_pen_stroke(s)]
-        total_raw_strokes += len(live)
-        total_clean_pen_strokes += len(clean)
-
-        by_page: Dict[Tuple[int, int, int], List[Dict[str, Any]]] = {}
-        for s in clean:
-            by_page.setdefault(s["page"], []).append(s)
-
-        note_glyphs = 0
-        note_lines = 0
-        for pg, pg_strokes in by_page.items():
-            # Route 1: lossless raw-Bezier glyph candidates
-            g_clusters = segment_page_into_glyphs(pg_strokes)
-            for ci, cl in enumerate(g_clusters):
-                first_eid = cl["strokes"][0].get("eid", ci)
-                gid = "g_" + hashlib.sha1(f"{rel}|{pg[2]}|{first_eid}|{len(cl['strokes'])}".encode("utf-8")).hexdigest()[:12]
-                x0, y0, x1, y1 = cl["bb"]
-                glyph_f.write(json.dumps({
-                    "id": gid,
-                    "note": rel,
-                    "page": pg[2],
-                    "bb": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
-                    "w": round(x1 - x0, 2),
-                    "h": round(y1 - y0, 2),
-                    "strokes": [
-                        {
-                            "ox": round(s["ox"], 3),
-                            "oy": round(s["oy"], 3),
-                            "width": round(s["width"], 4),
-                            "dur_ms": s["dur_ms"],
-                            "segs": [[c[0]] + [round(float(v), 3) for v in c[1:]] for c in s["segs"]],
-                        }
-                        for s in cl["strokes"]
-                    ],
-                }, ensure_ascii=False) + "\n")
-                total_glyph_cands += 1
-                note_glyphs += 1
-
-            # Route 2: line / equation 6D trajectories
-            line_groups = segment_page_into_lines(pg_strokes)
-            for li, l_strokes in enumerate(line_groups):
-                first_eid = l_strokes[0].get("eid", li)
-                lid = "l_" + hashlib.sha1(f"{rel}|{pg[2]}|{first_eid}|{len(l_strokes)}".encode("utf-8")).hexdigest()[:12]
-                seq_6d, meta = strokes_to_6d_sequence(l_strokes, step_pt=2.0, normalize_scale=True)
-                if len(seq_6d) < 12 or len(seq_6d) > 2500:
-                    continue
-                seq_dict[lid] = seq_6d
-                crop_rel = None
-                if crops_saved < render_sample_line_crops:
-                    crop_file = crops_dir / f"{lid}.png"
-                    render_strokes_crop(l_strokes, str(crop_file), pad=8.0, scale=2.0)
-                    crop_rel = str(crop_file.relative_to(out_root))
-                    crops_saved += 1
-                bbs = [stroke_bbox(s) for s in l_strokes]
-                lbb = [
-                    round(min(b[0] for b in bbs), 2), round(min(b[1] for b in bbs), 2),
-                    round(max(b[2] for b in bbs), 2), round(max(b[3] for b in bbs), 2),
-                ]
-                lines_f.write(json.dumps({
-                    "id": lid,
-                    "note": rel,
-                    "page": pg[2],
-                    "num_strokes": len(l_strokes),
-                    "seq_len": int(len(seq_6d)),
-                    "bb": lbb,
-                    "norm": {k: round(float(v), 4) for k, v in meta.items()},
-                    "crop": crop_rel,
-                    "label": None,  # To be populated by batch VLM/OCR auto-labeler
-                }, ensure_ascii=False) + "\n")
-                total_lines += 1
-                note_lines += 1
-
-        notes_index.append({
-            "note": rel,
-            "subject": res.get("manifest", {}).get("subjectName", ""),
-            "pages_with_ink": len(by_page),
-            "live_strokes": len(live),
-            "clean_pen_strokes": len(clean),
-            "glyph_candidates": note_glyphs,
-            "training_lines": note_lines,
-        })
-
-    glyph_f.close()
-    lines_f.close()
-    np.savez_compressed(out_root / "route2_seq" / "trajectories_6d.npz", **seq_dict)
+    totals = sinks.totals
+    np.savez_compressed(out_root / "route2_seq" / "trajectories_6d.npz", **sinks.seq)
 
     with open(out_root / "master" / "notes_index.jsonl", "w", encoding="utf-8") as nf:
         for row in notes_index:
@@ -260,11 +299,11 @@ def ingest_ntb_directory(
         "ntb_files_parsed": len(notes_index),
         "ntb_parse_errors": len(errors),
         "errors": errors[:10],
-        "total_live_strokes": total_raw_strokes,
-        "total_clean_pen_strokes": total_clean_pen_strokes,
-        "route1_glyph_candidates": total_glyph_cands,
-        "route2_training_lines": total_lines,
-        "route2_sample_crops_rendered": crops_saved,
+        "total_live_strokes": totals.raw_strokes,
+        "total_clean_pen_strokes": totals.clean_strokes,
+        "route1_glyph_candidates": totals.glyph_candidates,
+        "route2_training_lines": totals.training_lines,
+        "route2_sample_crops_rendered": totals.crops_rendered,
         "route2_npz_path": str(out_root / "route2_seq" / "trajectories_6d.npz"),
     }
     (out_root / "master" / "corpus_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

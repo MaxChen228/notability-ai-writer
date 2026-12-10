@@ -609,6 +609,124 @@ def optical_x_target(
     return max(min_allowed, min(prev_box.maxx + safe_gap + 1.0, target_minx))
 
 
+# amsmath/amssymb rewrites that matplotlib mathtext lacks; order matters.
+_AMSMATH_REGEX_REWRITES: Tuple[Tuple[str, str], ...] = (
+    # \mathcal{L} -> 'ℒ' BEFORE mathtext strips \mathcal, so plain L and calligraphic ℒ stay distinct.
+    (r"\\mathcal\s*\{\s*L\s*\}", "ℒ"),
+    (r"\\operatorname\*?\{([^}]*)\}", r"\\mathrm{\1}"),
+    (r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)"),
+    (r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)"),
+)
+_AMSMATH_TOKEN_REWRITES: Tuple[Tuple[str, str], ...] = (
+    (r"\implies", r"\Rightarrow"),
+    (r"\iff", r"\Leftrightarrow"),
+    (r"\longrightarrow", r"\rightarrow"),
+    (r"\Box", "□"),
+    (r"\therefore", "∴"),
+    (r"\because", "∵"),
+    (r"\displaystyle", ""),
+)
+# Word-boundary-safe delimiter-size stripping so \bigotimes / \bigoplus are never mutilated.
+_DELIMITER_SIZE_RE = re.compile(r"\\(?:Bigg|bigg|Big|big)[lr]?(?![a-zA-Z])")
+_INLINE_SUBSTACK_RE = re.compile(r"\\substack\{([^}]*)\}")
+_WORD_SPACING_PATTERN = r"(?:\\ |\\,|\\;|\\:|\\quad|\\qquad|~|\s)+"
+_RESIDUAL_TEXT_RE = re.compile(r"\\text\{([^}]*)\}")
+_RESIDUAL_NOT_RE = re.compile(r"\\not(?![a-zA-Z])(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))")
+_RESIDUAL_LEFT_RIGHT_RE = re.compile(r"\\(left|right)(?![a-zA-Z])\.?")
+
+
+def normalize_amsmath(latex: str) -> str:
+    """Rewrite amsmath/amssymb commands that matplotlib mathtext lacks."""
+    for pattern, repl in _AMSMATH_REGEX_REWRITES:
+        latex = re.sub(pattern, repl, latex)
+    for src, dst in _AMSMATH_TOKEN_REWRITES:
+        latex = latex.replace(src, dst)
+    return _DELIMITER_SIZE_RE.sub("", latex)
+
+
+def inline_substack(latex: str) -> str:
+    """Flatten any remaining inline \\substack{a\\\\b} into comma-separated text."""
+    return _INLINE_SUBSTACK_RE.sub(lambda m: m.group(1).replace(r"\\", r",\,"), latex)
+
+
+def _residual_not_repl(m: "re.Match[str]") -> str:
+    inner = m.group(1) or m.group(2)
+    return "\ue0f0" if inner == r"\partial" else inner
+
+
+def normalize_residual_macros(latex: str) -> str:
+    """Clean \\text, \\not, \\middle, \\vert and \\left/\\right left inside mathtext groups."""
+    latex = _RESIDUAL_TEXT_RE.sub(lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\,", m.group(1).strip()) + "}", latex)
+    latex = _RESIDUAL_NOT_RE.sub(_residual_not_repl, latex)
+    latex = latex.replace(r"\middle|", "|").replace(r"\middle\vert{}", "|").replace(r"\middle\vert", "|")
+    latex = latex.replace(r"\vert{}", "|").replace(r"\vert", "|")
+    return _RESIDUAL_LEFT_RIGHT_RE.sub("", latex)
+
+
+def _is_plain_word_run(txt_cmd: str, txt_body: str, tail: str) -> bool:
+    """\\text is always prose; \\operatorname/\\mathrm only when it is plain English not carrying _ or ^ scripts."""
+    if txt_cmd == r"\text":
+        return True
+    after_s = tail.lstrip()
+    has_script = bool(after_s) and after_s[0] in ("_", "^")
+    return (
+        len(txt_body.strip()) >= 2
+        and not has_script
+        and re.fullmatch(r"[A-Za-z0-9 .,\-]+", txt_body.strip()) is not None
+    )
+
+
+
+def _glue_space_box(ch: Any, is_last: bool) -> Optional[Box]:
+    """Explicit whitespace glue/kern (`\\ `, `\\,`, `\\quad`, trailing operator kern) as a space box."""
+    w = float(getattr(ch, "width", 0.0))
+    if w >= 2.0:
+        return Box([], 0, 0, 0, 0, is_space=True, space_w=min(18.0, max(3.6, w * 1.15)))
+    if w >= 1.5 and is_last:
+        return Box([], 0, 0, 0, 0, is_space=True, space_w=4.8)
+    return None
+
+
+def _hlist_child_shift(ch: Any) -> float:
+    """Vertical shift of an hlist child; vlist blocks are already anchored to the math axis."""
+    if isinstance(ch, Vlist):
+        return 0.0
+    sh = float(getattr(ch, "shift_amount", 0.0))
+    if sh < -1.0:
+        sh *= 1.18
+    elif sh > 1.0:
+        sh *= 1.12
+    return sh
+
+
+def _hlist_gap(b: Box, prev_sym: str, prev_block: bool, scripted: bool, gap_scale: float) -> float:
+    gap = 2.3 * gap_scale
+    if scripted:
+        gap = 1.05 * gap_scale
+    elif b.sym in WIDE_OPS or prev_sym in WIDE_OPS:
+        gap = 5.0 * gap_scale
+    elif b.sym in MED_OPS or prev_sym in MED_OPS:
+        gap = 3.3 * gap_scale
+    elif b.is_block or prev_block:
+        gap = 3.8 * gap_scale
+    elif prev_sym in (",", ":", ";"):
+        gap = 4.2 * gap_scale
+    return gap
+
+
+def _assemble_hlist(out_boxes: List[Box], cur_x: float) -> Optional[Box]:
+    if not out_boxes:
+        return None
+    sts = [s for b in out_boxes for s in b.strokes]
+    return Box(
+        sts,
+        min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
+        max(cur_x, max(b.maxx for b in out_boxes)), max(b.maxy for b in out_boxes),
+        sym=out_boxes[-1].sym if len(out_boxes) == 1 else "",
+        is_block=any(b.is_block for b in out_boxes),
+    )
+
+
 class TeXBoxRenderer:
     def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 13.5):
         self.bank = bank
@@ -711,7 +829,27 @@ class TeXBoxRenderer:
         )
 
     def _render_vlist(self, node: Vlist) -> Optional[Box]:
-        # Filter out zero-size spacing boxes / empty Hlists
+        meaningful = self._collect_vlist_items(node)
+        if not meaningful:
+            return None
+        fraction = self._try_fraction_layout(meaningful)
+        if fraction is not None:
+            return fraction
+        boxes = [(m[1], m[2]) for m in meaningful if m[0] == "box" and m[2].strokes]
+        if not boxes:
+            return None
+        if len(boxes) == 1:
+            return boxes[0][1]
+        accent = self._try_accent_layout(boxes)
+        if accent is not None:
+            return accent
+        script_pair = self._try_script_pair_layout(boxes)
+        if script_pair is not None:
+            return script_pair
+        return self._stacked_operator_box(boxes)
+
+    def _collect_vlist_items(self, node: Vlist) -> List[tuple]:
+        """Rules and rendered visible children, dropping spacing kerns/glue and empty boxes."""
         meaningful = []
         for ch in node.children:
             if isinstance(ch, Rule):
@@ -722,103 +860,95 @@ class TeXBoxRenderer:
                 b = self.render_node(ch)
                 if b is not None and (b.strokes or b.is_space):
                     meaningful.append(("box", ch, b))
+        return meaningful
 
-        if not meaningful:
-            return None
-
-        # Pattern 1: FRACTION ([above..., Rule, below...])
+    def _try_fraction_layout(self, meaningful: List[tuple]) -> Optional[Box]:
+        """[above..., Rule, below...] is a fraction; with only a below-part it is an overbar."""
         rule_indices = [i for i, m in enumerate(meaningful) if m[0] == "rule"]
-        if len(rule_indices) == 1:
-            ri = rule_indices[0]
-            above = [m[2] for m in meaningful[:ri] if m[0] == "box" and m[2].strokes]
-            below = [m[2] for m in meaningful[ri + 1:] if m[0] == "box" and m[2].strokes]
-            if above and below:
-                num = above[0]
-                den = below[0]
-                bar_y = -0.34 * self.base_fs  # exact math axis!
-                frac_w = max(num.w, den.w, 12.0) + 7.0
-                cx = 0.5 * frac_w
-                # Guaranteed >= 4.0pt clearance ABOVE bar and >= 4.6pt BELOW bar!
-                num_s = num.shifted(cx - 0.5 * (num.minx + num.maxx), (bar_y - 4.0) - num.maxy)
-                den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
-                bar_st = {
-                    "page": self.page_idx,
-                    "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng)],
-                    "width": 0.58,
-                }
-                sts = self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d")
-                return Box(
-                    sts,
-                    min(0.0, num_s.minx, den_s.minx),
-                    min(num_s.miny, bar_y - 2.0),
-                    max(frac_w, num_s.maxx, den_s.maxx),
-                    max(den_s.maxy, bar_y + 2.0),
-                    sym="/", is_block=True,
-                )
-            elif below and not above:
-                # Overbar only (e.g. \overline{x})
-                b0 = below[0]
-                bar_y = b0.miny - 3.2
-                bar_st = {
-                    "page": self.page_idx,
-                    "pts": synthesize_hand_rule(b0.minx - 1.0, bar_y, b0.maxx + 1.0, bar_y, self.rng),
-                    "width": 0.54,
-                }
-                return Box(b0.strokes + [bar_st], b0.minx - 1.0, bar_y - 1.0, b0.maxx + 1.0, b0.maxy, sym="¯", is_block=True)
-
-        boxes = [(m[1], m[2]) for m in meaningful if m[0] == "box" and m[2].strokes]
-        if not boxes:
+        if len(rule_indices) != 1:
             return None
-        if len(boxes) == 1:
-            return boxes[0][1]
+        ri = rule_indices[0]
+        above = [m[2] for m in meaningful[:ri] if m[0] == "box" and m[2].strokes]
+        below = [m[2] for m in meaningful[ri + 1:] if m[0] == "box" and m[2].strokes]
+        if above and below:
+            return self._fraction_box(above[0], below[0])
+        if below and not above:
+            return self._overbar_box(below[0])
+        return None
 
-        # Pattern 2: COMBINING ACCENT (\vec{E}, \hat{u}, \dot{x}, ...)
+    def _fraction_box(self, num: Box, den: Box) -> Box:
+        bar_y = -0.34 * self.base_fs  # exact math axis!
+        frac_w = max(num.w, den.w, 12.0) + 7.0
+        cx = 0.5 * frac_w
+        # Guaranteed >= 4.0pt clearance ABOVE bar and >= 4.6pt BELOW bar!
+        num_s = num.shifted(cx - 0.5 * (num.minx + num.maxx), (bar_y - 4.0) - num.maxy)
+        den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
+        bar_st = {
+            "page": self.page_idx,
+            "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng)],
+            "width": 0.58,
+        }
+        sts = self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d")
+        return Box(
+            sts,
+            min(0.0, num_s.minx, den_s.minx),
+            min(num_s.miny, bar_y - 2.0),
+            max(frac_w, num_s.maxx, den_s.maxx),
+            max(den_s.maxy, bar_y + 2.0),
+            sym="/", is_block=True,
+        )
+
+    def _overbar_box(self, b0: Box) -> Box:
+        """Overbar only (e.g. \\overline{x})."""
+        bar_y = b0.miny - 3.2
+        bar_st = {
+            "page": self.page_idx,
+            "pts": synthesize_hand_rule(b0.minx - 1.0, bar_y, b0.maxx + 1.0, bar_y, self.rng),
+            "width": 0.54,
+        }
+        return Box(b0.strokes + [bar_st], b0.minx - 1.0, bar_y - 1.0, b0.maxx + 1.0, b0.maxy, sym="¯", is_block=True)
+
+    def _try_accent_layout(self, boxes: List[tuple]) -> Optional[Box]:
+        """Combining accent (\\vec{E}, \\hat{u}, \\dot{x}, ...) centred over a base."""
         acc_sym = _is_accent_box(boxes[0][0])
-        if acc_sym is not None and len(boxes) == 2:
-            acc_b, base_b = boxes[0][1], boxes[1][1]
-            # Compensate accent horizontal center for personal handwriting slant!
-            slant_off = 0.42 * base_b.h * getattr(self.bank, "natural_slant", 0.05)
-            cx = 0.5 * (base_b.minx + base_b.maxx) + slant_off
-            acx = 0.5 * (acc_b.minx + acc_b.maxx)
-            acc_s = acc_b.shifted(cx - acx, (base_b.miny - 2.8) - acc_b.maxy)
-            return Box(
-                base_b.strokes + acc_s.strokes,
-                min(base_b.minx, acc_s.minx),
-                min(base_b.miny, acc_s.miny),
-                max(base_b.maxx, acc_s.maxx),
-                max(base_b.maxy, acc_s.maxy),
-                sym=base_b.sym, is_block=True,
-            )
+        if acc_sym is None or len(boxes) != 2:
+            return None
+        acc_b, base_b = boxes[0][1], boxes[1][1]
+        # Compensate accent horizontal center for personal handwriting slant!
+        slant_off = 0.42 * base_b.h * getattr(self.bank, "natural_slant", 0.05)
+        cx = 0.5 * (base_b.minx + base_b.maxx) + slant_off
+        acx = 0.5 * (acc_b.minx + acc_b.maxx)
+        acc_s = acc_b.shifted(cx - acx, (base_b.miny - 2.8) - acc_b.maxy)
+        return Box(
+            base_b.strokes + acc_s.strokes,
+            min(base_b.minx, acc_s.minx),
+            min(base_b.miny, acc_s.miny),
+            max(base_b.maxx, acc_s.maxx),
+            max(base_b.maxy, acc_s.maxy),
+            sym=base_b.sym, is_block=True,
+        )
 
-        # Pattern 3: SUP+SUB LIMIT PAIR (2 compact boxes, e.g. n_i^2, N_D^+, G_{\mu\nu}^a, \int_0^\pi)
-        if (len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95
+    def _try_script_pair_layout(self, boxes: List[tuple]) -> Optional[Box]:
+        """Compact sup+sub pair (n_i^2, \\int_0^\\pi); kept raw so _render_hlist can re-anchor it to an integral."""
+        if not (len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95
                 and not isinstance(boxes[0][0], HCentered)):  # mathtext wraps only over/under limits in HCentered
-            up_b, lo_b = boxes[0][1], boxes[1][1]
-            # Store raw pair in a Box with is_script=True; if attached to a tall integral (∫, ∬, ∮),
-            # _render_hlist will re-spread up_b and lo_b to the integral's top and bottom hooks!
-            up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
-            lo_s = lo_b.shifted(-lo_b.minx, (-self.base_fs * 0.14) - lo_b.miny)
-            sts = self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_")
-            res_box = Box(
-                sts,
-                min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
-                max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
-                sym="", is_block=False, is_script=True,
-            )
-            res_box._script_pair = (up_b, lo_b)
-            return res_box
+            return None
+        up_b, lo_b = boxes[0][1], boxes[1][1]
+        up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
+        lo_s = lo_b.shifted(-lo_b.minx, (-self.base_fs * 0.14) - lo_b.miny)
+        sts = self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_")
+        res_box = Box(
+            sts,
+            min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
+            max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
+            sym="", is_block=False, is_script=True,
+        )
+        res_box._script_pair = (up_b, lo_b)
+        return res_box
 
-        # Pattern 4: STACKED OPERATOR (\sum_{i=1}^n, \lim_{n->inf}, \prod)
-        # Find the anchor (tallest/main operator box, usually index 1 if 3 items or index 0 if 2 items)
-        named = [i for i, (n, _) in enumerate(boxes) if _node_text(n) in OVERUNDER_NAMES]
-        if named:  # \lim / \max ...: the operator name is the anchor whatever the limits' height
-            anchor_idx = named[0]
-        else:
-            anchor_idx = 1 if len(boxes) >= 3 else 0
-            # If 2 items and the second one is taller (e.g. upper limit + sum), anchor on second
-            if len(boxes) == 2 and boxes[1][1].h > boxes[0][1].h * 1.15:
-                anchor_idx = 1
-
+    def _stacked_operator_box(self, boxes: List[tuple]) -> Box:
+        """Stacked operator (\\sum_{i=1}^n, \\lim_{n->inf}, \\prod): limits stacked around the anchor."""
+        anchor_idx = self._stacked_anchor_index(boxes)
         max_w = max(b.w for _, b in boxes)
         cx = 0.5 * max_w
         placed_b: List[Optional[Box]] = [None] * len(boxes)
@@ -852,67 +982,77 @@ class TeXBoxRenderer:
             sym=anchor.sym, is_block=True,
         )
 
+    @staticmethod
+    def _stacked_anchor_index(boxes: List[tuple]) -> int:
+        """The operator name (\\lim, \\max) anchors if present; otherwise the main operator box."""
+        named = [i for i, (n, _) in enumerate(boxes) if _node_text(n) in OVERUNDER_NAMES]
+        if named:
+            return named[0]
+        anchor_idx = 1 if len(boxes) >= 3 else 0
+        # If 2 items and the second one is taller (e.g. upper limit + sum), anchor on second
+        if len(boxes) == 2 and boxes[1][1].h > boxes[0][1].h * 1.15:
+            anchor_idx = 1
+        return anchor_idx
+
     def _render_hlist(self, node: Hlist) -> Optional[Box]:
         ch_list = node.children
+        rendered = self._collect_hlist_items(ch_list)
+        if not rendered:
+            return None
+        return self._place_hlist_items(rendered, ch_list)
+
+    def _collect_hlist_items(self, ch_list: List[Any]) -> List[Tuple[Box, float]]:
+        """Render each child to (box, shift_y); a radical or ligature consumes several children."""
         n = len(ch_list)
-        rendered: List[Tuple[Box, float]] = []  # (box, shift_y)
+        rendered: List[Tuple[Box, float]] = []
         i = 0
         while i < n:
             ch = ch_list[i]
-
-            # Pattern A: Square root = [AutoHeightChar('√'), Vlist([Rule, radicand])]
-            if _is_sqrt_node(ch) and i + 1 < n and isinstance(ch_list[i + 1], Vlist):
-                rad_v = ch_list[i + 1]
-                rad_children = [c for c in rad_v.children if not isinstance(c, (Rule, Kern, Glue))]
-                if rad_children:
-                    rb = self._render_radical(rad_children[-1])
-                    rendered.append((rb, 0.0))
-                    i += 2
-                    continue
-
-            # Pattern B: Ligature fusion across consecutive Char nodes!
-            if isinstance(ch, Char) and ch.c.isalpha():
-                matched_lig = None
-                for lig in self.ligatures:
-                    L = len(lig)
-                    if i + L <= n and all(isinstance(ch_list[i + k], Char) and ch_list[i + k].c == lig[k] for k in range(L)):
-                        matched_lig = lig
-                        break
-                if matched_lig is not None:
-                    lb = self._render_ligature(matched_lig, ch.fontsize)
-                    rendered.append((lb, 0.0))
-                    i += len(matched_lig)
-                    continue
-
-            # Pattern C: Explicit whitespace glue/kern (e.g. `\ `, `\,`, `\quad`, or operator trailing kern like `\dim `)
+            radical = self._try_radical_at(ch_list, i)
+            if radical is not None:
+                rendered.append((radical, 0.0))
+                i += 2
+                continue
+            lig = self._match_ligature_at(ch_list, i)
+            if lig is not None:
+                rendered.append((self._render_ligature(lig, ch.fontsize), 0.0))
+                i += len(lig)
+                continue
             if isinstance(ch, (Kern, Glue)):
-                w = float(getattr(ch, "width", 0.0))
-                if w >= 2.0:
-                    rendered.append((Box([], 0, 0, 0, 0, is_space=True, space_w=min(18.0, max(3.6, w * 1.15))), 0.0))
-                elif w >= 1.5 and i == n - 1:
-                    rendered.append((Box([], 0, 0, 0, 0, is_space=True, space_w=4.8), 0.0))
+                space = _glue_space_box(ch, is_last=(i == n - 1))
+                if space is not None:
+                    rendered.append((space, 0.0))
                 i += 1
                 continue
-
             b = self.render_node(ch)
             if b is not None and (b.strokes or b.is_space):
-                # Vlist blocks (fractions, stacked \sum/\lim, accents) are ALREADY anchored to y=0 / math axis!
-                # Only apply matplotlib's shift_amount to Hlist sub/superscripts!
-                if isinstance(ch, Vlist):
-                    sh = 0.0
-                else:
-                    sh = float(getattr(ch, "shift_amount", 0.0))
-                    if sh < -1.0:
-                        sh *= 1.18
-                    elif sh > 1.0:
-                        sh *= 1.12
-                rendered.append((b, sh))
+                rendered.append((b, _hlist_child_shift(ch)))
             i += 1
+        return rendered
 
-        if not rendered:
+    def _try_radical_at(self, ch_list: List[Any], i: int) -> Optional[Box]:
+        """Square root = [AutoHeightChar('√'), Vlist([Rule, radicand])]."""
+        if not (_is_sqrt_node(ch_list[i]) and i + 1 < len(ch_list) and isinstance(ch_list[i + 1], Vlist)):
             return None
+        rad_children = [c for c in ch_list[i + 1].children if not isinstance(c, (Rule, Kern, Glue))]
+        if not rad_children:
+            return None
+        return self._render_radical(rad_children[-1])
 
-        # Place children left-to-right with fs-proportional typographic breathing room & host-aware script anchoring!
+    def _match_ligature_at(self, ch_list: List[Any], i: int) -> Optional[str]:
+        """Personal ligature (dx, sin, ...) whose Char run starts at index i."""
+        ch = ch_list[i]
+        if not (isinstance(ch, Char) and ch.c.isalpha()):
+            return None
+        n = len(ch_list)
+        for lig in self.ligatures:
+            L = len(lig)
+            if i + L <= n and all(isinstance(ch_list[i + k], Char) and ch_list[i + k].c == lig[k] for k in range(L)):
+                return lig
+        return None
+
+    def _place_hlist_items(self, rendered: List[Tuple[Box, float]], ch_list: List[Any]) -> Optional[Box]:
+        """Place children left-to-right with fs-proportional breathing room & host-aware script anchoring."""
         # Scale spacing gently with the local Hlist font size so subscript expressions (i=1, k-1) stay crisp!
         local_fs = next((float(getattr(c, "fontsize", self.base_fs)) for c in ch_list if isinstance(c, Char)), self.base_fs)
         gap_scale = min(1.05, max(0.66, local_fs / max(6.0, self.base_fs)))
@@ -931,59 +1071,18 @@ class TeXBoxRenderer:
 
             is_sup = (not b.is_script) and (sy < -1.2)
             is_sub = (not b.is_script) and (sy > 1.0)
-            eff_sy = sy
-            # Special authentic calculus placement for tall integral limits (\int_{-\infty}^{\infty}, \int_0^\beta):
-            # Spread upper limit up beside the top hook and lower limit down beside the bottom hook!
             if b.is_script and out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮") and hasattr(b, "_script_pair"):
-                host = out_boxes[-1]
-                up_raw, lo_raw = b._script_pair
-                up_target_y = host.miny + 0.14 * host.h
-                lo_target_y = host.maxy - 0.06 * host.h
-                up_s = up_raw.shifted(host.maxx + 1.2 - up_raw.minx, up_target_y - up_raw.miny)
-                # Tuck lower limit slightly left under the slanted bottom of the integral sign!
-                lo_s = lo_raw.shifted(host.maxx - 2.2 - lo_raw.minx, lo_target_y - lo_raw.maxy)
-                bs = Box(
-                    self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_"),
-                    min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
-                    max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
-                    sym="", is_block=False, is_script=True,
-                )
+                bs = self._integral_limit_pair_box(out_boxes[-1], b._script_pair)
                 out_boxes.append(bs)
                 cur_x = max(cur_x, bs.maxx)
                 prev_sym = ""
                 prev_block = False
                 continue
-            if is_sup:
-                if out_boxes:
-                    host = out_boxes[-1]
-                    if host.sym in ("∫", "∬", "∮"):
-                        target_bot = host.miny + 0.28 * host.h
-                    else:
-                        target_bot = min(-0.42 * self.base_fs, host.miny + 0.38 * host.h)
-                else:
-                    target_bot = -0.45 * self.base_fs
-                eff_sy = target_bot - b.maxy
-            elif is_sub:
-                if out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮"):
-                    host = out_boxes[-1]
-                    eff_sy = (host.maxy - 0.06 * host.h) - b.maxy
-                else:
-                    target_top = -0.14 * self.base_fs
-                    eff_sy = target_top - b.miny
-
+            eff_sy = self._script_offset_y(out_boxes, b, sy, is_sup, is_sub)
             if out_boxes:
-                gap = 2.3 * gap_scale
-                if b.is_script or is_sup or is_sub:
-                    gap = 1.05 * gap_scale
-                elif b.sym in WIDE_OPS or prev_sym in WIDE_OPS:
-                    gap = 5.0 * gap_scale
-                elif b.sym in MED_OPS or prev_sym in MED_OPS:
-                    gap = 3.3 * gap_scale
-                elif b.is_block or prev_block:
-                    gap = 3.8 * gap_scale
-                elif prev_sym in (",", ":", ";"):
-                    gap = 4.2 * gap_scale
-                if (b.is_script or is_sup or is_sub) and not prev_block and prev_sym != " ":
+                scripted = b.is_script or is_sup or is_sub
+                gap = _hlist_gap(b, prev_sym, prev_block, scripted, gap_scale)
+                if scripted and not prev_block and prev_sym != " ":
                     opt_x = optical_x_target(out_boxes[-1], b, eff_sy, gap, no_intrude=is_sup)
                     cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
                 else:
@@ -998,17 +1097,42 @@ class TeXBoxRenderer:
             cur_x = max(cur_x, bs.maxx)
             prev_sym = b.sym
             prev_block = b.is_block
+        return _assemble_hlist(out_boxes, cur_x)
 
-        if not out_boxes:
-            return None
-        sts = [s for b in out_boxes for s in b.strokes]
+    def _integral_limit_pair_box(self, host: Box, pair: Tuple[Box, Box]) -> Box:
+        """Spread an integral's limits beside its top and bottom hooks."""
+        up_raw, lo_raw = pair
+        up_target_y = host.miny + 0.14 * host.h
+        lo_target_y = host.maxy - 0.06 * host.h
+        up_s = up_raw.shifted(host.maxx + 1.2 - up_raw.minx, up_target_y - up_raw.miny)
+        # Tuck lower limit slightly left under the slanted bottom of the integral sign!
+        lo_s = lo_raw.shifted(host.maxx - 2.2 - lo_raw.minx, lo_target_y - lo_raw.maxy)
         return Box(
-            sts,
-            min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
-            max(cur_x, max(b.maxx for b in out_boxes)), max(b.maxy for b in out_boxes),
-            sym=out_boxes[-1].sym if len(out_boxes) == 1 else "",
-            is_block=any(b.is_block for b in out_boxes),
+            self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_"),
+            min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
+            max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
+            sym="", is_block=False, is_script=True,
         )
+
+    def _script_offset_y(self, out_boxes: List[Box], b: Box, sy: float, is_sup: bool, is_sub: bool) -> float:
+        """Vertical shift for a script: superscripts sit above the host, subscripts below it."""
+        if is_sup:
+            if out_boxes:
+                host = out_boxes[-1]
+                if host.sym in ("∫", "∬", "∮"):
+                    target_bot = host.miny + 0.28 * host.h
+                else:
+                    target_bot = min(-0.42 * self.base_fs, host.miny + 0.38 * host.h)
+            else:
+                target_bot = -0.45 * self.base_fs
+            return target_bot - b.maxy
+        if is_sub:
+            if out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮"):
+                host = out_boxes[-1]
+                return (host.maxy - 0.06 * host.h) - b.maxy
+            target_top = -0.14 * self.base_fs
+            return target_top - b.miny
+        return sy
 
     def render_node(self, node) -> Optional[Box]:
         if isinstance(node, Char):
@@ -1513,284 +1637,251 @@ class TeXBoxRenderer:
         latex = latex.strip().strip("$")
         if not latex:
             return None
-
-        # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
-        # Preserve \mathcal{L} as 'ℒ' BEFORE matplotlib strips \mathcal so plain L vs calligraphic ℒ stay distinct!
-        latex = re.sub(r"\\mathcal\s*\{\s*L\s*\}", "ℒ", latex)
-        latex = re.sub(r"\\operatorname\*?\{([^}]*)\}", r"\\mathrm{\1}", latex)
-        latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)", latex)
-        latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)", latex)
-        for src_cmd, dst_cmd in (
-            (r"\implies", r"\Rightarrow"),
-            (r"\iff", r"\Leftrightarrow"),
-            (r"\longrightarrow", r"\rightarrow"),
-            (r"\Box", "□"),
-            (r"\therefore", "∴"),
-            (r"\because", "∵"),
-            (r"\displaystyle", ""),
+        latex = normalize_amsmath(latex)
+        # Structural splits run in priority order; each claims the first top-level construct it finds.
+        box = self._render_bigop_substack_split(latex, fs)
+        if box is not None:
+            return box
+        latex = inline_substack(latex)
+        for split in (
+            self._render_env_split,
+            self._render_brace_split,
+            self._render_left_right_split,
+            self._render_cfrac_split,
+            self._render_binom_split,
+            self._render_xrightarrow_split,
+            self._render_not_split,
+            self._render_text_run_split,
+            self._render_frac_with_macros_split,
         ):
-            latex = latex.replace(src_cmd, dst_cmd)
-        # Word-boundary-safe delimiter-size stripping so \bigotimes / \bigoplus are NEVER mutilated!
-        latex = re.sub(r"\\(?:Bigg|bigg|Big|big)[lr]?(?![a-zA-Z])", "", latex)
+            box = split(latex, fs)
+            if box is not None:
+                return box
+        root = _mt_parser.parse(f"${normalize_residual_macros(latex)}$", _mt_fonts, fs, dpi=72)
+        return self.render_node(root)
 
-        # 0. Real multi-row \sum_{\substack{...}} / \prod_{\substack{...}} at brace depth 0!
+    # --- helpers for structural splits -------------------------------------------------------
+
+    def _render_optional_fragment(self, latex: str, fs: float) -> Optional[Box]:
+        """Render a fragment, or None when it is blank."""
+        if not latex.strip():
+            return None
+        return self.render_latex_fragment(latex, fs)
+
+    def _concat_parts(self, parts: List[Optional[Box]], gap: float) -> Optional[Box]:
+        return self._concat_boxes([p for p in parts if p is not None], gap=gap)
+
+    def _two_brace_args(self, s: str, start: int) -> Optional[Tuple[str, str, int]]:
+        """Read two consecutive `{...}` groups searching from `start`; returns (first, second, end)."""
+        p1 = s.find("{", start)
+        if p1 < 0:
+            return None
+        first, a1 = self._extract_balanced_brace(s, p1)
+        p2 = s.find("{", a1)
+        if p2 < 0:
+            return None
+        second, a2 = self._extract_balanced_brace(s, p2)
+        return first, second, a2
+
+    # --- structural splits (each returns None when its construct is absent) ----------------
+
+    def _render_bigop_substack_split(self, latex: str, fs: float) -> Optional[Box]:
+        """\\sum_{\\substack{...}^{sup}} / \\prod at brace depth 0 as a stacked multi-row limit."""
         m_sub_op = re.search(r"(\\sum|\\prod)\s*_\s*\{\s*\\substack\s*\{", latex)
-        if m_sub_op and self._find_top_level(latex, m_sub_op.group(1), is_word_cmd=True) == m_sub_op.start():
-            outer_b_start = latex.find("{", m_sub_op.start())
-            inner_b_start = latex.find("{", m_sub_op.end() - 1)
-            sub_body, after_inner = self._extract_balanced_brace(latex, inner_b_start)
-            _, after_outer = self._extract_balanced_brace(latex, outer_b_start)
-            sup_tex = ""
-            rest_pos = after_outer
-            m_sup = re.match(r"\s*\^\s*(\{[^}]*\}|[a-zA-Z0-9])", latex[after_outer:])
-            if m_sup:
-                sup_tex = m_sup.group(1).strip("{}")
-                rest_pos = after_outer + m_sup.end()
-            parts = []
-            if latex[:m_sub_op.start()].strip():
-                pb = self.render_latex_fragment(latex[:m_sub_op.start()], fs)
-                if pb:
-                    parts.append(pb)
-            parts.append(self._render_bigop_substack(m_sub_op.group(1), sub_body, sup_tex, fs))
-            if latex[rest_pos:].strip():
-                pb = self.render_latex_fragment(latex[rest_pos:], fs)
-                if pb:
-                    parts.append(pb)
-            return self._concat_boxes(parts, gap=4.0)
-        # Fallback for any remaining inline \substack
-        latex = re.sub(r"\\substack\{([^}]*)\}", lambda m: m.group(1).replace(r"\\", r",\,"), latex)
+        if not m_sub_op or self._find_top_level(latex, m_sub_op.group(1), is_word_cmd=True) != m_sub_op.start():
+            return None
+        outer_b_start = latex.find("{", m_sub_op.start())
+        inner_b_start = latex.find("{", m_sub_op.end() - 1)
+        sub_body, _ = self._extract_balanced_brace(latex, inner_b_start)
+        _, after_outer = self._extract_balanced_brace(latex, outer_b_start)
+        sup_tex = ""
+        rest_pos = after_outer
+        m_sup = re.match(r"\s*\^\s*(\{[^}]*\}|[a-zA-Z0-9])", latex[after_outer:])
+        if m_sup:
+            sup_tex = m_sup.group(1).strip("{}")
+            rest_pos = after_outer + m_sup.end()
+        prefix = self._render_optional_fragment(latex[:m_sub_op.start()], fs)
+        op = self._render_bigop_substack(m_sub_op.group(1), sub_body, sup_tex, fs)
+        suffix = self._render_optional_fragment(latex[rest_pos:], fs)
+        return self._concat_parts([prefix, op, suffix], gap=4.0)
 
-        # 1. Nested-safe stack-based \begin{env}...\end{env} at brace depth 0!
+    def _render_env_split(self, latex: str, fs: float) -> Optional[Box]:
+        """Nested-safe \\begin{env}...\\end{env} at brace depth 0."""
         b_idx = self._find_top_level(latex, r"\begin{")
-        if b_idx >= 0:
-            found = self._find_matching_env(latex, b_idx)
-            if found is not None:
-                env_name, env_body, env_end = found
-                parts: List[Box] = []
-                if latex[:b_idx].strip():
-                    pb = self.render_latex_fragment(latex[:b_idx], fs)
-                    if pb:
-                        parts.append(pb)
-                parts.append(self.render_matrix_env(env_name, env_body, fs))
-                if latex[env_end:].strip():
-                    pb = self.render_latex_fragment(latex[env_end:], fs)
-                    if pb:
-                        parts.append(pb)
-                return self._concat_boxes(parts, gap=4.0)
+        if b_idx < 0:
+            return None
+        found = self._find_matching_env(latex, b_idx)
+        if found is None:
+            return None
+        env_name, env_body, env_end = found
+        prefix = self._render_optional_fragment(latex[:b_idx], fs)
+        env = self.render_matrix_env(env_name, env_body, fs)
+        suffix = self._render_optional_fragment(latex[env_end:], fs)
+        return self._concat_parts([prefix, env, suffix], gap=4.0)
 
-        # 2. \overbrace{expr}^{sup} and \underbrace{expr}_{sub} at brace depth 0 (BEFORE \left so \left inside overbrace stays intact!)
+    def _render_brace_split(self, latex: str, fs: float) -> Optional[Box]:
+        """\\overbrace{expr}^{sup} / \\underbrace{expr}_{sub} at brace depth 0 (before \\left splits)."""
         for macro_name, is_over in ((r"\overbrace", True), (r"\underbrace", False)):
-            m_idx = self._find_top_level(latex, macro_name, is_word_cmd=True)
-            if m_idx >= 0:
-                p_brace = latex.find("{", m_idx)
-                if p_brace >= 0:
-                    expr_tex, after_expr = self._extract_balanced_brace(latex, p_brace)
-                    lbl_tex = ""
-                    rest_pos = after_expr
-                    op_ch = r"\^" if is_over else "_"
-                    m_lbl = re.match(rf"\s*{op_ch}\s*\{{", latex[after_expr:])
-                    if m_lbl:
-                        lbl_tex, rest_pos = self._extract_balanced_brace(latex, after_expr + m_lbl.end() - 1)
-                    parts = []
-                    if latex[:m_idx].strip():
-                        pb = self.render_latex_fragment(latex[:m_idx], fs)
-                        if pb:
-                            parts.append(pb)
-                    parts.append(self._render_overbrace(expr_tex, lbl_tex, fs) if is_over else self._render_underbrace(expr_tex, lbl_tex, fs))
-                    if latex[rest_pos:].strip():
-                        pb = self.render_latex_fragment(latex[rest_pos:], fs)
-                        if pb:
-                            parts.append(pb)
-                    return self._concat_boxes(parts, gap=4.2)
+            box = self._render_single_brace_split(latex, macro_name, is_over, fs)
+            if box is not None:
+                return box
+        return None
 
-        # 3. Real stretching \left<d1> ... [\middle| ...] \right<d2> delimiters at brace depth 0!
+    def _render_single_brace_split(self, latex: str, macro_name: str, is_over: bool, fs: float) -> Optional[Box]:
+        m_idx = self._find_top_level(latex, macro_name, is_word_cmd=True)
+        if m_idx < 0:
+            return None
+        p_brace = latex.find("{", m_idx)
+        if p_brace < 0:
+            return None
+        expr_tex, after_expr = self._extract_balanced_brace(latex, p_brace)
+        lbl_tex = ""
+        rest_pos = after_expr
+        op_ch = r"\^" if is_over else "_"
+        m_lbl = re.match(rf"\s*{op_ch}\s*\{{", latex[after_expr:])
+        if m_lbl:
+            lbl_tex, rest_pos = self._extract_balanced_brace(latex, after_expr + m_lbl.end() - 1)
+        prefix = self._render_optional_fragment(latex[:m_idx], fs)
+        brace = self._render_overbrace(expr_tex, lbl_tex, fs) if is_over else self._render_underbrace(expr_tex, lbl_tex, fs)
+        suffix = self._render_optional_fragment(latex[rest_pos:], fs)
+        return self._concat_parts([prefix, brace, suffix], gap=4.2)
+
+    def _render_left_right_split(self, latex: str, fs: float) -> Optional[Box]:
+        """Stretching \\left<d1> ... [\\middle| ...] \\right<d2> delimiters at brace depth 0."""
         lr_idx = self._find_top_level(latex, r"\left", is_word_cmd=True)
-        if lr_idx >= 0:
-            found_lr = self._find_matching_left_right(latex, lr_idx)
-            if found_lr is not None:
-                ld, inner_tex, rd, after_rd = found_lr
-                parts = []
-                if latex[:lr_idx].strip():
-                    pb = self.render_latex_fragment(latex[:lr_idx], fs)
-                    if pb:
-                        parts.append(pb)
-                db = self._render_delimited(ld, inner_tex, rd, fs)
-                rest = latex[after_rd:]
-                m_sup = re.match(r"^\s*\^\s*(\{[^}]*\}|[a-zA-Z0-9])", rest)
-                if m_sup:
-                    sup_tex = m_sup.group(1).strip("{}")
-                    sb = self.render_latex_fragment(sup_tex, fs * 0.72)
-                    if sb and sb.strokes:
-                        sbs = sb.shifted(db.maxx + 1.2 - sb.minx, (db.miny + 2.5) - sb.miny)
-                        db = Box(db.strokes + sbs.strokes, db.minx, min(db.miny, sbs.miny), max(db.maxx, sbs.maxx), max(db.maxy, sbs.maxy), is_block=True)
-                    after_rd += m_sup.end()
-                parts.append(db)
-                if latex[after_rd:].strip():
-                    pb = self.render_latex_fragment(latex[after_rd:], fs)
-                    if pb:
-                        parts.append(pb)
-                return self._concat_boxes(parts, gap=2.6)
+        if lr_idx < 0:
+            return None
+        found_lr = self._find_matching_left_right(latex, lr_idx)
+        if found_lr is None:
+            return None
+        ld, inner_tex, rd, after_rd = found_lr
+        prefix = self._render_optional_fragment(latex[:lr_idx], fs)
+        db = self._render_delimited(ld, inner_tex, rd, fs)
+        m_sup = re.match(r"^\s*\^\s*(\{[^}]*\}|[a-zA-Z0-9])", latex[after_rd:])
+        if m_sup:
+            db = self._with_delimiter_superscript(db, m_sup.group(1).strip("{}"), fs)
+            after_rd += m_sup.end()
+        suffix = self._render_optional_fragment(latex[after_rd:], fs)
+        return self._concat_parts([prefix, db, suffix], gap=2.6)
 
-        # 4. Display-size \cfrac{num}{den} at brace depth 0!
+    def _with_delimiter_superscript(self, db: Box, sup_tex: str, fs: float) -> Box:
+        sb = self.render_latex_fragment(sup_tex, fs * 0.72)
+        if not (sb and sb.strokes):
+            return db
+        sbs = sb.shifted(db.maxx + 1.2 - sb.minx, (db.miny + 2.5) - sb.miny)
+        return Box(db.strokes + sbs.strokes, db.minx, min(db.miny, sbs.miny), max(db.maxx, sbs.maxx), max(db.maxy, sbs.maxy), is_block=True)
+
+    def _render_cfrac_split(self, latex: str, fs: float) -> Optional[Box]:
+        """Display-size \\cfrac{num}{den} at brace depth 0."""
         cf_idx = self._find_top_level(latex, r"\cfrac", is_word_cmd=True)
-        if cf_idx >= 0:
-            p1 = latex.find("{", cf_idx)
-            if p1 >= 0:
-                num_tex, a1 = self._extract_balanced_brace(latex, p1)
-                p2 = latex.find("{", a1)
-                if p2 >= 0:
-                    den_tex, a2 = self._extract_balanced_brace(latex, p2)
-                    parts = []
-                    if latex[:cf_idx].strip():
-                        pb = self.render_latex_fragment(latex[:cf_idx], fs)
-                        if pb:
-                            parts.append(pb)
-                    parts.append(self._render_cfrac(num_tex, den_tex, fs))
-                    if latex[a2:].strip():
-                        pb = self.render_latex_fragment(latex[a2:], fs)
-                        if pb:
-                            parts.append(pb)
-                    return self._concat_boxes(parts, gap=3.2)
+        if cf_idx < 0:
+            return None
+        args = self._two_brace_args(latex, cf_idx)
+        if args is None:
+            return None
+        num_tex, den_tex, a2 = args
+        prefix = self._render_optional_fragment(latex[:cf_idx], fs)
+        frac = self._render_cfrac(num_tex, den_tex, fs)
+        suffix = self._render_optional_fragment(latex[a2:], fs)
+        return self._concat_parts([prefix, frac, suffix], gap=3.2)
 
-        # 5. \binom{n}{k} at brace depth 0 (and convert any inner \binom inside subscripts/fractions cleanly)
+    def _render_binom_split(self, latex: str, fs: float) -> Optional[Box]:
+        """\\binom{n}{k} at brace depth 0."""
         bn_idx = self._find_top_level(latex, r"\binom", is_word_cmd=True)
-        if bn_idx >= 0:
-            p1 = latex.find("{", bn_idx)
-            if p1 >= 0:
-                top_tex, a1 = self._extract_balanced_brace(latex, p1)
-                p2 = latex.find("{", a1)
-                if p2 >= 0:
-                    bot_tex, a2 = self._extract_balanced_brace(latex, p2)
-                    parts = []
-                    if latex[:bn_idx].strip():
-                        pb = self.render_latex_fragment(latex[:bn_idx], fs)
-                        if pb:
-                            parts.append(pb)
-                    parts.append(self._render_binom(top_tex, bot_tex, fs))
-                    if latex[a2:].strip():
-                        pb = self.render_latex_fragment(latex[a2:], fs)
-                        if pb:
-                            parts.append(pb)
-                    return self._concat_boxes(parts, gap=3.0)
+        if bn_idx < 0:
+            return None
+        args = self._two_brace_args(latex, bn_idx)
+        if args is None:
+            return None
+        top_tex, bot_tex, a2 = args
+        prefix = self._render_optional_fragment(latex[:bn_idx], fs)
+        binom = self._render_binom(top_tex, bot_tex, fs)
+        suffix = self._render_optional_fragment(latex[a2:], fs)
+        return self._concat_parts([prefix, binom, suffix], gap=3.0)
 
-        # 6. \xrightarrow{label} at brace depth 0
+    def _render_xrightarrow_split(self, latex: str, fs: float) -> Optional[Box]:
+        """\\xrightarrow{label} at brace depth 0."""
         xr_idx = self._find_top_level(latex, r"\xrightarrow", is_word_cmd=True)
-        if xr_idx >= 0:
-            p1 = latex.find("{", xr_idx)
-            if p1 >= 0:
-                lbl_tex, a1 = self._extract_balanced_brace(latex, p1)
-                parts = []
-                if latex[:xr_idx].strip():
-                    pb = self.render_latex_fragment(latex[:xr_idx], fs)
-                    if pb:
-                        parts.append(pb)
-                parts.append(self._render_xrightarrow(lbl_tex, fs))
-                if latex[a1:].strip():
-                    pb = self.render_latex_fragment(latex[a1:], fs)
-                    if pb:
-                        parts.append(pb)
-                return self._concat_boxes(parts, gap=4.0)
+        if xr_idx < 0:
+            return None
+        p1 = latex.find("{", xr_idx)
+        if p1 < 0:
+            return None
+        lbl_tex, a1 = self._extract_balanced_brace(latex, p1)
+        prefix = self._render_optional_fragment(latex[:xr_idx], fs)
+        arrow = self._render_xrightarrow(lbl_tex, fs)
+        suffix = self._render_optional_fragment(latex[a1:], fs)
+        return self._concat_parts([prefix, arrow, suffix], gap=4.0)
 
-        # 7. General Feynman slash \not{X} / \not X at brace depth 0 (and inner \not inside \frac -> PUA)
+    def _render_not_split(self, latex: str, fs: float) -> Optional[Box]:
+        """General Feynman slash \\not{X} / \\not X at brace depth 0."""
         n_idx = self._find_top_level(latex, r"\not", is_word_cmd=True)
-        if n_idx >= 0:
-            m_not = re.match(r"\\not(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", latex[n_idx:])
-            if m_not:
-                inner_not = m_not.group(1) or m_not.group(2)
-                parts = []
-                if latex[:n_idx].strip():
-                    pb = self.render_latex_fragment(latex[:n_idx], fs)
-                    if pb:
-                        parts.append(pb)
-                parts.append(self._render_slashed(inner_not, fs))
-                if latex[n_idx + m_not.end():].strip():
-                    pb = self.render_latex_fragment(latex[n_idx + m_not.end():], fs)
-                    if pb:
-                        parts.append(pb)
-                return self._concat_boxes(parts, gap=1.8)
+        if n_idx < 0:
+            return None
+        m_not = re.match(r"\\not(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", latex[n_idx:])
+        if not m_not:
+            return None
+        inner_not = m_not.group(1) or m_not.group(2)
+        prefix = self._render_optional_fragment(latex[:n_idx], fs)
+        slashed = self._render_slashed(inner_not, fs)
+        suffix = self._render_optional_fragment(latex[n_idx + m_not.end():], fs)
+        return self._concat_parts([prefix, slashed, suffix], gap=1.8)
 
-        # 7b. Dedicated English/prose \text{...}, \operatorname{...}, and multi-letter plain \mathrm{...} at brace depth 0!
-        # Renders words like MultiHead, Concat, Attention, softmax, s.t., where with tight prose optical kerning & English ligatures!
+    def _render_text_run_split(self, latex: str, fs: float) -> Optional[Box]:
+        """Prose \\text{...} / plain \\operatorname{...} / \\mathrm{...} runs, rendered as tight English words."""
         for txt_cmd in (r"\text", r"\operatorname", r"\mathrm"):
             tx_idx = self._find_top_level(latex, txt_cmd, is_word_cmd=True)
-            if tx_idx >= 0:
-                p1 = latex.find("{", tx_idx)
-                if p1 >= 0:
-                    txt_body, a1 = self._extract_balanced_brace(latex, p1)
-                    # For \mathrm/\operatorname, route to tight prose textbox ONLY if it's plain English text (len>=2, no LaTeX macros)
-                    # AND not immediately followed by _ or ^ (which attach scripts to the operator in matplotlib)!
-                    after_s = latex[a1:].lstrip()
-                    has_script = bool(after_s) and after_s[0] in ("_", "^")
-                    is_plain_word = (
-                        txt_cmd == r"\text"
-                        or (
-                            len(txt_body.strip()) >= 2
-                            and not has_script
-                            and re.fullmatch(r"[A-Za-z0-9 .,\-]+", txt_body.strip()) is not None
-                        )
-                    )
-                    if is_plain_word:
-                        # Explicit spacing at either boundary (`x\ \text{ if }\ y`, `\quad`, or spaces inside
-                        # the braces) becomes a real word gap; it is stripped from the math fragments because
-                        # a dangling `\ ` is a mathtext parse error and ink-aligned concat would drop it anyway.
-                        sp_re = r"(?:\\ |\\,|\\;|\\:|\\quad|\\qquad|~|\s)+"
-                        word_gap = max(5.2, fs * 0.52)
-                        left_tex = latex[:tx_idx]
-                        right_tex = latex[a1:]
-                        m_l = re.search(sp_re + "$", left_tex)
-                        m_r = re.match(sp_re, right_tex)
-                        space_left = bool(m_l and m_l.group(0).strip()) or txt_body.startswith(" ")
-                        space_right = bool(m_r and m_r.group(0).strip()) or txt_body.endswith(" ")
-                        if m_l:
-                            left_tex = left_tex[:m_l.start()]
-                        if m_r:
-                            right_tex = right_tex[m_r.end():]
-                        parts, gaps = [], []
-                        if left_tex.strip():
-                            pb = self.render_latex_fragment(left_tex, fs)
-                            if pb:
-                                parts.append(pb)
-                        if parts:
-                            gaps.append(word_gap if space_left else 2.2)
-                        parts.append(self._render_text_box(txt_body, fs))
-                        if right_tex.strip():
-                            pb = self.render_latex_fragment(right_tex, fs)
-                            if pb:
-                                gaps.append(word_gap if space_right else 2.2)
-                                parts.append(pb)
-                        return self._concat_boxes(parts, gaps=gaps)
+            if tx_idx < 0:
+                continue
+            p1 = latex.find("{", tx_idx)
+            if p1 < 0:
+                continue
+            txt_body, a1 = self._extract_balanced_brace(latex, p1)
+            if _is_plain_word_run(txt_cmd, txt_body, latex[a1:]):
+                return self._render_word_run(latex, tx_idx, a1, txt_body, fs)
+        return None
 
-        # 8. If \frac{num}{den} contains inner \left, \not, or \begin, render top-level \frac recursively so inner macros work!
+    def _render_word_run(self, latex: str, tx_idx: int, a1: int, txt_body: str, fs: float) -> Optional[Box]:
+        # Explicit spacing at either boundary (`x\ \text{ if }\ y`, `\quad`, or spaces inside
+        # the braces) becomes a real word gap; it is stripped from the math fragments because
+        # a dangling `\ ` is a mathtext parse error and ink-aligned concat would drop it anyway.
+        word_gap = max(5.2, fs * 0.52)
+        left_tex = latex[:tx_idx]
+        right_tex = latex[a1:]
+        m_l = re.search(_WORD_SPACING_PATTERN + "$", left_tex)
+        m_r = re.match(_WORD_SPACING_PATTERN, right_tex)
+        space_left = bool(m_l and m_l.group(0).strip()) or txt_body.startswith(" ")
+        space_right = bool(m_r and m_r.group(0).strip()) or txt_body.endswith(" ")
+        if m_l:
+            left_tex = left_tex[:m_l.start()]
+        if m_r:
+            right_tex = right_tex[m_r.end():]
+        parts: List[Box] = []
+        gaps: List[float] = []
+        left = self._render_optional_fragment(left_tex, fs)
+        if left is not None:
+            parts.append(left)
+            gaps.append(word_gap if space_left else 2.2)
+        parts.append(self._render_text_box(txt_body, fs))
+        right = self._render_optional_fragment(right_tex, fs)
+        if right is not None:
+            gaps.append(word_gap if space_right else 2.2)
+            parts.append(right)
+        return self._concat_boxes(parts, gaps=gaps)
+
+    def _render_frac_with_macros_split(self, latex: str, fs: float) -> Optional[Box]:
+        """\\frac{num}{den} whose body holds \\left, \\not, \\begin, \\binom or \\cfrac: render as a nested fraction."""
         fr_idx = self._find_top_level(latex, r"\frac", is_word_cmd=True)
-        if fr_idx >= 0 and any(tok in latex[fr_idx:] for tok in (r"\left", r"\not", r"\begin{", r"\binom", r"\cfrac")):
-            p1 = latex.find("{", fr_idx)
-            if p1 >= 0:
-                num_tex, a1 = self._extract_balanced_brace(latex, p1)
-                p2 = latex.find("{", a1)
-                if p2 >= 0:
-                    den_tex, a2 = self._extract_balanced_brace(latex, p2)
-                    parts = []
-                    if latex[:fr_idx].strip():
-                        pb = self.render_latex_fragment(latex[:fr_idx], fs)
-                        if pb:
-                            parts.append(pb)
-                    parts.append(self._render_cfrac(num_tex, den_tex, fs * 0.94))
-                    if latex[a2:].strip():
-                        pb = self.render_latex_fragment(latex[a2:], fs)
-                        if pb:
-                            parts.append(pb)
-                    return self._concat_boxes(parts, gap=3.2)
-
-        # Clean remaining inner \text/\left/\right/\middle/\vert/\not inside deep matplotlib groups
-        latex = re.sub(r"\\text\{([^}]*)\}", lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\,", m.group(1).strip()) + "}", latex)
-        # Word-boundary-safe \not so \notin is NEVER mutilated into 'in'!
-        latex = re.sub(r"\\not(?![a-zA-Z])(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", lambda m: "\ue0f0" if (m.group(1) or m.group(2)) == r"\partial" else (m.group(1) or m.group(2)), latex)
-        latex = latex.replace(r"\middle|", "|").replace(r"\middle\vert{}", "|").replace(r"\middle\vert", "|")
-        latex = latex.replace(r"\vert{}", "|").replace(r"\vert", "|")
-        latex = re.sub(r"\\(left|right)(?![a-zA-Z])\.?", "", latex)
-
-        root = _mt_parser.parse(f"${latex}$", _mt_fonts, fs, dpi=72)
-        return self.render_node(root)
+        if fr_idx < 0 or not any(tok in latex[fr_idx:] for tok in (r"\left", r"\not", r"\begin{", r"\binom", r"\cfrac")):
+            return None
+        args = self._two_brace_args(latex, fr_idx)
+        if args is None:
+            return None
+        num_tex, den_tex, a2 = args
+        prefix = self._render_optional_fragment(latex[:fr_idx], fs)
+        frac = self._render_cfrac(num_tex, den_tex, fs * 0.94)
+        suffix = self._render_optional_fragment(latex[a2:], fs)
+        return self._concat_parts([prefix, frac, suffix], gap=3.2)
 
 
 def layout_latex_line_texbox(
