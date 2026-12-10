@@ -189,7 +189,7 @@ def cmd_score(a) -> None:
         sys.exit("torch missing: run `uv sync --extra ml` in the project")
     from .naturalness import score
 
-    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed))
+    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed))  # seed: engine rng + split; real subset is fixed
 
 
 def cmd_card_sync(a) -> None:

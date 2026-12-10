@@ -1,16 +1,21 @@
 """Naturalness score: how well a CNN tells the engine's lines apart from the user's real lines.
 
-Real side: the user's handwritten lines (data/route2_seq, OCR'd LaTeX label + 6D trajectory).
-Synthetic side: the current engine rendering the SAME label, so content cannot be used as a cue.
-Both sides become identical-style rasters (uniform pen, height-normalized), so the classifier can
-only use geometry: glyph shapes, spacing, rhythm, baseline, sizes.
+Real side: the user's handwritten lines (data/route2_seq: OCR'd LaTeX label + 6D trajectory, resampled at
+2pt arc length by ingest.py). Synthetic side: the current engine rendering the SAME label, so content is
+not a cue. Both sides are made geometrically comparable before rasterizing:
+  - the engine line is resampled at the arc-length step that equals 2pt at the REAL line's size
+    (same polyline coarseness after normalization),
+  - single-point strokes are dropped on both sides (the 6D encoder drops them for real lines),
+  - rasters are height-normalized with a uniform pen and cropped (never squeezed) to a fixed width.
+So the detector can only use shape/spacing/rhythm/proportion differences.
 
-Score = held-out ROC-AUC of a small CNN trained from scratch on the current engine's output.
-0.5 means indistinguishable; lower is better. The classifier is retrained on every run, so the
-number tracks the engine instead of rewarding overfit to one fixed detector.
+Score = held-out ROC-AUC of a small CNN trained from scratch on the current engine's output
+(0.5 = indistinguishable; lower is better). The real subset is fixed (seed 0) so runs are comparable.
 """
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import random
 import re
@@ -25,45 +30,32 @@ ROOT = Path(__file__).resolve().parents[2]
 SEQ_DIR = ROOT / "data" / "route2_seq"
 CACHE = ROOT / "outputs" / "_naturalness"
 H, W = 48, 512
-_CJK = re.compile(r"[　-鿿＀-￯]")
+PEN_PX = 2
+REAL_STEP_PT = 2.0  # data/route2_seq trajectories were resampled at this arc-length step (ingest.py)
+MAX_ASPECT_RATIO = 3.0  # pairs whose real/engine width:height differ more are treated as OCR/segmentation errors
+_CJK = re.compile("[　-鿿＀-￯]")
+_TEXT_UNSAFE = re.compile(r"[\\{}_^%&#$~]")
+_WORD_RUN = re.compile(r"(?<![\\A-Za-z{])([A-Za-z]{2,}(?:[,.;:!?']?\s+[A-Za-z]+)+[,.;:!?]?)")
 
 Poly = List[Tuple[float, float]]
-_WORDS = re.compile(r"(?<![\\A-Za-z{])([A-Za-z]{2,}(?: +[A-Za-z]+)+)")
-MAX_ASPECT_RATIO = 2.2  # drop pairs whose real/synthetic width:height differ more (mis-segmented or mislabeled)
 
 
-def prose_to_text(label: str) -> str:
-    r"""OCR labels write plain words in math mode; wrap word runs in \text{} so spaces survive."""
-    if "\\text" in label or "\\mathrm" in label:
-        return label
-    return _WORDS.sub(lambda m: "\\text{" + m.group(1) + "}", label)
-
-
-def _aspect(img: np.ndarray) -> float:
-    cols = np.where(img.max(0) > 0)[0]
-    rows = np.where(img.max(1) > 0)[0]
-    return (cols[-1] - cols[0] + 1) / max(rows[-1] - rows[0] + 1, 1) if len(cols) and len(rows) else 0.0
+# ------------------------------------------------------------------ label -> engine LaTeX
+def engine_latex(label: str, kind: str) -> str:
+    r"""OCR labels put prose in math mode; give the engine \text{} for prose so it writes words, not math."""
+    label = label.strip()
+    if "$" in label:  # mixed with explicit math spans: prose outside $..$, math inside
+        parts = label.split("$")
+        return "".join(p if i % 2 else (r"\text{" + p + "}" if p.strip() and not _TEXT_UNSAFE.search(p) else p)
+                       for i, p in enumerate(parts))
+    if kind == "en" and not _TEXT_UNSAFE.search(label):
+        return r"\text{" + label + "}"
+    if kind in ("en", "mixed") and "\\text" not in label:
+        return _WORD_RUN.sub(lambda m: r"\text{" + m.group(1) + "}", label)
+    return label
 
 
 # ------------------------------------------------------------------ geometry -> raster
-REAL_STEP_PT = 2.0  # data/route2_seq trajectories were resampled at this arc-length step (ingest.py)
-
-
-def engine_polys(st: dict) -> List[Poly]:
-    """Engine stroke -> polyline resampled exactly like the real trajectories (same 2pt arc-length step)."""
-    from .route2_trajectories import sample_bezier_stroke_dense
-
-    if "pts" in st:
-        p = st["pts"]
-        segs = [["M", 0.0, 0.0, 1.0]] + [["L", x - p[0][0], y - p[0][1], 1.0] for x, y, _ in p[1:]]
-        ns = {"ox": p[0][0], "oy": p[0][1], "segs": segs}
-    else:
-        ox, oy, cmds = st["raw_bezier"]
-        ns = {"ox": ox, "oy": oy, "segs": [list(c) for c in cmds]}
-    arr = sample_bezier_stroke_dense(ns, step_pt=REAL_STEP_PT)
-    return [[(float(x), float(y)) for x, y, _ in arr]]
-
-
 def seq6d_polys(seq: np.ndarray, scale_y: float) -> List[Poly]:
     xs = np.cumsum(seq[:, 0]) * scale_y
     ys = np.cumsum(seq[:, 1]) * scale_y
@@ -75,81 +67,131 @@ def seq6d_polys(seq: np.ndarray, scale_y: float) -> List[Poly]:
             cur = []
     if cur:
         polys.append(cur)
-    return [p for p in polys if len(p) >= 1]
+    return [p for p in polys if len(p) >= 2]
+
+
+def _stroke_as_segs(st: dict) -> dict:
+    if "pts" in st:
+        p = st["pts"]
+        return {"ox": p[0][0], "oy": p[0][1],
+                "segs": [["M", 0.0, 0.0, 1.0]] + [["L", x - p[0][0], y - p[0][1], 1.0] for x, y, _ in p[1:]]}
+    ox, oy, cmds = st["raw_bezier"]
+    return {"ox": ox, "oy": oy, "segs": [list(c) for c in cmds]}
+
+
+def engine_polys(strokes: List[dict], target_h_pt: float) -> List[Poly]:
+    """Engine strokes -> polylines sampled at the step that equals REAL_STEP_PT once scaled to target_h_pt."""
+    from .route2_trajectories import sample_bezier_stroke_dense
+
+    segs = [_stroke_as_segs(st) for st in strokes]
+    fine = [sample_bezier_stroke_dense(s, step_pt=0.5) for s in segs]
+    ys = np.concatenate([a[:, 1] for a in fine if len(a)]) if fine else np.zeros(0)
+    if len(ys) < 2:
+        return []
+    k = target_h_pt / max(float(ys.max() - ys.min()), 1e-3)
+    step = REAL_STEP_PT / k
+    out = []
+    for s in segs:
+        arr = sample_bezier_stroke_dense(s, step_pt=step)
+        if len(arr) >= 2:
+            out.append([(float(x), float(y)) for x, y, _ in arr])
+    return out
+
+
+def ink_aspect(polys: List[Poly]) -> float:
+    pts = np.array([p for poly in polys for p in poly])
+    w, h = pts.max(0) - pts.min(0)
+    return float(w / max(h, 1e-3))
+
+
+def ink_height(polys: List[Poly]) -> float:
+    ys = np.array([p[1] for poly in polys for p in poly])
+    return float(ys.max() - ys.min())
 
 
 def rasterize(polys: List[Poly]) -> Optional[np.ndarray]:
-    """Uniform-pen raster: ink bbox height -> H-8 px (width capped at W), left/center aligned."""
+    """Uniform pen; ink height -> H-8 px; left-aligned and cropped (not squeezed) to W px."""
     pts = np.array([p for poly in polys for p in poly], dtype=np.float64)
     if len(pts) < 2:
         return None
     x0, y0 = pts.min(0)
-    x1, y1 = pts.max(0)
-    h = max(y1 - y0, 1e-3)
-    s = (H - 8) / h
-    if (x1 - x0) * s > W - 8:
-        s = (W - 8) / max(x1 - x0, 1e-3)
-    oy = (H - (y1 - y0) * s) / 2
+    s = (H - 8) / max(float(pts[:, 1].max() - y0), 1e-3)
     im = Image.new("L", (W, H), 0)
     d = ImageDraw.Draw(im)
     for poly in polys:
-        q = [((x - x0) * s + 4, (y - y0) * s + oy) for x, y in poly]
-        if len(q) == 1:
-            d.ellipse([q[0][0] - 1, q[0][1] - 1, q[0][0] + 1, q[0][1] + 1], fill=255)
-        else:
-            d.line(q, fill=255, width=2, joint="curve")
+        d.line([((x - x0) * s + 4, (y - y0) * s + 4) for x, y in poly], fill=255, width=PEN_PX, joint="curve")
     return np.asarray(im, dtype=np.uint8)
 
 
 # ------------------------------------------------------------------ datasets
-def real_lines(limit: int = 4000, seed: int = 0) -> List[dict]:
-    """Labeled real lines usable for pairing (no CJK, moderate length), deterministic subset."""
-    cache = CACHE / f"real_{limit}_{seed}.npz"
+def _select(r: dict, keys) -> bool:
+    lab = (r.get("label") or "").strip()
+    return (r["id"] in keys and r.get("kind") in ("math", "en", "mixed") and 3 <= len(lab) <= 70
+            and not _CJK.search(lab) and r.get("num_strokes", 0) <= 120)
+
+
+def _cache_key(limit: int) -> str:
+    h = hashlib.sha1()
+    for f in ("trajectories_6d.npz", "lines_labeled.jsonl"):
+        st = (SEQ_DIR / f).stat()
+        h.update(f"{f}:{st.st_size}:{int(st.st_mtime)}".encode())
+    h.update(f"{H},{W},{PEN_PX},{REAL_STEP_PT},{limit}".encode())
+    for fn in (rasterize, seq6d_polys, _select):
+        h.update(inspect.getsource(fn).encode())
+    return h.hexdigest()[:12]
+
+
+def real_lines(limit: int = 4000) -> List[dict]:
+    """Fixed (seed 0) subset of labeled real lines: id, label, kind, ink height (pt), aspect, raster."""
+    cache = CACHE / f"real_{_cache_key(limit)}.npz"
     if cache.exists():
         z = np.load(cache, allow_pickle=True)
-        return [{"id": i, "label": l, "img": im} for i, l, im in zip(z["ids"], z["labels"], z["imgs"])]
+        return [dict(id=i, label=l, kind=k, h_pt=float(h), aspect=float(a), img=im)
+                for i, l, k, h, a, im in zip(z["ids"], z["labels"], z["kinds"], z["h_pt"], z["aspect"], z["imgs"])]
     seqs = np.load(SEQ_DIR / "trajectories_6d.npz", allow_pickle=True)
     keys = set(seqs.files)
-    rows = []
-    for ln in open(SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8"):
-        r = json.loads(ln)
-        lab = (r.get("label") or "").strip()
-        if (r["id"] in keys and r.get("kind") in ("math", "en", "mixed") and 3 <= len(lab) <= 70
-                and not _CJK.search(lab) and r.get("num_strokes", 0) <= 120):
-            rows.append(r)
-    random.Random(seed).shuffle(rows)
+    rows = [r for r in map(json.loads, open(SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8")) if _select(r, keys)]
+    random.Random(0).shuffle(rows)
     out = []
     for r in rows:
-        img = rasterize(seq6d_polys(seqs[r["id"]], float(r["norm"]["scale_y"])))
-        if img is not None:
-            out.append({"id": r["id"], "label": r["label"].strip(), "img": img})
+        polys = seq6d_polys(seqs[r["id"]], float(r["norm"]["scale_y"]))
+        img = rasterize(polys) if polys else None
+        if img is not None and ink_height(polys) > 1.0:
+            out.append(dict(id=r["id"], label=r["label"].strip(), kind=r["kind"], h_pt=ink_height(polys),
+                            aspect=ink_aspect(polys), img=img))
         if len(out) >= limit:
             break
     CACHE.mkdir(parents=True, exist_ok=True)
+    for old in CACHE.glob("real_*.npz"):
+        old.unlink()
     np.savez_compressed(cache, ids=np.array([o["id"] for o in out]), labels=np.array([o["label"] for o in out], dtype=object),
-                        imgs=np.stack([o["img"] for o in out]))
+                        kinds=np.array([o["kind"] for o in out]), h_pt=np.array([o["h_pt"] for o in out]),
+                        aspect=np.array([o["aspect"] for o in out]), imgs=np.stack([o["img"] for o in out]))
     return out
 
 
-def synth_lines(labels: List[str], seed: int = 0, fontsize: float = 13.0) -> List[Optional[np.ndarray]]:
-    """Render each label with the current engine; None where it errors or needs a missing glyph."""
+def synth_lines(real: List[dict], seed: int = 0, fontsize: float = 13.0) -> List[Tuple[Optional[dict], str]]:
+    """Engine rendering of each real line's label -> ({img, aspect} | None, reason)."""
     from .route1_bank import LosslessPersonalBank
     from .tex_box_engine import layout_latex_line_texbox
 
     bank = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=seed)
     rng = random.Random(seed)
-    out: List[Optional[np.ndarray]] = []
-    for lab in labels:
+    out: List[Tuple[Optional[dict], str]] = []
+    for r in real:
         before = sum(bank.missing.values())
         try:
-            sts, _, _ = layout_latex_line_texbox(lab, 0.0, 0.0, bank, rng, fontsize=fontsize, max_width=1e9)
+            sts, _, _ = layout_latex_line_texbox(engine_latex(r["label"], r["kind"]), 0.0, 0.0, bank, rng,
+                                                 fontsize=fontsize, max_width=1e9)
         except Exception:
-            out.append(None)
+            out.append((None, "render_error"))
             continue
-        if sum(bank.missing.values()) > before or not sts:
-            out.append(None)
+        if sum(bank.missing.values()) > before:
+            out.append((None, "missing_glyph"))
             continue
-        out.append(rasterize([p for st in sts for p in engine_polys(st)]))
+        polys = engine_polys(sts, r["h_pt"]) if sts else []
+        img = rasterize(polys) if polys else None
+        out.append(({"img": img, "aspect": ink_aspect(polys)}, "") if img is not None else (None, "render_error"))
     return out
 
 
@@ -165,12 +207,32 @@ def _model():
 
 
 def _auc(y: np.ndarray, s: np.ndarray) -> float:
-    order = np.argsort(s)
-    ranks = np.empty(len(s))
-    ranks[order] = np.arange(1, len(s) + 1)
+    from scipy.stats import rankdata
+
+    ranks = rankdata(s)
     pos = y == 1
     n1, n0 = pos.sum(), (~pos).sum()
     return float((ranks[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
+
+
+def _shift(x, dx: int):
+    """Zero-padded horizontal shift (no wrap-around)."""
+    import torch
+
+    if dx == 0:
+        return x
+    out = torch.zeros_like(x)
+    if dx > 0:
+        out[..., dx:] = x[..., :-dx]
+    else:
+        out[..., :dx] = x[..., -dx:]
+    return out
+
+
+def _core_ratio(img: np.ndarray) -> float:
+    rows = img.astype(float).sum(1)
+    nz = np.where(rows > 0)[0]
+    return float((rows > 0.35 * rows.max()).sum() / (nz[-1] - nz[0] + 1))
 
 
 def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) -> Dict:
@@ -179,25 +241,24 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
     t0 = time.time()
     torch.manual_seed(seed)
     real = real_lines(limit=limit)
-    synth = synth_lines([prose_to_text(r["label"]) for r in real], seed=seed)
-
-    def ok(r, s):
+    synth = synth_lines(real, seed=seed)
+    skipped: Dict[str, int] = {}
+    keep = []
+    for r, (s, why) in zip(real, synth):
+        if s is not None and not (1 / MAX_ASPECT_RATIO <= r["aspect"] / s["aspect"] <= MAX_ASPECT_RATIO):
+            s, why = None, "aspect_mismatch"
         if s is None:
-            return False
-        ra, sa = _aspect(r["img"]), _aspect(s)
-        return ra > 0 and sa > 0 and 1 / MAX_ASPECT_RATIO <= ra / sa <= MAX_ASPECT_RATIO
-
-    keep = [(r, s) for r, s in zip(real, synth) if ok(r, s)]
-    pairs = [(r["img"], s) for r, s in keep]
-    labels = [r["label"] for r, _ in keep]
-    n = len(pairs)
+            skipped[why] = skipped.get(why, 0) + 1
+        else:
+            keep.append((r, s))
+    n = len(keep)
     idx = np.random.RandomState(seed).permutation(n)
     n_te = n // 5
     te, tr = idx[:n_te], idx[n_te:]
 
     def xy(ids):
-        x = np.concatenate([np.stack([pairs[i][0] for i in ids]), np.stack([pairs[i][1] for i in ids])])
-        y = np.concatenate([np.zeros(len(ids)), np.ones(len(ids))])  # 1 = synthetic
+        x = np.concatenate([np.stack([keep[i][0]["img"] for i in ids]), np.stack([keep[i][1]["img"] for i in ids])])
+        y = np.concatenate([np.zeros(len(ids)), np.ones(len(ids))])  # 1 = engine
         return torch.tensor(x[:, None] / 255.0, dtype=torch.float32), torch.tensor(y, dtype=torch.float32)
 
     xtr, ytr = xy(tr)
@@ -212,9 +273,7 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
         perm = torch.randperm(len(xtr), generator=g)
         for k in range(0, len(perm), 64):
             b = perm[k:k + 64]
-            xb = xtr[b]
-            shift = int(torch.randint(-6, 7, (1,), generator=g))  # small jitter, both classes alike
-            xb = torch.roll(xb, shifts=shift, dims=3)
+            xb = _shift(xtr[b], int(torch.randint(-6, 7, (1,), generator=g)))
             opt.zero_grad()
             loss = lossf(m(xb.to(dev)).squeeze(1), ytr[b].to(dev))
             loss.backward()
@@ -223,24 +282,35 @@ def score(limit: int = 4000, epochs: int = 8, seed: int = 0, diag: bool = True) 
     with torch.no_grad():
         s = torch.cat([m(xte[k:k + 256].to(dev)).squeeze(1).cpu() for k in range(0, len(xte), 256)]).numpy()
     y = yte.numpy()
-    res = {"auc": round(_auc(y, s), 4), "acc": round(float(((s > 0) == (y == 1)).mean()), 4),
-           "pairs": n, "test_pairs": int(n_te), "skipped": len(real) - n, "secs": round(time.time() - t0, 1)}
+    en = [(r, sy) for r, sy in keep if r["kind"] == "en"]
+    res = {
+        "auc": round(_auc(y, s), 4), "acc": round(float(((s > 0) == (y == 1)).mean()), 4),
+        "pairs": n, "test_pairs": int(n_te), "skipped": skipped, "secs": None,
+        # interpretable gaps (real vs engine on the same text; ratios of ink height)
+        "metrics": {
+            "log_aspect_real_over_engine": round(float(np.median([np.log(r["aspect"] / sy["aspect"]) for r, sy in keep])), 3),
+            "en_core_real": round(float(np.median([_core_ratio(r["img"]) for r, _ in en])), 3) if en else None,
+            "en_core_engine": round(float(np.median([_core_ratio(sy["img"]) for _, sy in en])), 3) if en else None,
+        },
+    }
     if diag:
-        res["worst"] = str(_diag_sheet(pairs, labels, te, s[n_te:]))
+        res["worst"] = str(_diag_sheet(keep, te, s[n_te:]))
+    res["secs"] = round(time.time() - t0, 1)
     return res
 
 
-def _diag_sheet(pairs, labels, te, s_synth, k: int = 10) -> Path:
-    """The k synthetic test lines the detector was surest about, each above its real counterpart."""
-    top = np.argsort(-s_synth)[:k]
+def _diag_sheet(keep, te, s_engine, k: int = 10) -> Path:
+    """The k engine test lines the detector was surest about, each under its real counterpart."""
+    top = np.argsort(-s_engine)[:k]
     sheet = Image.new("L", (W, (2 * H + 6) * k), 128)
     for j, t in enumerate(top):
-        i = te[t]
+        r, sy = keep[te[t]]
         y = j * (2 * H + 6)
-        sheet.paste(Image.fromarray(255 - pairs[i][0]), (0, y))
-        sheet.paste(Image.fromarray(255 - pairs[i][1]), (0, y + H))
-    out = CACHE / "worst.png"
+        sheet.paste(Image.fromarray(255 - r["img"]), (0, y))
+        sheet.paste(Image.fromarray(255 - sy["img"]), (0, y + H))
     CACHE.mkdir(parents=True, exist_ok=True)
+    out = CACHE / "worst.png"
     sheet.save(out)
-    (CACHE / "worst.txt").write_text("\n".join(f"{j}: {labels[te[t]]}" for j, t in enumerate(top)), encoding="utf-8")
+    (CACHE / "worst.txt").write_text("\n".join(f"{j}: {keep[te[t]][0]['label']}" for j, t in enumerate(top)),
+                                     encoding="utf-8")
     return out
