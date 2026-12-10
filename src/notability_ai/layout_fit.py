@@ -208,9 +208,9 @@ def fit_line(real_polys: List[np.ndarray], strokes: List[dict], keep_pts: bool =
     raw = [u[2] for u in units]
     g = _global_align(R, raw, h)
     fit = _Fit(R, _global_transform(raw, g), h)
-    own0, ok0 = fit.owners()
-    orphan = np.bincount(own0[ok0], minlength=len(units)) == 0  # no real ink nearest after the global fit
     fit.refine()
+    own1, ok1 = fit.owners()
+    orphan = np.bincount(own1[ok1], minlength=len(units)) == 0  # no real ink nearest even after refinement
 
     owner, owned = fit.owners()
     owner, owned, split_with = _stroke_assign(owner, owned, sid, len(units))
@@ -246,7 +246,8 @@ def fit_line(real_polys: List[np.ndarray], strokes: List[dict], keep_pts: bool =
 def _stroke_assign(owner: np.ndarray, owned: np.ndarray, sid: np.ndarray, n_units: int):
     """Real ink goes to units by whole pen-down strokes (majority >= WHOLE_STROKE of its owned points, and at least
     STROKE_MIN_OWNED of the stroke within the cap), so touching glyphs are not cut at a Voronoi midpoint. Strokes shared
-    by several units stay point-wise; `split_with[i]` lists the units that share a stroke with unit i."""
+    by several units stay point-wise; `split_with[i]` lists the units that share a stroke with unit i. A stroke with a
+    clear owner but too little of it within the cap also stays point-wise and is NOT flagged (joins undercounted)."""
     owner, owned = owner.copy(), owned.copy()
     split_with: List[set] = [set() for _ in range(n_units)]
     for k in np.unique(sid):

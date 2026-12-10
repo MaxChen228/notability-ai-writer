@@ -12,7 +12,7 @@ Per item the user's value and the engine's value are measured the same way (real
   script_dy   script centre - base baseline (y down: sup < 0)           ctx: rel | (base, script); no descender bases
   script_size script glyph size / its class ratio / line x-height       ctx: rel | (base, script)
   join        P(one pen stroke runs through both neighbours)             ctx: (prev, cur)
-  (rel = sup / sub / over / under (stacked limits, brace and arrow labels); gap ctx tags: |S |F |sp, see _meta)
+  (rel = sup / sub / over / under (stacked limits, brace and arrow labels); gap ctx tags: |S |F |T |sp, see _meta)
 Derived residual tables (what generation should use, so the engine's own per-glyph/kerning information is kept):
   size_res = log(user / engine),  gap_res = user - engine   (others: <q>_res = user - engine)
 
@@ -127,6 +127,12 @@ def _xh(units: List[dict], box: str) -> Optional[float]:
     return float(np.median(est)) if len(est) >= MIN_XH_UNITS else None
 
 
+def xe_per_fs(recs: Iterable[dict], fontsize: float = 13.0) -> float:
+    """Engine x-height per font size (layout_fit renders at 13 pt): fallback for lines with too few letters."""
+    v = [x for x in (_xh(r["units"], "eng_box") for r in recs) if x]
+    return round(float(np.median(v)) / fontsize, 4) if v else 0.0
+
+
 def flat_symbols(recs: Iterable[dict]) -> List[str]:
     """Symbols whose engine ink is flat (median h/w < FLAT): their size is measured by width (fixed per symbol)."""
     asp: Dict[str, List[float]] = {}
@@ -164,9 +170,11 @@ def _relations(units: List[dict]):
             if not (lv == target or (lv.startswith(target) and lv[len(target)] in SCRIPT_ROLES)):
                 k = -1  # a fraction/radical part or an outer level: no clean predecessor
                 break
-            if not v["unit_ok"]:
+            if is_script:
+                pass  # a sibling script/limit between base and script does not invalidate the relation
+            elif not v["unit_ok"]:
                 ok = False
-            elif not is_script:
+            else:
                 right_r = max(right_r, v["real_box"][2])
                 right_e = max(right_e, v["eng_box"][2])
             k -= 1
@@ -180,8 +188,13 @@ def _relations(units: List[dict]):
 
 
 def _level_tag(lvl: str) -> str:
+    """|S inside a script/limit, |F inside a fraction/radical, |T a text run (prose letters space differently)."""
     L = _eff(lvl)
-    return "|S" if any(c in L for c in "^_ou") else "|F" if any(c in L for c in "ndr") else ""
+    if any(c in L for c in "^_ou"):
+        return "|S"
+    if any(c in L for c in "ndr"):
+        return "|F"
+    return "|T" if "t" in lvl else ""
 
 
 def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], float, float]]]:
@@ -215,6 +228,8 @@ def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], f
             if not joined:
                 add("gap", chain((p["sym"], u["sym"]), tag), (ur[0] - rr) / xr, eng_gap)
             continue
+        if rel in ("over", "under"):
+            continue  # centred limits need centre/clearance measures, not script edge offsets (not modelled yet)
         ctx = [f"{rel}|{k}" for k in chain((p["sym"], u["sym"]))]
         add("script_dx", ctx, (ur[0] - pr[2]) / xr, (ue[0] - pe[2]) / xe)
         if _classify_symbol(p["sym"]) not in ("descender", "full_descender"):
@@ -253,7 +268,7 @@ class LayoutBank:
         eng: Dict[str, Dict[str, List[float]]] = {}
         for q, its in items.items():
             for ctx, rv, ev in its:
-                r = _res(q, rv, ev)
+                r = None if q == "join" else _res(q, rv, ev)  # join: the engine never joins, residual = rate
                 for key in ctx:
                     acc.setdefault(q, {}).setdefault(key, []).append(rv)
                     eng.setdefault(q, {}).setdefault(key, []).append(ev)
@@ -266,13 +281,14 @@ class LayoutBank:
             "gap": "ink-to-ink from the previous same-level group's right edge (base + its scripts/limits/accents)",
             "join": "P(one pen stroke runs through both glyphs); such pairs have no gap sample",
             "script_dy": "script ink centre minus base INK bottom (not the baseline); descender bases excluded",
-            "tags": "|S inside a script/limit, |F inside a fraction/radical, |sp word or \\quad space"}}
+            "tags": "|S inside a script/limit, |F inside a fraction/radical, |T text run, |sp word or \\quad space"}}
         for q, keys in acc.items():
             data[q] = {}
             for key, v in keys.items():
                 a = np.asarray(v)
                 med = float(np.mean(a)) if q.startswith("join") else float(np.median(a))  # join: a probability
-                data[q][key] = {"n": len(a), "med": round(med, 4), "mad": round(float(np.median(np.abs(a - med))), 4),
+                spread = {} if q.startswith("join") else {"mad": round(float(np.median(np.abs(a - med))), 4)}
+                data[q][key] = {"n": len(a), "med": round(med, 4), **spread,
                                 "eng_med": round(float(np.mean(eng[q][key]) if q.startswith("join") else np.median(eng[q][key])), 4),
                                 "samples": [round(x, 3) for x in (rnd.sample(v, MAX_SAMPLES) if len(v) > MAX_SAMPLES else v)]}
         return cls(data)
@@ -280,7 +296,9 @@ class LayoutBank:
     @classmethod
     def build(cls, recs: List[dict], seed: int = 0) -> "LayoutBank":
         flat = flat_symbols(recs)
-        return cls.from_items(collect(recs, set(flat)), flat, seed)
+        bank = cls.from_items(collect(recs, set(flat)), flat, seed)
+        bank.data["_meta"]["xe_per_fs"] = xe_per_fs(recs)
+        return bank
 
     def estimate(self, q: str, ctx: List[str]) -> Tuple[Optional[float], str]:
         """Shrinkage median along the backoff chain; returns (value, most specific level with n >= K)."""
@@ -332,6 +350,8 @@ def _split(rec_id: str) -> bool:
 
 def _predict(bank: LayoutBank, q: str, ctx: List[str], ev: float) -> Tuple[Optional[float], str]:
     """Generation-time prediction: engine value corrected by the residual table."""
+    if q == "join":
+        return bank.estimate(q, ctx)
     r, used = bank.estimate(q + "_res", ctx)
     if r is None:
         return None, used
@@ -467,7 +487,7 @@ def plot_report(bank: LayoutBank, out: Path, top: int = 12) -> Path:
             for (v, who), ha, dx in ((left, "right", -0.03), (right, "left", 0.03)):
                 ax.annotate(f"{v:.2f}", (v, y), xytext=(-6 if ha == "right" else 6, 0), textcoords="offset points",
                             ha=ha, va="center", fontsize=8, color=INK if who == "u" else INK2)
-        lab = [f"{r['ctx'].split(':', 1)[1].replace('|sp', ' (space)').replace('|S', ' [in script]').replace('|F', ' [in frac]')}"
+        lab = [f"{r['ctx'].split(':', 1)[1].replace('|sp', ' (space)').replace('|S', ' [in script]').replace('|F', ' [in frac]').replace('|T', ' [text]')}"
                f"   n={r['n']}" for r in rs]
         lab = [(r["ctx"].split("|")[0] + " · " if r["ctx"].startswith(("sup|", "sub|", "over|", "under|")) else "") + l
                for r, l in zip(rs, lab)]

@@ -1,0 +1,174 @@
+"""Apply the user's layout bank to an engine-rendered line (P2c).
+
+A post-pass over the engine's own output: strokes are grouped into units (card glyphs / constructs, with their
+structural level `lvl`), relations are found with the SAME code that measured the user (`layout_stats._relations`),
+and each measured quantity is moved by the bank's residual (user - engine) for its context:
+
+  size        base glyphs scaled by exp(size_res) about (left edge, baseline)
+  script_size script groups scaled about their own left/centre
+  script_dx   script group (and everything after it) shifted horizontally
+  script_dy   script group shifted vertically
+  gap         next unit (and everything after it) shifted horizontally  — base level, text runs and scripts;
+              gaps inside fractions/radicals (|F) and stacked limits are left to the engine (not modelled)
+
+Residuals are the shrinkage estimates (bias correction), not raw resamples: the fitted samples include fit noise
+(per-sample MAE ~2x the class bias), so resampling them would add jitter that is not the user's. The engine's own
+small random jitter stays. All lengths are converted with the line's engine x-height, defined exactly as in
+layout_stats (`_xh` over base-level letters/digits), falling back to bank `_meta.xe_per_fs` * fontsize.
+Coordinates are local to the rendered fragment: baseline y = 0, y down.
+"""
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from . import layout_stats as S
+
+SKIP_GAP_TAGS = ("|F",)  # inside fractions/radicals: shifting siblings would break centring against the bar
+
+
+def _seg_pts(st: dict) -> np.ndarray:
+    from .naturalness import _stroke_as_segs
+    from .route2_trajectories import sample_bezier_stroke_dense
+
+    return sample_bezier_stroke_dense(_stroke_as_segs(st), step_pt=0.5)[:, :2]
+
+
+def _xform(st: dict, k: float, cx: float, cy: float, dx: float, dy: float) -> dict:
+    """Scale by k about (cx, cy), then translate by (dx, dy)."""
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        ncmds = [("M", c[1] * k, c[2] * k, c[3]) if c[0] == "M"
+                 else ("C", c[1] * k, c[2] * k, c[3] * k, c[4] * k, c[5] * k, c[6] * k, c[7]) for c in cmds]
+        return {**st, "raw_bezier": (cx + (ox - cx) * k + dx, cy + (oy - cy) * k + dy, ncmds)}
+    return {**st, "pts": [(cx + (x - cx) * k + dx, cy + (y - cy) * k + dy, w) for x, y, w in st["pts"]]}
+
+
+def bbox(strokes: List[dict]) -> Tuple[float, float, float, float]:
+    P = np.vstack([_seg_pts(st) for st in strokes])
+    return float(P[:, 0].min()), float(P[:, 1].min()), float(P[:, 0].max()), float(P[:, 1].max())
+
+
+class _Line:
+    """Units of one rendered line: stroke indices, ink points, level path, symbol."""
+
+    def __init__(self, strokes: List[dict]):
+        self.strokes = list(strokes)
+        self.units: List[dict] = []
+        for si, st in enumerate(self.strokes):
+            gid, sym = st.get("gid"), st.get("sym")
+            pts = _seg_pts(st)
+            if len(pts) < 1:
+                continue
+            if gid is not None and self.units and self.units[-1]["gid"] == gid:
+                u = self.units[-1]
+                u["si"].append(si)
+                u["pts"] = np.vstack([u["pts"], pts])
+            else:
+                self.units.append({"i": len(self.units), "gid": gid, "sym": sym if gid is not None else "_struct",
+                                   "lvl": st.get("lvl", ""), "spb": bool(st.get("spb")), "si": [si], "pts": pts,
+                                   "unit_ok": True, "split_with": []})
+        self.refresh()
+
+    def refresh(self) -> None:
+        for u in self.units:
+            p = u["pts"]
+            u["eng_box"] = u["real_box"] = [float(p[:, 0].min()), float(p[:, 1].min()),
+                                            float(p[:, 0].max()), float(p[:, 1].max())]
+
+    def move(self, idx: List[int], k: float = 1.0, cx: float = 0.0, cy: float = 0.0, dx: float = 0.0, dy: float = 0.0):
+        for i in idx:
+            u = self.units[i]
+            for si in u["si"]:
+                self.strokes[si] = _xform(self.strokes[si], k, cx, cy, dx, dy)
+            u["pts"] = np.column_stack([cx + (u["pts"][:, 0] - cx) * k + dx, cy + (u["pts"][:, 1] - cy) * k + dy])
+        self.refresh()
+
+
+def _group(units: List[dict], j: int) -> List[int]:
+    """Unit j plus the following units nested at or below its level (its script group / script's own scripts)."""
+    L = S._eff(units[j]["lvl"])
+    out = [j]
+    for k in range(j + 1, len(units)):
+        if S._eff(units[k]["lvl"]).startswith(L) and S._eff(units[k]["lvl"]) != L[:-1]:
+            out.append(k)
+        else:
+            break
+    return out
+
+
+def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Optional[dict] = None) -> List[dict]:
+    """Return new strokes with the user's layout residuals applied (see module doc)."""
+    line = _Line(strokes)
+    U = line.units
+    if len(U) < 2:
+        return strokes
+    meta = bank.data.get("_meta", {})
+    flat = set(meta.get("flat", []))
+    xe = S._xh(U, "eng_box") or meta.get("xe_per_fs", 0.0) * fontsize
+    if not xe:
+        return strokes
+    n_moves = {"size": 0, "gap": 0, "script": 0}
+
+    def est(q: str, ctx: List[str]) -> Optional[float]:
+        v, _ = bank.estimate(q + "_res", ctx)
+        return v
+
+    # 1. base glyph sizes: scale about (left, baseline); everything after shifts by the width change
+    for u in U:
+        if not S._is_base(u) or S.subclass(u["sym"]) in ("word", "struct", "accent") or u["sym"] == "_struct":
+            continue
+        r = est("size", S.chain((u["sym"],)))
+        if r is None or abs(r) < 1e-3:
+            continue
+        k = float(np.exp(np.clip(r, -0.4, 0.4)))
+        b = u["eng_box"]
+        old_w = b[2] - b[0]
+        line.move([u["i"]], k=k, cx=b[0], cy=0.0)
+        later = list(range(u["i"] + 1, len(U)))
+        if later:
+            line.move(later, dx=old_w * (k - 1.0))
+        n_moves["size"] += 1
+
+    # 2. relations in reading order, each measured on the CURRENT geometry
+    for j in range(1, len(U)):
+        rels = [r for r in S._relations(U) if r[2]["i"] == j]
+        if not rels:
+            continue
+        rel, p, u, rr, _ = rels[0]
+        pb, ub = p["eng_box"], u["eng_box"]
+        if rel == "hz":
+            tag = S._level_tag(u["lvl"])
+            if tag in SKIP_GAP_TAGS:
+                continue
+            space = u.get("spb") or (("t" in p["lvl"] or "t" in u["lvl"]) and (ub[0] - rr) / xe > S.SPACE_XH)
+            r = est("gap", S.chain((p["sym"], u["sym"]), tag + ("|sp" if space else "")))
+            if r is not None:
+                line.move(list(range(j, len(U))), dx=r * xe)
+                n_moves["gap"] += 1
+        elif rel in ("sup", "sub"):
+            ctx = [f"{rel}|{c}" for c in S.chain((p["sym"], u["sym"]))]
+            grp = _group(U, j)
+            if u["sym"] not in flat and S.subclass(u["sym"]) in S.LETTER_SUBS:
+                r = est("script_size", ctx)
+                es = S._h(ub) / S._ratio(u["sym"]) / xe
+                if r is not None and es > 0:
+                    k = float(np.clip((es + r) / es, 0.6, 1.6))
+                    gb = [min(U[g]["eng_box"][0] for g in grp), min(U[g]["eng_box"][1] for g in grp),
+                          max(U[g]["eng_box"][2] for g in grp), max(U[g]["eng_box"][3] for g in grp)]
+                    line.move(grp, k=k, cx=gb[0], cy=(gb[1] + gb[3]) / 2)
+                    later = [g for g in range(grp[-1] + 1, len(U))]
+                    if later:
+                        line.move(later, dx=(gb[2] - gb[0]) * (k - 1.0))
+            rdx = est("script_dx", ctx)
+            if rdx is not None:
+                line.move(list(range(j, len(U))), dx=rdx * xe)
+            if S._classify_symbol(p["sym"]) not in ("descender", "full_descender"):
+                rdy = est("script_dy", ctx)
+                if rdy is not None:
+                    line.move(grp, dy=rdy * xe)
+            n_moves["script"] += 1
+    if report is not None:
+        report.update(n_moves, xe=round(xe, 3))
+    return line.strokes

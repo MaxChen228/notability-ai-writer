@@ -9,6 +9,7 @@ Plan schema (JSON; relative paths resolve against the plan file's directory):
   "compose": [{"images": [{"path", "width_pt", "x"?}]}] | null,  # OR: build pages from images
   "grid_blank": bool = false,        # grid on composed / continuation pages
   "fontsize": 13.0, "seed": int,
+  "layout": bool | str = false,      # apply the user's layout bank (true = data/layout_fit/layout_bank.json, or a path)
   "redact":  [{"page", "rect": [x0,y0,x1,y1]}],                      # white-out (removes ink/text)
   "overlay": [{"page", "from_pdf", "from_page", "rect"}],            # paste a clip of another PDF
   "flows":   [{"page", "region": [x0,y0,x1,y1] | "below", "label",  # "below" = under composed images
@@ -79,12 +80,25 @@ def _compose_pdf(compose: List[dict], grid: bool):
     return doc, bottoms
 
 
+def _load_layout(spec):
+    """Plan `layout`: false/None -> engine layout; true -> default bank; str -> bank path. Missing bank = error."""
+    if not spec:
+        return None
+    from .layout_stats import BANK, LayoutBank
+
+    path = BANK if spec is True else Path(spec).expanduser()
+    if not path.exists():
+        raise ValueError(f"layout bank not found: {path} (run `nbw fit-layout` then `nbw layout-stats`)")
+    return LayoutBank.load(path)
+
+
 class _Builder:
     def __init__(self, plan: dict):
         self.fs0 = float(plan.get("fontsize", 13.0))
         seed = int(plan.get("seed", 20261210))
         self.rng = random.Random(seed)
         self.bank = LosslessPersonalBank(str(CARD), seed=seed)
+        self.layout = _load_layout(plan.get("layout", False))
         self.warn: Dict[str, Any] = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
 
     def line(self, spec, label: str, idx: int, x0, x1, base_y, page_idx) -> Tuple[list, tuple, float]:
@@ -106,7 +120,7 @@ class _Builder:
             sts, bb, _ = layout_latex_line_texbox(
                 latex=tex, start_x=x0 + 6.0 + indent, baseline_y=base_y, bank=self.bank, rng=self.rng,
                 fontsize=fs, max_width=(x1 - x0) - 12.0 - indent, box_final=bool(spec.get("box", False)),
-                page_idx=page_idx, stats=stats,
+                page_idx=page_idx, stats=stats, layout=self.layout,
             )
         except Exception as e:  # surface the offending line instead of a stack trace
             raise ValueError(f"[{label} line {idx}] {type(e).__name__}: {str(e).splitlines()[0][:160]} :: {spec['t']}") from None
@@ -151,8 +165,13 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
         for f in flows:
             if f.get("region") == "below":
                 f["region"] = [62.0, bottoms[f["page"]] + 4.0, W - 40.0, H - 40.0]
-    else:
+    elif plan.get("src_pdf"):
         src = fitz.open(_abs(base, plan["src_pdf"]))
+    else:
+        raise ValueError("plan needs `src_pdf` (worksheet) or `compose` (pages from images; [{\"images\": []}] = blank page)")
+    bad = [f.get("label", i) for i, f in enumerate(flows) if not 0 <= int(f["page"]) < len(src)]
+    if bad:
+        raise ValueError(f"flow page out of range (pages are 0-based, document has {len(src)}): {bad}")
 
     for rd in plan.get("redact", []):
         pg = src[rd["page"]]

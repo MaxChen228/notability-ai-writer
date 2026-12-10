@@ -21,6 +21,7 @@ from matplotlib._mathtext import (
     AutoHeightChar,
     Char,
     Glue,
+    HCentered,
     Hlist,
     Kern,
     Parser,
@@ -157,7 +158,7 @@ def _node_text(node) -> str:
     return "".join(chars)
 
 
-OPERATOR_NAMES = {"lim", "max", "min", "sup", "inf", "liminf", "limsup", "det", "gcd", "Pr", "arg", "argmax", "argmin"}
+OVERUNDER_NAMES = {"lim", "liminf", "limsup", "sup", "max", "min"}  # = mathtext Parser._overunder_functions
 
 
 def _organic_segment(
@@ -785,7 +786,7 @@ class TeXBoxRenderer:
 
         # Pattern 3: SUP+SUB LIMIT PAIR (2 compact boxes, e.g. n_i^2, N_D^+, G_{\mu\nu}^a, \int_0^\pi)
         if (len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95
-                and not any(_node_text(n) in OPERATOR_NAMES for n, _ in boxes)):  # \lim_{x\to0}: stacked, not a script pair
+                and not isinstance(boxes[0][0], HCentered)):  # mathtext wraps only over/under limits in HCentered
             up_b, lo_b = boxes[0][1], boxes[1][1]
             # Store raw pair in a Box with is_script=True; if attached to a tall integral (∫, ∬, ∮),
             # _render_hlist will re-spread up_b and lo_b to the integral's top and bottom hooks!
@@ -803,10 +804,14 @@ class TeXBoxRenderer:
 
         # Pattern 4: STACKED OPERATOR (\sum_{i=1}^n, \lim_{n->inf}, \prod)
         # Find the anchor (tallest/main operator box, usually index 1 if 3 items or index 0 if 2 items)
-        anchor_idx = 1 if len(boxes) >= 3 else 0
-        # If 2 items and the second one is taller (e.g. upper limit + sum), anchor on second
-        if len(boxes) == 2 and boxes[1][1].h > boxes[0][1].h * 1.15:
-            anchor_idx = 1
+        named = [i for i, (n, _) in enumerate(boxes) if _node_text(n) in OVERUNDER_NAMES]
+        if named:  # \lim / \max ...: the operator name is the anchor whatever the limits' height
+            anchor_idx = named[0]
+        else:
+            anchor_idx = 1 if len(boxes) >= 3 else 0
+            # If 2 items and the second one is taller (e.g. upper limit + sum), anchor on second
+            if len(boxes) == 2 and boxes[1][1].h > boxes[0][1].h * 1.15:
+                anchor_idx = 1
 
         max_w = max(b.w for _, b in boxes)
         cx = 0.5 * max_w
@@ -980,7 +985,7 @@ class TeXBoxRenderer:
             bs = b.shifted(cur_x - b.minx, eff_sy)
             if is_sup or is_sub:
                 bs.strokes = self._role(bs.strokes, "^" if is_sup else "_")
-            if space_before and bs.strokes:  # analysis-only: an explicit math space (\quad, \,) precedes this glyph
+            if space_before and bs.strokes:  # analysis-only: a \quad-sized math space precedes this glyph (not \, or operator spacing)
                 bs.strokes = [{**bs.strokes[0], "spb": 1}] + bs.strokes[1:]
             space_before = False
             out_boxes.append(bs)
@@ -1506,7 +1511,7 @@ class TeXBoxRenderer:
         # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
         # Preserve \mathcal{L} as 'ℒ' BEFORE matplotlib strips \mathcal so plain L vs calligraphic ℒ stay distinct!
         latex = re.sub(r"\\mathcal\s*\{\s*L\s*\}", "ℒ", latex)
-        latex = re.sub(r"\\operatorname\{([^}]*)\}", r"\\mathrm{\1}", latex)
+        latex = re.sub(r"\\operatorname\*?\{([^}]*)\}", r"\\mathrm{\1}", latex)
         latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)", latex)
         latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)", latex)
         for src_cmd, dst_cmd in (
@@ -1793,8 +1798,12 @@ def layout_latex_line_texbox(
     box_final: bool = False,
     page_idx: int = 0,
     stats: Optional[dict] = None,
+    layout=None,
 ):
     """
+    `layout`: optional layout_stats.LayoutBank — applies the user's measured spacing/size/script residuals
+    (layout_apply) to the rendered fragment before page placement.
+
     Top-level driver: renders `latex` via recursive TeX-Box AST, applies subtle natural baseline
     wave & right-margin auto-fit guard, and returns `(strokes, (minx, miny, maxx, maxy), height)`.
     """
@@ -1802,6 +1811,11 @@ def layout_latex_line_texbox(
     b = engine.render_latex_fragment(latex, fontsize)
     if b is None or not b.strokes:
         return [], (start_x, baseline_y - fontsize, start_x, baseline_y), fontsize
+    if layout is not None:
+        from .layout_apply import apply as _apply_layout, bbox as _bbox
+
+        sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None)
+        b = Box(sts, *_bbox(sts))
 
     # Shift to page coordinates (start_x, baseline_y)
     b = b.shifted(start_x - b.minx, baseline_y)
