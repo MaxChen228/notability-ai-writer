@@ -6,6 +6,18 @@
       "runtimeExecutable": "bin/nbw",
       "runtimeArgs": ["studio", "--session", "demo", "--no-open"],
       "port": 8765
+    },
+    {
+      "name": "studio-ta",
+      "runtimeExecutable": "bin/nbw",
+      "runtimeArgs": ["studio", "--session", "ta-live", "--port", "8766", "--no-open"],
+      "port": 8766
+    },
+    {
+      "name": "studio-ta-backup",
+      "runtimeExecutable": "bin/nbw",
+      "runtimeArgs": ["studio", "--session", "ta-backup", "--port", "8767", "--no-open"],
+      "port": 8767
     }
   ]
 }
