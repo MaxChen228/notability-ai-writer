@@ -1,4 +1,4 @@
-"""End-to-end evaluation of the handwriting agent on a fixed task set (evals/tasks.jsonl).
+"""End-to-end evaluation of the handwriting agent on a fixed task set (evals/tasks.json).
 
 Each task runs k times, every attempt in its own workspace with a throwaway memory (the user's memory is neither
 read nor changed) and every confirmation declined (nothing reaches Notability). Grading looks at the final
@@ -28,11 +28,11 @@ from typing import Any, Callable, Dict, List, Optional
 from .handwriting import RUNS_DIR, make_agent
 
 ROOT = Path(__file__).resolve().parents[3]
-TASKS = ROOT / "evals" / "tasks.jsonl"
+TASKS = ROOT / "evals" / "tasks.json"
 
 
 def load_tasks(path: Path = TASKS, only: Optional[List[str]] = None) -> List[dict]:
-    tasks = [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    tasks = json.loads(path.read_text(encoding="utf-8"))
     return [t for t in tasks if not only or t["id"] in only]
 
 
