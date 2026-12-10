@@ -1,4 +1,5 @@
 """layout_apply geometry: script siblings must not push each other (review finding), tail moves once per cluster."""
+
 import random
 
 import pytest

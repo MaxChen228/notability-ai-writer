@@ -11,11 +11,12 @@ Designed for Benchmark #2 (transcribing entire STEM papers into authentic person
   - Automatic line wrapping & multi-page pagination with headings, paragraphs, theorem/proof blocks,
     and display `$$...$$` equations.
 """
+
 import logging
 import math
 import random
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .strokes import shift_stroke_xy, synthesize_hand_rule
 from .tex_box_engine import Box, TeXBoxRenderer, layout_latex_line_texbox, optical_x_target
@@ -25,7 +26,7 @@ CURSIVE_EXIT = set("acdehiklmnrtu")
 CURSIVE_ENTRY = set("aceimnorstuvwx")
 
 
-def _stroke_end_point(box: Box) -> Optional[Tuple[float, float]]:
+def _stroke_end_point(box: Box) -> tuple[float, float] | None:
     if not box.strokes:
         return None
     st = box.strokes[-1]
@@ -42,7 +43,7 @@ def _stroke_end_point(box: Box) -> Optional[Tuple[float, float]]:
     return None
 
 
-def _stroke_start_point(box: Box) -> Optional[Tuple[float, float]]:
+def _stroke_start_point(box: Box) -> tuple[float, float] | None:
     if not box.strokes:
         return None
     st = box.strokes[0]
@@ -57,7 +58,7 @@ def _stroke_start_point(box: Box) -> Optional[Tuple[float, float]]:
     return None
 
 
-_Tok = Tuple[str, str, Box, bool]  # (kind 'word'|'math', source text, rendered box, attached to previous token)
+_Tok = tuple[str, str, Box, bool]  # (kind 'word'|'math', source text, rendered box, attached to previous token)
 _PUNCT_TOKENS = frozenset({".", ",", ";", ":", "!", "?", ")", "]", "}"})
 
 
@@ -66,16 +67,16 @@ def _wrist_drift(x: float, start_x: float, slope: float, amp: float, phase: floa
     return dx * slope + amp * math.sin(dx / 92.0 + phase)
 
 
-def _group_width(grp: List[_Tok]) -> float:
+def _group_width(grp: list[_Tok]) -> float:
     w = 0.0
     for gi, (_, _, gb, _) in enumerate(grp):
         w += gb.w + (1.3 if gi > 0 else 0.0)
     return w
 
 
-def _group_nonbreaking(rendered: List[_Tok]) -> List[List[_Tok]]:
+def _group_nonbreaking(rendered: list[_Tok]) -> list[list[_Tok]]:
     """Attached tokens (e.g. `$pos$` + `:`) form one group so punctuation never wraps alone."""
-    groups: List[List[_Tok]] = []
+    groups: list[list[_Tok]] = []
     for tok in rendered:
         if tok[3] and groups:
             groups[-1].append(tok)
@@ -84,10 +85,10 @@ def _group_nonbreaking(rendered: List[_Tok]) -> List[List[_Tok]]:
     return groups
 
 
-def _wrap_groups(groups: List[List[_Tok]], max_width: float, word_gap: float) -> List[List[_Tok]]:
+def _wrap_groups(groups: list[list[_Tok]], max_width: float, word_gap: float) -> list[list[_Tok]]:
     """Greedy line breaking over non-breaking groups."""
-    lines_toks: List[List[_Tok]] = []
-    cur_line: List[_Tok] = []
+    lines_toks: list[list[_Tok]] = []
+    cur_line: list[_Tok] = []
     cur_w = 0.0
     for grp in groups:
         gw = _group_width(grp)
@@ -104,7 +105,7 @@ def _wrap_groups(groups: List[List[_Tok]], max_width: float, word_gap: float) ->
     return lines_toks
 
 
-def _token_gap(toks: List[_Tok], ti: int, word_gap: float) -> float:
+def _token_gap(toks: list[_Tok], ti: int, word_gap: float) -> float:
     """Horizontal gap before token `ti` within a line."""
     kind, val, _, attach_prev = toks[ti]
     if attach_prev:
@@ -117,6 +118,7 @@ def _token_gap(toks: List[_Tok], ti: int, word_gap: float) -> float:
 
 
 log = logging.getLogger(__name__)
+
 
 class ProseHandwritingEngine:
     def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 11.5):
@@ -152,8 +154,8 @@ class ProseHandwritingEngine:
           2. Silhouette-based optical kerning within the word.
           3. Subtle word-level rhythm (gentle micro-drift + occasional faint C1 co-articulation bridge).
         """
-        out_boxes: List[Box] = []
-        bridge_strokes: List[Dict[str, Any]] = []
+        out_boxes: list[Box] = []
+        bridge_strokes: list[dict[str, Any]] = []
         cur_x = 0.0
         i = 0
         n = len(word)
@@ -188,7 +190,7 @@ class ProseHandwritingEngine:
                 else:
                     if first_ch in ".,;:!?)']\"":
                         base_gap = 0.65
-                    elif prev_last_ch in "([{\"":
+                    elif prev_last_ch in '([{"':
                         base_gap = 0.85
                     else:
                         # Tight cohesive intra-word optical kerning without colliding letters (e.g. 'ra' in 'rate')!
@@ -198,12 +200,7 @@ class ProseHandwritingEngine:
             bs = cb.shifted(cur_x - cb.minx, micro_dy)
 
             # Physical co-articulation hair-stroke bridge between compatible lowercase neighbors (~28% probability)
-            if (
-                out_boxes
-                and prev_last_ch in CURSIVE_EXIT
-                and first_ch in CURSIVE_ENTRY
-                and self.rng.random() < 0.28
-            ):
+            if out_boxes and prev_last_ch in CURSIVE_EXIT and first_ch in CURSIVE_ENTRY and self.rng.random() < 0.28:
                 p_end = _stroke_end_point(out_boxes[-1])
                 p_start = _stroke_start_point(bs)
                 if p_end and p_start:
@@ -213,11 +210,13 @@ class ProseHandwritingEngine:
                     if 0.6 <= dx_b <= 4.2 and abs(dy_b) <= 3.6 and dist_b <= 4.8:
                         mid_x = 0.5 * (p_end[0] + p_start[0])
                         mid_y = 0.5 * (p_end[1] + p_start[1]) + self.rng.uniform(0.2, 0.8)
-                        bridge_strokes.append({
-                            "page": self.page_idx,
-                            "pts": [(p_end[0], p_end[1], 0.42), (mid_x, mid_y, 0.36), (p_start[0], p_start[1], 0.45)],
-                            "width": 0.38,
-                        })
+                        bridge_strokes.append(
+                            {
+                                "page": self.page_idx,
+                                "pts": [(p_end[0], p_end[1], 0.42), (mid_x, mid_y, 0.36), (p_start[0], p_start[1], 0.45)],
+                                "width": 0.38,
+                            }
+                        )
 
             out_boxes.append(bs)
             cur_x = max(cur_x, bs.maxx)
@@ -229,21 +228,23 @@ class ProseHandwritingEngine:
         sts = [s for b in out_boxes for s in b.strokes] + bridge_strokes
         return Box(
             sts,
-            min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
-            max(b.maxx for b in out_boxes), max(b.maxy for b in out_boxes),
+            min(b.minx for b in out_boxes),
+            min(b.miny for b in out_boxes),
+            max(b.maxx for b in out_boxes),
+            max(b.maxy for b in out_boxes),
         )
 
-    def tokenize_inline(self, text: str) -> List[Tuple[str, str, bool]]:
+    def tokenize_inline(self, text: str) -> list[tuple[str, str, bool]]:
         """
         Split a paragraph into [('word'|'math', val, attach_prev), ...] tokens preserving inline $...$ spans.
         When punctuation immediately follows `$...$` with NO whitespace (e.g. `$pos$:`, `$x$,`, `$f(x)$.`),
         `attach_prev=True` binds it into the same non-breaking wrapping group so punctuation NEVER orphans
         onto the start of the next line!
         """
-        tokens: List[Tuple[str, str, bool]] = []
+        tokens: list[tuple[str, str, bool]] = []
         pos = 0
         for m in re.finditer(r"(?<!\\)\$(.+?)(?<!\\)\$", text):
-            pre = text[pos:m.start()]
+            pre = text[pos : m.start()]
             # Check if `pre` begins with punctuation attached directly to the previous math token!
             if tokens and tokens[-1][0] == "math" and pre and not pre[0].isspace():
                 m_att = re.match(r"^([^\s]+)(.*)", pre, re.S)
@@ -264,7 +265,7 @@ class ProseHandwritingEngine:
             tokens.append(("word", w, False))
         return tokens
 
-    def _render_token(self, kind: str, val: str, fs: float) -> Optional[Box]:
+    def _render_token(self, kind: str, val: str, fs: float) -> Box | None:
         """Box for a word or inline-math token; math that fails to render falls back to plain letters."""
         if kind == "word":
             return self.render_word(val, fs)
@@ -275,17 +276,17 @@ class ProseHandwritingEngine:
             log.warning("math fragment fell back to plain letters: %r", val, exc_info=True)
             return self.render_word(val, fs)
 
-    def _render_tokens(self, tokens: List[Tuple[str, str, bool]], fs: float) -> List[_Tok]:
-        rendered: List[_Tok] = []
+    def _render_tokens(self, tokens: list[tuple[str, str, bool]], fs: float) -> list[_Tok]:
+        rendered: list[_Tok] = []
         for kind, val, attach_prev in tokens:
             b = self._render_token(kind, val, fs)
             if b is not None and b.strokes:
                 rendered.append((kind, val, b, attach_prev))
         return rendered
 
-    def _place_line(self, l_toks: List[_Tok], start_x: float, word_gap: float) -> List[Box]:
+    def _place_line(self, l_toks: list[_Tok], start_x: float, word_gap: float) -> list[Box]:
         cur_x = start_x + self.rng.uniform(-0.8, 1.0)
-        placed: List[Box] = []
+        placed: list[Box] = []
         for ti, (_, _, b, _) in enumerate(l_toks):
             if ti > 0:
                 cur_x += _token_gap(l_toks, ti, word_gap) + self.rng.uniform(-0.30, 0.38)
@@ -294,12 +295,12 @@ class ProseHandwritingEngine:
             cur_x = bs.maxx
         return placed
 
-    def _wrist_drifted_strokes(self, placed: List[Box], start_x: float) -> List[Dict[str, Any]]:
+    def _wrist_drifted_strokes(self, placed: list[Box], start_x: float) -> list[dict[str, Any]]:
         """Apply one smooth correlated wrist-drift wave across the entire line."""
         slope = self.rng.uniform(-0.004, 0.0035)
         amp = self.rng.uniform(0.45, 0.95)
         phase = self.rng.uniform(0.0, 2.0 * math.pi)
-        line_sts: List[Dict[str, Any]] = []
+        line_sts: list[dict[str, Any]] = []
         for pb in placed:
             for st in pb.strokes:
                 if "raw_bezier" in st:
@@ -311,7 +312,7 @@ class ProseHandwritingEngine:
                     line_sts.append({**st, "pts": pts})
         return line_sts
 
-    def _layout_line(self, l_toks: List[_Tok], start_x: float, word_gap: float):
+    def _layout_line(self, l_toks: list[_Tok], start_x: float, word_gap: float):
         placed = self._place_line(l_toks, start_x, word_gap)
         line_sts = self._wrist_drifted_strokes(placed, start_x)
         minx = min(b.minx for b in placed)
@@ -326,7 +327,7 @@ class ProseHandwritingEngine:
         start_x: float,
         max_width: float,
         fs: float,
-    ) -> List[Tuple[List[Dict[str, Any]], Tuple[float, float, float, float]]]:
+    ) -> list[tuple[list[dict[str, Any]], tuple[float, float, float, float]]]:
         """
         Wrap a mixed English + inline `$...$` math paragraph into lines at `max_width`,
         keeping attached punctuation non-breaking and applying a correlated low-frequency
@@ -341,7 +342,7 @@ class ProseHandwritingEngine:
 
 
 def paginate_paper_blocks(
-    blocks: List[Tuple[str, str]],
+    blocks: list[tuple[str, str]],
     bank,
     rng: random.Random,
     page_w: float = 612.0,
@@ -350,7 +351,7 @@ def paginate_paper_blocks(
     margin_top: float = 54.0,
     margin_bot: float = 40.0,
     base_fs: float = 11.2,
-) -> List[List[Dict[str, Any]]]:
+) -> list[list[dict[str, Any]]]:
     """
     Paginate a list of structured paper blocks:
       - ('title', text)
@@ -360,7 +361,7 @@ def paginate_paper_blocks(
     Returns `pages_strokes[page_idx] = list of strokes in page coordinates`.
     """
     max_w = page_w - 2.0 * margin_x
-    pages: List[List[Dict[str, Any]]] = [[]]
+    pages: list[list[dict[str, Any]]] = [[]]
     cur_y = margin_top
     eng = ProseHandwritingEngine(bank, rng=rng, page_idx=0, base_fs=base_fs)
 
@@ -407,8 +408,15 @@ def paginate_paper_blocks(
         elif bkind == "eq":
             cur_y += 4.0
             sts, bb, eq_h = layout_latex_line_texbox(
-                latex=content, start_x=margin_x + 10.0, baseline_y=0.0, bank=bank, rng=rng,
-                fontsize=base_fs * 1.06, max_width=max_w - 20.0, box_final=False, page_idx=len(pages) - 1,
+                latex=content,
+                start_x=margin_x + 10.0,
+                baseline_y=0.0,
+                bank=bank,
+                rng=rng,
+                fontsize=base_fs * 1.06,
+                max_width=max_w - 20.0,
+                box_final=False,
+                page_idx=len(pages) - 1,
             )
             if cur_y + eq_h + 8.0 > page_h - margin_bot:
                 _new_page()

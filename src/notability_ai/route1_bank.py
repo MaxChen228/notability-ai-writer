@@ -8,13 +8,14 @@ Key guarantees for pixel-exact fidelity inside Notability:
   - Size-matched variant selection: picks the variant whose natural height is closest to target_h
     so scale ≈ 1.0 (preserving authentic Apple Pencil pressure taper ratios!).
 """
+
 import json
 import math
 import random
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
 from .symbols import (
@@ -33,10 +34,10 @@ from .symbols import (
 )
 
 
-def _pts_to_catmull_bezier_stroke(pts: List[Tuple[float, float, float]], dur_ms: int = 160) -> Dict[str, Any]:
+def _pts_to_catmull_bezier_stroke(pts: list[tuple[float, float, float]], dur_ms: int = 160) -> dict[str, Any]:
     """Exact C1-smooth Catmull-Rom -> native Notability cubic Bezier conversion (zero fitting distortion)."""
     ox, oy, w0 = pts[0]
-    segs: List[List[Any]] = [["M", 0.0, 0.0, w0]]
+    segs: list[list[Any]] = [["M", 0.0, 0.0, w0]]
     n = len(pts)
     for i in range(n - 1):
         p0 = pts[max(0, i - 1)]
@@ -52,7 +53,7 @@ def _pts_to_catmull_bezier_stroke(pts: List[Tuple[float, float, float]], dur_ms:
 
 
 def transform_raw_bezier_stroke(
-    st: Dict[str, Any],
+    st: dict[str, Any],
     src_mx: float,
     src_my: float,
     dst_mx: float,
@@ -63,7 +64,7 @@ def transform_raw_bezier_stroke(
     page_idx: int = 0,
     shear_x: float = 0.0,
     aspect_x: float = 1.0,
-) -> Tuple[Optional[Dict[str, Any]], Tuple[float, float, float, float]]:
+) -> tuple[dict[str, Any] | None, tuple[float, float, float, float]]:
     """Exact mathematically lossless affine + elastic micro-warp on native Notability cubic Bezier segments."""
     cr, sr = math.cos(rot), math.sin(rot)
     ox, oy = float(st["ox"]), float(st["oy"])
@@ -83,26 +84,30 @@ def transform_raw_bezier_stroke(
             x, y = xform(ox + seg[1], oy + seg[2])
             w = float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.2
             abs_cmds.append(("M", x, y, w))
-            xs.append(x); ys.append(y)
+            xs.append(x)
+            ys.append(y)
         elif cmd == "C":
             c1x, c1y = xform(ox + seg[1], oy + seg[2])
             c2x, c2y = xform(ox + seg[3], oy + seg[4])
             x, y = xform(ox + seg[5], oy + seg[6])
             w = float(seg[7]) if 0.2 < float(seg[7]) < 5.0 else 1.2
             abs_cmds.append(("C", c1x, c1y, c2x, c2y, x, y, w))
-            xs.extend([c1x, c2x, x]); ys.extend([c1y, c2y, y])
+            xs.extend([c1x, c2x, x])
+            ys.extend([c1y, c2y, y])
         elif cmd == "L":
             x, y = xform(ox + seg[1], oy + seg[2])
             w = float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.2
             px, py = (abs_cmds[-1][-3], abs_cmds[-1][-2]) if abs_cmds else (x, y)
             abs_cmds.append(("C", px + (x - px) / 3.0, py + (y - py) / 3.0, px + 2 * (x - px) / 3.0, py + 2 * (y - py) / 3.0, x, y, w))
-            xs.append(x); ys.append(y)
+            xs.append(x)
+            ys.append(y)
 
     if not abs_cmds:
         return None, (0.0, 0.0, 0.0, 0.0)
     new_ox, new_oy = abs_cmds[0][1], abs_cmds[0][2]
     rel_cmds = [
-        ("M", c[1] - new_ox, c[2] - new_oy, c[3]) if c[0] == "M"
+        ("M", c[1] - new_ox, c[2] - new_oy, c[3])
+        if c[0] == "M"
         else ("C", c[1] - new_ox, c[2] - new_oy, c[3] - new_ox, c[4] - new_oy, c[5] - new_ox, c[6] - new_oy, c[7])
         for c in abs_cmds
     ]
@@ -114,7 +119,7 @@ def transform_raw_bezier_stroke(
     }, (min(xs), min(ys), max(xs), max(ys))
 
 
-def _estimate_slant(v: Dict[str, Any]) -> Optional[float]:
+def _estimate_slant(v: dict[str, Any]) -> float | None:
     """Stroke slant of a tall glyph (positive = leans right), or None if unreliable."""
     pts0 = sample_bezier_stroke_arclen(v["strokes"][0], n_samples=12)
     if not pts0 or abs(pts0[-1][1] - pts0[0][1]) <= 8.0:
@@ -128,7 +133,7 @@ def _estimate_slant(v: Dict[str, Any]) -> Optional[float]:
     return sl if -0.35 <= sl <= 0.45 else None
 
 
-def _is_closed_glyph(v: Dict[str, Any]) -> bool:
+def _is_closed_glyph(v: dict[str, Any]) -> bool:
     """True for a single-stroke template glyph whose stroke starts and ends at the same point."""
     if len(v.get("strokes", [])) != 1:
         return False
@@ -141,7 +146,7 @@ def _is_closed_glyph(v: Dict[str, Any]) -> bool:
     return math.hypot(x1 - x0, y1 - y0) < 0.28 * max(1.0, v.get("w", 10.0), v.get("h", 10.0))
 
 
-def _consensus_dip(sym: str, cls: str, variants: List[Dict[str, Any]]) -> float:
+def _consensus_dip(sym: str, cls: str, variants: list[dict[str, Any]]) -> float:
     """Per-symbol descender depth (fraction of ink height below the template baseline)."""
     dip_ratios = []
     for v in variants:
@@ -169,7 +174,7 @@ def _consensus_dip(sym: str, cls: str, variants: List[Dict[str, Any]]) -> float:
     return 0.0
 
 
-def _calibrated_anchor_y(sym: str, cls: str, cons_dip: float, v: Dict[str, Any]) -> float:
+def _calibrated_anchor_y(sym: str, cls: str, cons_dip: float, v: dict[str, Any]) -> float:
     """Baseline anchor y for one variant, robust to template blue-line overshoot."""
     m = v["_ink"]
     if cls in ("descender", "full_descender") or (len(sym) >= 2 and cons_dip > 0.0):
@@ -195,7 +200,7 @@ def _calibrated_anchor_y(sym: str, cls: str, cons_dip: float, v: Dict[str, Any])
     return m["p97_y"]
 
 
-def _has_sharp_corner(s0: List[Tuple[float, float, float]]) -> bool:
+def _has_sharp_corner(s0: list[tuple[float, float, float]]) -> bool:
     """True if a sampled stroke bends by more than ~110 degrees somewhere (keep exact Bezier corners)."""
     for ui in range(2, len(s0) - 2):
         ax, ay = s0[ui][0] - s0[ui - 2][0], s0[ui][1] - s0[ui - 2][1]
@@ -206,7 +211,7 @@ def _has_sharp_corner(s0: List[Tuple[float, float, float]]) -> bool:
     return False
 
 
-def _parents_compatible(norm_parents: List[List[List[Tuple[float, float, float]]]], k_strokes: int, p0: Dict[str, Any]) -> bool:
+def _parents_compatible(norm_parents: list[list[list[tuple[float, float, float]]]], k_strokes: int, p0: dict[str, Any]) -> bool:
     """Stroke-by-stroke centroid proximity and direction agreement across normalized parents."""
     w0 = max(1.0, float(p0.get("w", 10.0)))
     h0 = max(1.0, float(p0.get("h", 10.0)))
@@ -234,17 +239,18 @@ def _parents_compatible(norm_parents: List[List[List[Tuple[float, float, float]]
     return True
 
 
-def _merge_bbox(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+def _merge_bbox(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
-def _clamp_scale(value: float, clamp: Tuple[float, float]) -> float:
+def _clamp_scale(value: float, clamp: tuple[float, float]) -> float:
     return min(max(value, clamp[0]), clamp[1])
 
 
 @dataclass(frozen=True)
 class _GlyphCell:
     """One glyph slot on a line: position, font size, advance and placement constants."""
+
     gx: float
     g_base_y: float
     fs: float
@@ -253,20 +259,21 @@ class _GlyphCell:
     ymin: float
     line_slope: float
     base_width: float
-    scale_clamp: Tuple[float, float]
+    scale_clamp: tuple[float, float]
     page_idx: int
 
     def pen_width(self, floor: float) -> float:
         return self.base_width * min(1.0, max(floor, self.fs / 14.5))
 
-    def stroke(self, pts: List[Tuple[float, float, float]], width: float) -> Dict[str, Any]:
+    def stroke(self, pts: list[tuple[float, float, float]], width: float) -> dict[str, Any]:
         return {"page": self.page_idx, "pts": pts, "width": width}
 
 
 @dataclass(frozen=True)
 class _GlyphFit:
     """Source-variant measurements used to choose the scale of a bank glyph."""
-    ink: Dict[str, float]
+
+    ink: dict[str, float]
     src_w: float
     src_h: float
     src_my: float
@@ -282,15 +289,15 @@ class _GlyphFit:
 class LosslessPersonalBank:
     """Multi-variant lossless Bezier glyph/word bank with size-matched sampling."""
 
-    def __init__(self, labeled_bank_path: Optional[str] = None, seed: int = 20261208):
+    def __init__(self, labeled_bank_path: str | None = None, seed: int = 20261208):
         self.rng = random.Random(seed)
-        self.bank: Dict[str, List[Dict[str, Any]]] = {}
-        self._recent_ids: Dict[str, List[str]] = {}
+        self.bank: dict[str, list[dict[str, Any]]] = {}
+        self._recent_ids: dict[str, list[str]] = {}
         self.median_x_height: float = 11.0
         self.x_height_guide: float = 13.2
         self.global_med_pressure: float = 1.32
         self.natural_slant: float = 0.05
-        self._sym_stats: Dict[str, Dict[str, float]] = {}
+        self._sym_stats: dict[str, dict[str, float]] = {}
         # Symbols that had no card glyph and were drawn as a placeholder dash (reset per build).
         self.missing: Counter = Counter()
         # Biomechanical AR(1) wrist-inertia state (low-frequency smooth drift across consecutive glyphs!)
@@ -313,7 +320,7 @@ class LosslessPersonalBank:
                     self.bank[sym] = list(variants)
             self._calibrate_bank()
             return
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -324,11 +331,11 @@ class LosslessPersonalBank:
         self._calibrate_bank()
 
     @staticmethod
-    def _variant_ink_metrics(v: Dict[str, Any]) -> Dict[str, float]:
+    def _variant_ink_metrics(v: dict[str, Any]) -> dict[str, float]:
         """Compute true ink bounding box, robust percentiles, and median pressure directly on curves."""
-        xs: List[float] = []
-        ys: List[float] = []
-        ps: List[float] = []
+        xs: list[float] = []
+        ys: list[float] = []
+        ps: list[float] = []
         for st in v.get("strokes", []):
             pts = sample_bezier_stroke_arclen(st, n_samples=16)
             if pts:
@@ -340,11 +347,14 @@ class LosslessPersonalBank:
         if not ys:
             x0, y0, x1, y1 = v.get("bb", [0.0, 0.0, 10.0, 10.0])
             return {
-                "ink_x0": float(x0), "ink_y0": float(y0),
-                "ink_x1": float(x1), "ink_y1": float(y1),
+                "ink_x0": float(x0),
+                "ink_y0": float(y0),
+                "ink_x1": float(x1),
+                "ink_y1": float(y1),
                 "ink_w": max(1.0, float(x1 - x0)),
                 "ink_h": max(1.0, float(y1 - y0)),
-                "p03_y": float(y0), "p97_y": float(y1),
+                "p03_y": float(y0),
+                "p97_y": float(y1),
                 "med_p": 1.25,
             }
         ys_sorted = sorted(ys)
@@ -356,11 +366,14 @@ class LosslessPersonalBank:
         ps_sorted = sorted(ps) if ps else [1.25]
         med_p = ps_sorted[len(ps_sorted) // 2]
         return {
-            "ink_x0": ink_x0, "ink_y0": ink_y0,
-            "ink_x1": ink_x1, "ink_y1": ink_y1,
+            "ink_x0": ink_x0,
+            "ink_y0": ink_y0,
+            "ink_x1": ink_x1,
+            "ink_y1": ink_y1,
             "ink_w": max(1.0, ink_x1 - ink_x0),
             "ink_h": max(1.0, ink_y1 - ink_y0),
-            "p03_y": p03_y, "p97_y": p97_y,
+            "p03_y": p03_y,
+            "p97_y": p97_y,
             "med_p": med_p,
         }
 
@@ -383,10 +396,10 @@ class LosslessPersonalBank:
         for sym, variants in self.bank.items():
             self._calibrate_symbol(sym, variants)
 
-    def _measure_variants(self) -> Tuple[List[float], List[float]]:
+    def _measure_variants(self) -> tuple[list[float], list[float]]:
         """Attach ink metrics to every variant; collect median pressures and tall-glyph slants."""
-        all_pressures: List[float] = []
-        slants: List[float] = []
+        all_pressures: list[float] = []
+        slants: list[float] = []
         for sym, variants in self.bank.items():
             for v in variants:
                 m = self._variant_ink_metrics(v)
@@ -407,7 +420,7 @@ class LosslessPersonalBank:
                 if closed >= max(1, int(0.6 * len(vs))):
                     del self.bank[sym]
 
-    def _calibrate_symbol(self, sym: str, variants: List[Dict[str, Any]]):
+    def _calibrate_symbol(self, sym: str, variants: list[dict[str, Any]]):
         """Per-symbol consensus statistics and per-variant calibrated anchor / pressure compensation."""
         cls = classify_symbol(sym)
         hs = sorted(v["_ink"]["ink_h"] for v in variants)
@@ -428,7 +441,7 @@ class LosslessPersonalBank:
         return min(1.22, max(0.80, self.global_med_pressure / max(0.45, med_p)))
 
     @staticmethod
-    def _plausible_shape(lbl: str, rec: Dict[str, Any]) -> bool:
+    def _plausible_shape(lbl: str, rec: dict[str, Any]) -> bool:
         """Reject VLM label noise using cheap geometric priors (aspect ratio)."""
         w = max(0.5, float(rec.get("w", 1.0)))
         h = max(0.5, float(rec.get("h", 1.0)))
@@ -444,7 +457,7 @@ class LosslessPersonalBank:
             return max(w, h) <= 8.0
         return True
 
-    def _breed_child_variant(self, pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    def _breed_child_variant(self, pool: list[dict[str, Any]]) -> dict[str, Any] | None:
         """
         Genetic / Geodesic Handwriting Crossover:
         Breeds a brand-new child glyph on the user's real handwriting manifold from 2-3
@@ -482,13 +495,14 @@ class LosslessPersonalBank:
         child_rec["_p_scale"] = self._pressure_scale(cm["med_p"])
         return child_rec
 
-    def _pick_breeding_parents(self, p0: Dict[str, Any], pool: List[Dict[str, Any]], k_strokes: int) -> Optional[List[Dict[str, Any]]]:
+    def _pick_breeding_parents(self, p0: dict[str, Any], pool: list[dict[str, Any]], k_strokes: int) -> list[dict[str, Any]] | None:
         """p0 plus 1-2 same-stroke-count mates of similar aspect ratio, or None if no mate exists."""
         w0 = max(1.0, float(p0.get("w", 10.0)))
         h0 = max(1.0, float(p0.get("h", 10.0)))
         ar0 = w0 / h0
         mates = [
-            v for v in pool
+            v
+            for v in pool
             if v is not p0
             and len(v.get("strokes", [])) == k_strokes
             and 0.68 <= (max(1.0, float(v.get("w", 10.0))) / max(1.0, float(v.get("h", 10.0)))) / ar0 <= 1.48
@@ -498,7 +512,7 @@ class LosslessPersonalBank:
         n_mates = min(2 if len(mates) >= 2 and self.rng.random() < 0.45 else 1, len(mates))
         return [p0] + self.rng.sample(mates, n_mates)
 
-    def _normalize_parent_strokes(self, parents: List[Dict[str, Any]]) -> Optional[Tuple[List[List[List[Tuple[float, float, float]]]], float]]:
+    def _normalize_parent_strokes(self, parents: list[dict[str, Any]]) -> tuple[list[list[list[tuple[float, float, float]]]], float] | None:
         """
         Resamples each parent's strokes into the primary parent's calibrated (ink_mx, anchor_y, ink_h) frame,
         strokes sorted canonically by (y_mid, x_mid) so '=' and ':' never cross-blend.
@@ -510,7 +524,7 @@ class LosslessPersonalBank:
         ref_yb = float(p0.get("_anchor_y", m0["p97_y"]))
         ref_mx = 0.5 * (m0["ink_x0"] + m0["ink_x1"])
 
-        norm_parents: List[List[List[Tuple[float, float, float]]]] = []
+        norm_parents: list[list[list[tuple[float, float, float]]]] = []
         for pv in parents:
             mp = pv.get("_ink") or self._variant_ink_metrics(pv)
             ph = max(3.0, float(mp["ink_h"]))
@@ -529,13 +543,15 @@ class LosslessPersonalBank:
             strokes.sort(key=lambda pts: (sum(p[1] for p in pts) / len(pts), sum(p[0] for p in pts) / len(pts)))
         return norm_parents, ref_yb
 
-    def _blend_parent_strokes(self, norm_parents: List[List[List[Tuple[float, float, float]]]], p0: Dict[str, Any], k_strokes: int) -> Tuple[List[Dict[str, Any]], List[float]]:
+    def _blend_parent_strokes(
+        self, norm_parents: list[list[list[tuple[float, float, float]]]], p0: dict[str, Any], k_strokes: int
+    ) -> tuple[list[dict[str, Any]], list[float]]:
         """Dirichlet-weighted convex blend of normalized parents, stroke by stroke, into Bezier strokes."""
         n_parents = len(norm_parents)
         base_raw = [self.rng.uniform(0.25, 1.0) for _ in norm_parents]
-        child_strokes: List[Dict[str, Any]] = []
-        all_xs: List[float] = []
-        all_ys: List[float] = []
+        child_strokes: list[dict[str, Any]] = []
+        all_xs: list[float] = []
+        all_ys: list[float] = []
         for si in range(k_strokes):
             raw_w = [max(0.15, w * self.rng.uniform(0.75, 1.25)) for w in base_raw]
             sw = sum(raw_w)
@@ -552,7 +568,7 @@ class LosslessPersonalBank:
         child_bb = [min(all_xs), min(all_ys), max(all_xs), max(all_ys)]
         return child_strokes, child_bb
 
-    def pick_size_matched(self, key: str, target_h: float) -> Optional[Dict[str, Any]]:
+    def pick_size_matched(self, key: str, target_h: float) -> dict[str, Any] | None:
         variants = self.bank.get(key)
         if not variants:
             return None
@@ -574,14 +590,14 @@ class LosslessPersonalBank:
         cid = chosen.get("id", "")
         recent.append(cid)
         if len(recent) > min(5, len(variants) - 1):
-            recent = recent[-min(5, len(variants) - 1):]
+            recent = recent[-min(5, len(variants) - 1) :]
         self._recent_ids[key] = recent
         return chosen
 
     def make_glyph_placer(
         self,
         base_width: float = 0.56,
-        scale_clamp: Tuple[float, float] = (0.14, 1.45),
+        scale_clamp: tuple[float, float] = (0.14, 1.45),
         page_idx: int = 0,
     ):
         """
@@ -589,13 +605,14 @@ class LosslessPersonalBank:
         Uses calibrated x-height / cap-height / descender / math-axis anchors and
         non-repeating curated lossless Apple Pencil cubic-Bezier variants.
         """
+
         def _placer(sym: str, gx: float, g_base_y: float, fs: float, adv: float, ymax: float, ymin: float, line_slope: float):
             cell = _GlyphCell(gx, g_base_y, fs, adv, ymax, ymin, line_slope, base_width, scale_clamp, page_idx)
             return self._place_glyph(sym, cell)
 
         return _placer
 
-    def _place_glyph(self, sym: str, cell: _GlyphCell) -> Tuple[List[Dict[str, Any]], Tuple[float, float, float, float]]:
+    def _place_glyph(self, sym: str, cell: _GlyphCell) -> tuple[list[dict[str, Any]], tuple[float, float, float, float]]:
         """Strokes and ink bbox for one symbol: native drawing, else a bank variant, else a placeholder."""
         key = SYMBOL_NAME_MAP.get(sym, sym)
         drawn = self._draw_symbol(key, cell)
@@ -635,7 +652,7 @@ class LosslessPersonalBank:
             return tex_char(key)
         return key
 
-    def _mirror_brace(self, target_h: float) -> Optional[Dict[str, Any]]:
+    def _mirror_brace(self, target_h: float) -> dict[str, Any] | None:
         """Synthesize `}` by horizontally mirroring a bank `{` variant."""
         src = self.pick_size_matched("{", target_h)
         if src is None:
@@ -687,15 +704,24 @@ class LosslessPersonalBank:
             x0, yb, yt = gx + 1.5, g_base_y, g_base_y - 0.52 * fs
             w = max(5.5, fs * 0.44)
             pts = [
-                (x0, yt + 1.0, 0.95), (x0 + 0.5, yb, 1.10),
-                (x0 + 0.8, yt + 1.5, 0.95), (x0 + w * 0.55, yt, 1.05),
-                (x0 + w, yt + 1.5, 1.05), (x0 + w * 0.85, yb + 0.30 * fs, 0.85),
+                (x0, yt + 1.0, 0.95),
+                (x0 + 0.5, yb, 1.10),
+                (x0 + 0.8, yt + 1.5, 0.95),
+                (x0 + w * 0.55, yt, 1.05),
+                (x0 + w, yt + 1.5, 1.05),
+                (x0 + w * 0.85, yb + 0.30 * fs, 0.85),
             ]
             return [c.stroke(pts, pen)], (x0 - 1, yt - 1, x0 + w + 1, yb + 0.30 * fs)
         if key == "ψ":
             cx, yb, yt = gx + 0.5 * adv, g_base_y, g_base_y - 0.62 * fs
             w = max(6.0, fs * 0.46)
-            cup = [(cx - w * 0.5, yt + 1.5, 0.95), (cx - w * 0.35, yb - 0.5, 1.10), (cx, yb, 1.12), (cx + w * 0.35, yb - 0.5, 1.05), (cx + w * 0.5, yt + 1.5, 0.90)]
+            cup = [
+                (cx - w * 0.5, yt + 1.5, 0.95),
+                (cx - w * 0.35, yb - 0.5, 1.10),
+                (cx, yb, 1.12),
+                (cx + w * 0.35, yb - 0.5, 1.05),
+                (cx + w * 0.5, yt + 1.5, 0.90),
+            ]
             stem = [(cx, yt - 1.5, 0.95), (cx - 0.3, yb + 0.28 * fs, 1.05)]
             return [c.stroke(cup, pen), c.stroke(stem, pen)], (cx - w * 0.5 - 1, yt - 1.5, cx + w * 0.5 + 1, yb + 0.28 * fs)
         # No card glyph and no native handler: draw a placeholder dash and record it.
@@ -706,7 +732,7 @@ class LosslessPersonalBank:
         pts = [(x0, ym, 0.85), (0.5 * (x0 + x1), ym, 1.05), (x1, ym, 0.80)]
         return [c.stroke(pts, pen)], (x0, ym - 2.0, x1, ym + 2.0)
 
-    def _render_variant(self, key: str, chosen: Dict[str, Any], c: _GlyphCell):
+    def _render_variant(self, key: str, chosen: dict[str, Any], c: _GlyphCell):
         """Scale, place and rotate a bank variant with calibrated anchors and wrist-motion jitter."""
         # Soft-spring normalization + true ink anchor: tolerant of oversized/undersized template cells
         # while keeping authentic personal proportions.
@@ -725,9 +751,17 @@ class LosslessPersonalBank:
         damped_var = min(1.05, max(0.95, 1.0 + 0.25 * (src_h / max(1.0, sym_med_h) - 1.0)))
         micro_var = self._advance_motor()
         fit = _GlyphFit(
-            ink=m, src_w=src_w, src_h=src_h, src_my=src_my, cls=cls,
-            sym_med_h=sym_med_h, sym_med_w=sym_med_w, xh_guide=xh_guide,
-            x_h_target=x_h_target, sc_global=x_h_target / xh_guide, damped_var=damped_var,
+            ink=m,
+            src_w=src_w,
+            src_h=src_h,
+            src_my=src_my,
+            cls=cls,
+            sym_med_h=sym_med_h,
+            sym_med_w=sym_med_w,
+            xh_guide=xh_guide,
+            x_h_target=x_h_target,
+            sc_global=x_h_target / xh_guide,
+            damped_var=damped_var,
         )
         sc, src_my, dst_my = self._scale_for_glyph(key, fit, c, micro_var)
 
@@ -755,7 +789,7 @@ class LosslessPersonalBank:
 
     def _transform_variant_strokes(
         self,
-        chosen: Dict[str, Any],
+        chosen: dict[str, Any],
         src_mx: float,
         src_my: float,
         dst_mx: float,
@@ -771,19 +805,29 @@ class LosslessPersonalBank:
         minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
         for st in chosen["strokes"]:
             nst, sbb = transform_raw_bezier_stroke(
-                st, src_mx, src_my, dst_mx, dst_my, sc, rot,
-                base_width=stroke_w, page_idx=c.page_idx,
-                shear_x=shear_x, aspect_x=aspect_x,
+                st,
+                src_mx,
+                src_my,
+                dst_mx,
+                dst_my,
+                sc,
+                rot,
+                base_width=stroke_w,
+                page_idx=c.page_idx,
+                shear_x=shear_x,
+                aspect_x=aspect_x,
             )
             if nst is not None:
                 out_sts.append(nst)
-                minx = min(minx, sbb[0]); miny = min(miny, sbb[1])
-                maxx = max(maxx, sbb[2]); maxy = max(maxy, sbb[3])
+                minx = min(minx, sbb[0])
+                miny = min(miny, sbb[1])
+                maxx = max(maxx, sbb[2])
+                maxy = max(maxy, sbb[3])
         if not out_sts:
             return [], (c.gx, c.g_base_y - c.fs, c.gx + c.adv, c.g_base_y)
         return out_sts, (minx, miny, maxx, maxy)
 
-    def _scale_for_glyph(self, key: str, fit: _GlyphFit, c: _GlyphCell, micro_var: float) -> Tuple[float, float, float]:
+    def _scale_for_glyph(self, key: str, fit: _GlyphFit, c: _GlyphCell, micro_var: float) -> tuple[float, float, float]:
         """Returns (scale, source anchor y, destination anchor y) for a bank variant, by symbol class."""
         ink = fit.ink
         fs, g_base_y = c.fs, c.g_base_y
@@ -840,12 +884,14 @@ class LosslessPersonalBank:
             # Set symbol \emptyset should match the visual weight of set letters A, B, C (~0.78 * fs)
             ideal_h = fs * 0.78
             return _clamp_scale((ideal_h * fit.damped_var * micro_var) / src_h, clamp)
-        ideal_h = fs * (0.58 if key in ("+", "±", "×", "≤", "≥", "≠", "≈", "≡", "∈", "∉", "⊂", "⊆", "∪", "∩", "⊗", "⊕", "⪰", "⪯", "≻", "≺", "≅", "≃", "≪", "≫") else 0.52)
+        ideal_h = fs * (
+            0.58 if key in ("+", "±", "×", "≤", "≥", "≠", "≈", "≡", "∈", "∉", "⊂", "⊆", "∪", "∩", "⊗", "⊕", "⪰", "⪯", "≻", "≺", "≅", "≃", "≪", "≫") else 0.52
+        )
         raw_h_scaled = fit.sym_med_h * (fit.x_h_target / fit.xh_guide)
         blended_h = 0.82 * ideal_h + 0.18 * min(ideal_h * 1.25, max(ideal_h * 0.78, raw_h_scaled))
         return _clamp_scale((blended_h * fit.damped_var * micro_var) / src_h, clamp)
 
-    def _letter_scale(self, key: str, fit: _GlyphFit, c: _GlyphCell, micro_var: float) -> Tuple[float, float, float]:
+    def _letter_scale(self, key: str, fit: _GlyphFit, c: _GlyphCell, micro_var: float) -> tuple[float, float, float]:
         """Golden-spot normalization for letters and ligatures, anchored to the card's global x-height scale."""
         clamp = c.scale_clamp
         src_h = fit.src_h
@@ -995,10 +1041,7 @@ class LosslessPersonalBank:
         fs = c.fs
         x0, y0 = c.gx + 1.0, c.g_base_y - 0.68 * fs
         dx, dy = max(3.5, fs * 0.28), max(2.8, fs * 0.24)
-        sts = [
-            c.stroke([(x0 + k * dx - 0.4, y0 + k * dy, 1.1), (x0 + k * dx + 0.4, y0 + k * dy + 0.3, 1.1)], pen)
-            for k in range(3)
-        ]
+        sts = [c.stroke([(x0 + k * dx - 0.4, y0 + k * dy, 1.1), (x0 + k * dx + 0.4, y0 + k * dy + 0.3, 1.1)], pen) for k in range(3)]
         return sts, (x0 - 0.6, y0 - 1.0, x0 + 2 * dx + 0.6, y0 + 2 * dy + 1.0)
 
     def _draw_vdots(self, key: str, c: _GlyphCell):
@@ -1039,10 +1082,14 @@ class LosslessPersonalBank:
         cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.32 * fs
         r = max(3.2, fs * 0.25)
         pts = [
-            (cx - r * 1.1, cy - r * 0.6, 0.85), (cx - r * 0.6, cy - r * 1.1, 1.0),
-            (cx - r * 0.3, cy + r * 1.3, 1.08), (cx - r * 0.2, cy - r * 0.2, 1.0),
-            (cx + r * 0.6, cy - r * 0.8, 1.02), (cx + r * 1.0, cy, 1.05),
-            (cx + r * 0.4, cy + r * 0.7, 0.98), (cx - r * 0.2, cy + r * 0.5, 0.85),
+            (cx - r * 1.1, cy - r * 0.6, 0.85),
+            (cx - r * 0.6, cy - r * 1.1, 1.0),
+            (cx - r * 0.3, cy + r * 1.3, 1.08),
+            (cx - r * 0.2, cy - r * 0.2, 1.0),
+            (cx + r * 0.6, cy - r * 0.8, 1.02),
+            (cx + r * 1.0, cy, 1.05),
+            (cx + r * 0.4, cy + r * 0.7, 0.98),
+            (cx - r * 0.2, cy + r * 0.5, 0.85),
         ]
         return [c.stroke(pts, pen)], (cx - r * 1.2, cy - r * 1.2, cx + r * 1.1, cy + r * 1.4)
 

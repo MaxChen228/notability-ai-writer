@@ -10,27 +10,25 @@ EXACT typographic anchor (`baseline_y`, `x_height_pt`, `cap_height_pt`) for ever
 Merges seamlessly into `data/penmark_card/personal_card.json` (hand-filled template variants
 take priority; any unfilled symbol falls back to the auto-curated card so partial fills work immediately!).
 """
+
 import argparse
-from collections import defaultdict
 import json
+from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List
 
-from notability_ai.paths import PENMARK
-
-from notability_ai.ntb_codec import read_ntb
-from notability_ai.renderer import stroke_bbox
 from build_penmark_card import render_card_sheet  # noqa: E402
 
+from notability_ai.ntb_codec import read_ntb
+from notability_ai.paths import PENMARK
+from notability_ai.renderer import stroke_bbox
 
 AUTO_REPLACE_MIN = 6  # a practice fill with at least this many variants replaces the symbol's old variants
 KEEP = 10
 
 
-def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, sheet_png: Path, merge: str = "replace",
-                           id_prefix: str = "tpl"):
+def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, sheet_png: Path, merge: str = "replace", id_prefix: str = "tpl"):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    cells_by_page: Dict[int, List[dict]] = defaultdict(list)
+    cells_by_page: dict[int, list[dict]] = defaultdict(list)
     for cell in spec["cells"]:
         cells_by_page[cell["page"]].append(cell)
 
@@ -39,7 +37,7 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
     print(f"Read {len(live)} live Apple Pencil strokes from {ntb_path.name}")
 
     # Assign each stroke to the cell containing its bounding-box center (with 2pt grace margin)
-    cell_strokes: Dict[tuple, List[dict]] = defaultdict(list)
+    cell_strokes: dict[tuple, list[dict]] = defaultdict(list)
     unassigned = 0
     for st in live:
         r, g, b, a = st["rgba"]
@@ -62,7 +60,7 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
             unassigned += 1
 
     # Convert each filled cell into a lossless calibrated glyph variant
-    template_symbols: Dict[str, List[dict]] = defaultdict(list)
+    template_symbols: dict[str, list[dict]] = defaultdict(list)
     x_height_guide = float(spec["x_height_pt"])
     cap_height_guide = float(spec["cap_height_pt"])
 
@@ -103,7 +101,7 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
         template_symbols[cell["symbol"]].append(rec)
 
     # Load existing auto-curated card as fallback for any unfilled symbols
-    merged: Dict[str, List[dict]] = {}
+    merged: dict[str, list[dict]] = {}
     if card_path.exists():
         old = json.loads(card_path.read_text(encoding="utf-8"))
         for sym, vlist in old.get("symbols", {}).items():

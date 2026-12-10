@@ -1,4 +1,5 @@
 """Route 2 smoke test: current v1 DiffInk checkpoint (models/inkvae + models/inkdit) -> one sample -> Notability strokes."""
+
 import re
 import subprocess
 import sys
@@ -20,8 +21,7 @@ if not all(p.exists() for p in CKPT) or not (DIFFINK / "model" / "dit.py").exist
 
 def test_route2_generates_one_sample(tmp_path):
     out = tmp_path / "sample.npz"
-    r = subprocess.run([sys.executable, str(GEN), "--text", "x+1", "--out", str(out)],
-                       capture_output=True, text=True, timeout=120)
+    r = subprocess.run([sys.executable, str(GEN), "--text", "x+1", "--out", str(out)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-2000:]
     m = re.search(r"generated (\d+) pts -> (\d+) strokes", r.stdout)
     assert m, r.stdout[-500:]

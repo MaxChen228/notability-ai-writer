@@ -1,11 +1,12 @@
 """Stage 1 (PyMuPDF blank-zone detector): finds writable vertical zones on a template PDF."""
+
 import re
-from typing import Any, Dict, List
+from typing import Any
 
 import fitz
 
 
-def detect_pdf_writable_regions(pdf_path: str) -> List[Dict[str, Any]]:
+def detect_pdf_writable_regions(pdf_path: str) -> list[dict[str, Any]]:
     doc = fitz.open(pdf_path)
     out = []
     for pno, page in enumerate(doc):
@@ -30,14 +31,16 @@ def detect_pdf_writable_regions(pdf_path: str) -> List[Dict[str, Any]]:
                     stxt = s["text"].strip()
                     if stxt in ("Name:", "ID:", "Department:"):
                         sx0, sy0, sx1, sy1 = s["bbox"]
-                        inline.append({
-                            "label": stxt.rstrip(":"),
-                            "label_x0": sx0,
-                            "x0": sx1 + 5,
-                            "y_base": sy1 - 1,
-                            "y0": sy0 - 7,
-                            "y1": sy1 + 2,
-                        })
+                        inline.append(
+                            {
+                                "label": stxt.rstrip(":"),
+                                "label_x0": sx0,
+                                "x0": sx1 + 5,
+                                "y_base": sy1 - 1,
+                                "y0": sy0 - 7,
+                                "y1": sy1 + 2,
+                            }
+                        )
 
         inline.sort(key=lambda d: d["x0"])
         for i, ib in enumerate(inline):
@@ -62,15 +65,17 @@ def detect_pdf_writable_regions(pdf_path: str) -> List[Dict[str, Any]]:
             gy0 = merged[i][1] + 8
             gy1 = (merged[i + 1][0] - 8) if i + 1 < len(merged) else (H - 52)
             if gy1 - gy0 >= 55:
-                zones.append({
-                    "page": pno,
-                    "x0": 62.0,
-                    "y0": gy0,
-                    "x1": W - 50.0,
-                    "y1": gy1,
-                    "h": gy1 - gy0,
-                    "after_text": " | ".join(merged[i][2])[:140],
-                })
+                zones.append(
+                    {
+                        "page": pno,
+                        "x0": 62.0,
+                        "y0": gy0,
+                        "x1": W - 50.0,
+                        "y1": gy1,
+                        "h": gy1 - gy0,
+                        "after_text": " | ".join(merged[i][2])[:140],
+                    }
+                )
         out.append({"page": pno, "size": (W, H), "inline_blanks": {ib["label"]: ib for ib in inline}, "zones": zones})
     doc.close()
     return out

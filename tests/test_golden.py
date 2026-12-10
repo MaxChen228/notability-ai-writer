@@ -6,6 +6,7 @@ keeps every hash; an intended output change (or a card-sync) regenerates them:
 
     NBW_UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -53,9 +54,8 @@ def _boss(layout=None, limit=None):
     bank = LosslessPersonalBank(str(CARD), seed=SEED)
     rng = random.Random(SEED)
     out = {}
-    for i, (_, name, tex) in enumerate(BOSS_100[:limit]):
-        sts, bb, _ = layout_latex_line_texbox(tex.strip(), 0.0, 0.0, bank, rng, fontsize=13.0, max_width=1e9,
-                                              stats={}, layout=layout)
+    for i, (_, _name, tex) in enumerate(BOSS_100[:limit]):
+        sts, bb, _ = layout_latex_line_texbox(tex.strip(), 0.0, 0.0, bank, rng, fontsize=13.0, max_width=1e9, stats={}, layout=layout)
         out[f"{i:03d}"] = _h([sts, bb])
     return out
 
@@ -75,8 +75,9 @@ def _compute() -> dict:
     rng = random.Random(SEED)
     pages_all = []
     for p in PAPERS:
-        pages = paginate_paper_blocks(blocks=p["blocks"], bank=bank, rng=rng, page_w=612.0, page_h=792.0,
-                                      margin_x=40.0, margin_top=52.0, margin_bot=38.0, base_fs=11.0)
+        pages = paginate_paper_blocks(
+            blocks=p["blocks"], bank=bank, rng=rng, page_w=612.0, page_h=792.0, margin_x=40.0, margin_top=52.0, margin_bot=38.0, base_fs=11.0
+        )
         pages_all.append(pages)
     res["paper3"] = {f"{i}": _h(pg) for i, pg in enumerate(pages_all)}
 
@@ -84,8 +85,7 @@ def _compute() -> dict:
     if pdf.exists():
         from notability_ai.tex_box_engine import layout_latex_line_texbox
 
-        sts, _, _ = layout_latex_line_texbox(r"\int_0^\infty e^{-st} f(t)\,dt = F(s)", 80.0, 120.0, bank,
-                                             random.Random(SEED), fontsize=13.0)
+        sts, _, _ = layout_latex_line_texbox(r"\int_0^\infty e^{-st} f(t)\,dt = F(s)", 80.0, 120.0, bank, random.Random(SEED), fontsize=13.0)
         with tempfile.TemporaryDirectory() as td:
             p = os.path.join(td, "g.ntb")
             write_ntb(p, str(pdf), "Golden", sts, base_ts_ms=1_700_000_000_000)

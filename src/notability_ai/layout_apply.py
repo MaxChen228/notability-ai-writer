@@ -20,10 +20,10 @@ lines (layout_eval.sweep). The engine's own small random jitter stays. All lengt
 layout_stats (`_xh` over base-level letters/digits), falling back to bank `_meta.xe_per_fs` * fontsize.
 Coordinates are local to the rendered fragment: baseline y = 0, y down.
 """
+
 from __future__ import annotations
 
 import random
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -37,8 +37,7 @@ def _xform(st: dict, k: float, cx: float, cy: float, dx: float, dy: float) -> di
     """Scale by k about (cx, cy), then translate by (dx, dy)."""
     if "raw_bezier" in st:
         ox, oy, cmds = st["raw_bezier"]
-        ncmds = [("M", c[1] * k, c[2] * k, c[3]) if c[0] == "M"
-                 else ("C", c[1] * k, c[2] * k, c[3] * k, c[4] * k, c[5] * k, c[6] * k, c[7]) for c in cmds]
+        ncmds = [("M", c[1] * k, c[2] * k, c[3]) if c[0] == "M" else ("C", c[1] * k, c[2] * k, c[3] * k, c[4] * k, c[5] * k, c[6] * k, c[7]) for c in cmds]
         return {**st, "raw_bezier": (cx + (ox - cx) * k + dx, cy + (oy - cy) * k + dy, ncmds)}
     return {**st, "pts": [(cx + (x - cx) * k + dx, cy + (y - cy) * k + dy, w) for x, y, w in st["pts"]]}
 
@@ -46,9 +45,9 @@ def _xform(st: dict, k: float, cx: float, cy: float, dx: float, dy: float) -> di
 class Line:
     """Units of one rendered line: stroke indices, ink points, level path, symbol."""
 
-    def __init__(self, strokes: List[dict]):
+    def __init__(self, strokes: list[dict]):
         self.strokes = list(strokes)
-        self.units: List[dict] = []
+        self.units: list[dict] = []
         for si, st in enumerate(self.strokes):
             gid, sym = st.get("gid"), st.get("sym")
             pts = stroke_pts(st)
@@ -59,18 +58,27 @@ class Line:
                 u["si"].append(si)
                 u["pts"] = np.vstack([u["pts"], pts])
             else:
-                self.units.append({"i": len(self.units), "gid": gid, "sym": sym if gid is not None else "_struct",
-                                   "lvl": st.get("lvl", ""), "spb": bool(st.get("spb")), "si": [si], "pts": pts,
-                                   "unit_ok": True, "split_with": []})
+                self.units.append(
+                    {
+                        "i": len(self.units),
+                        "gid": gid,
+                        "sym": sym if gid is not None else "_struct",
+                        "lvl": st.get("lvl", ""),
+                        "spb": bool(st.get("spb")),
+                        "si": [si],
+                        "pts": pts,
+                        "unit_ok": True,
+                        "split_with": [],
+                    }
+                )
         self.refresh()
 
     def refresh(self) -> None:
         for u in self.units:
             p = u["pts"]
-            u["eng_box"] = u["real_box"] = [float(p[:, 0].min()), float(p[:, 1].min()),
-                                            float(p[:, 0].max()), float(p[:, 1].max())]
+            u["eng_box"] = u["real_box"] = [float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max())]
 
-    def move(self, idx: List[int], k: float = 1.0, cx: float = 0.0, cy: float = 0.0, dx: float = 0.0, dy: float = 0.0):
+    def move(self, idx: list[int], k: float = 1.0, cx: float = 0.0, cy: float = 0.0, dx: float = 0.0, dy: float = 0.0):
         for i in idx:
             u = self.units[i]
             for si in u["si"]:
@@ -79,7 +87,7 @@ class Line:
         self.refresh()
 
 
-def _group(units: List[dict], j: int) -> List[int]:
+def _group(units: list[dict], j: int) -> list[int]:
     """Unit j plus the following units nested at or below its level (its script group / script's own scripts)."""
     L = S._eff(units[j]["lvl"])
     out = [j]
@@ -91,8 +99,7 @@ def _group(units: List[dict], j: int) -> List[int]:
     return out
 
 
-def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Optional[dict] = None,
-          rng: Optional[random.Random] = None) -> List[dict]:
+def apply(strokes: list[dict], bank: S.LayoutBank, fontsize: float, report: dict | None = None, rng: random.Random | None = None) -> list[dict]:
     """Return new strokes with the user's layout residuals applied (see module doc)."""
     alpha = float(getattr(bank, "variability", 0.0) or 0.0)
     rng = rng or random.Random(0)
@@ -107,7 +114,7 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
         return strokes
     n_moves = {"size": 0, "gap": 0, "script": 0}
 
-    def est(q: str, ctx: List[str]) -> Optional[float]:
+    def est(q: str, ctx: list[str]) -> float | None:
         v, _ = bank.estimate(q + "_res", ctx)
         if v is None or alpha <= 0:
             return v
@@ -137,7 +144,7 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
     # 2. scripts, per base: every script group is placed relative to its base on its own (siblings such as the
     #    sub and sup of x_i^2 do not push each other); the rest of the line then shifts ONCE by the change of the
     #    base's script-cluster right edge. Innermost bases first, so nested scripts are settled before their group.
-    by_base: Dict[int, List[Tuple[str, int]]] = {}
+    by_base: dict[int, list[tuple[str, int]]] = {}
     for rel, p, u, _, _ in rels:
         if rel in ("sup", "sub"):
             by_base.setdefault(p["i"], []).append((rel, u["i"]))
@@ -149,8 +156,12 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
         for rel, j, grp in groups:
             u = U[j]
             ctx = [f"{rel}|{c}" for c in S.chain((p["sym"], u["sym"]))]
-            gb = [min(U[g]["eng_box"][0] for g in grp), min(U[g]["eng_box"][1] for g in grp),
-                  max(U[g]["eng_box"][2] for g in grp), max(U[g]["eng_box"][3] for g in grp)]
+            gb = [
+                min(U[g]["eng_box"][0] for g in grp),
+                min(U[g]["eng_box"][1] for g in grp),
+                max(U[g]["eng_box"][2] for g in grp),
+                max(U[g]["eng_box"][3] for g in grp),
+            ]
             k, dx, dy = 1.0, 0.0, 0.0
             if u["sym"] not in flat and S.subclass(u["sym"]) in S.LETTER_SUBS:
                 r = est("script_size", ctx)

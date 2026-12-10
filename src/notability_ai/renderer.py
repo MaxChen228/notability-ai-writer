@@ -5,9 +5,10 @@ Supports both:
   - Full PDF page overlay rendering (for QA & thumbnail generation)
   - Clean white-background cropped ink rendering (for VLM/OCR auto-labeling)
 """
+
 import io
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import fitz
 import numpy as np
@@ -16,14 +17,16 @@ from PIL import Image, ImageDraw
 from .ntb_codec import read_ntb
 
 
-def stroke_bbox(st: Dict[str, Any]) -> Tuple[float, float, float, float]:
+def stroke_bbox(st: dict[str, Any]) -> tuple[float, float, float, float]:
     ox, oy = st["ox"], st["oy"]
     xs, ys = [], []
     for seg in st["segs"]:
         if seg[0] == "M":
-            xs.append(ox + seg[1]); ys.append(oy + seg[2])
+            xs.append(ox + seg[1])
+            ys.append(oy + seg[2])
         elif seg[0] == "L":
-            xs.append(ox + seg[1]); ys.append(oy + seg[2])
+            xs.append(ox + seg[1])
+            ys.append(oy + seg[2])
         elif seg[0] == "C":
             xs.extend([ox + seg[1], ox + seg[3], ox + seg[5]])
             ys.extend([oy + seg[2], oy + seg[4], oy + seg[6]])
@@ -32,7 +35,7 @@ def stroke_bbox(st: Dict[str, Any]) -> Tuple[float, float, float, float]:
 
 def _draw_stroke_on_mask(
     draw: ImageDraw.ImageDraw,
-    st: Dict[str, Any],
+    st: dict[str, Any],
     ss: float,
     width_scale: float = 0.78,
     offset_x: float = 0.0,
@@ -61,14 +64,18 @@ def _draw_stroke_on_mask(
             dist = math.hypot(dx, dy)
             if dist > 1e-4:
                 nx, ny = -dy / dist, dx / dist
-                draw.polygon([
-                    (cur[0] + nx * r0, cur[1] + ny * r0),
-                    (p1[0] + nx * r1, p1[1] + ny * r1),
-                    (p1[0] - nx * r1, p1[1] - ny * r1),
-                    (cur[0] - nx * r0, cur[1] - ny * r0),
-                ], fill=fill)
+                draw.polygon(
+                    [
+                        (cur[0] + nx * r0, cur[1] + ny * r0),
+                        (p1[0] + nx * r1, p1[1] + ny * r1),
+                        (p1[0] - nx * r1, p1[1] - ny * r1),
+                        (cur[0] - nx * r0, cur[1] - ny * r0),
+                    ],
+                    fill=fill,
+                )
             draw.ellipse([p1[0] - r1, p1[1] - r1, p1[0] + r1, p1[1] + r1], fill=fill)
-            cur = p1; cur_w = w1
+            cur = p1
+            cur_w = w1
         elif cmd == "C" and cur is not None:
             p0 = cur
             p1 = ((ox + seg[1]) * ss, (oy + seg[2]) * ss)
@@ -84,19 +91,22 @@ def _draw_stroke_on_mask(
             for k in range(1, steps + 1):
                 t = k / steps
                 mt = 1.0 - t
-                x = mt ** 3 * p0[0] + 3 * mt ** 2 * t * p1[0] + 3 * mt * t ** 2 * p2[0] + t ** 3 * p3[0]
-                y = mt ** 3 * p0[1] + 3 * mt ** 2 * t * p1[1] + 3 * mt * t ** 2 * p2[1] + t ** 3 * p3[1]
+                x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+                y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
                 rad = max(0.3, base_w * (w0 * mt + w1 * t) * 0.5)
                 dx, dy = x - prev_pt[0], y - prev_pt[1]
                 dist = math.hypot(dx, dy)
                 if dist > 1e-4:
                     nx, ny = -dy / dist, dx / dist
-                    draw.polygon([
-                        (prev_pt[0] + nx * prev_rad, prev_pt[1] + ny * prev_rad),
-                        (x + nx * rad, y + ny * rad),
-                        (x - nx * rad, y - ny * rad),
-                        (prev_pt[0] - nx * prev_rad, prev_pt[1] - ny * prev_rad),
-                    ], fill=fill)
+                    draw.polygon(
+                        [
+                            (prev_pt[0] + nx * prev_rad, prev_pt[1] + ny * prev_rad),
+                            (x + nx * rad, y + ny * rad),
+                            (x - nx * rad, y - ny * rad),
+                            (prev_pt[0] - nx * prev_rad, prev_pt[1] - ny * prev_rad),
+                        ],
+                        fill=fill,
+                    )
                 draw.ellipse([x - rad, y - rad, x + rad, y + rad], fill=fill)
                 prev_pt = (x, y)
                 prev_rad = rad
@@ -105,8 +115,8 @@ def _draw_stroke_on_mask(
 
 
 def render_strokes_crop(
-    strokes: List[Dict[str, Any]],
-    out_path: Optional[str] = None,
+    strokes: list[dict[str, Any]],
+    out_path: str | None = None,
     pad: float = 8.0,
     scale: float = 2.5,
     width_scale: float = 0.78,
@@ -135,7 +145,7 @@ def render_ntb_page_hq(
     ntb_path: str,
     pdf_path: str,
     page_idx: int = 0,
-    out_png: Optional[str] = None,
+    out_png: str | None = None,
     width_scale: float = 0.78,
 ) -> Image.Image:
     res = read_ntb(ntb_path)

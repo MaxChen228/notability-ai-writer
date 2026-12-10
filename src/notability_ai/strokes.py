@@ -2,16 +2,17 @@
 
 A stroke is either `{"pts": [(x, y, w), ...]}` (polyline) or `{"raw_bezier": (ox, oy, cmds)}` (native cubic Bezier).
 """
+
 import math
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
 from .route2.trajectories import sample_bezier_stroke_dense
 
 
-def shift_stroke_xy(st: Dict[str, Any], dx: float, dy: float = 0.0) -> Dict[str, Any]:
+def shift_stroke_xy(st: dict[str, Any], dx: float, dy: float = 0.0) -> dict[str, Any]:
     if abs(dx) < 1e-4 and abs(dy) < 1e-4:
         return st
     if "raw_bezier" in st:
@@ -20,11 +21,11 @@ def shift_stroke_xy(st: Dict[str, Any], dx: float, dy: float = 0.0) -> Dict[str,
     return {**st, "pts": [(x + dx, y + dy, w) for x, y, w in st["pts"]]}
 
 
-def shift_stroke_x(st: Dict[str, Any], dx: float) -> Dict[str, Any]:
+def shift_stroke_x(st: dict[str, Any], dx: float) -> dict[str, Any]:
     return shift_stroke_xy(st, dx, 0.0)
 
 
-def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random) -> List[Tuple[float, float, float]]:
+def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random) -> list[tuple[float, float, float]]:
     """
     Organic hand-drawn horizontal stroke (fraction bar, radical overbar, underline):
     Uses sqrt(length)-scaled forearm-sliding low-frequency waves so even 400pt-wide fraction bars
@@ -50,12 +51,7 @@ def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random
     for i in range(n + 1):
         t = i / n
         env = math.sin(math.pi * t)
-        perp = (
-            bow * env
-            + tilt * (t - 0.5)
-            + wob1_a * math.sin(wob1_f * math.pi * t + wob1_p) * env
-            + wob2_a * math.sin(wob2_f * math.pi * t + wob2_p) * env
-        )
+        perp = bow * env + tilt * (t - 0.5) + wob1_a * math.sin(wob1_f * math.pi * t + wob1_p) * env + wob2_a * math.sin(wob2_f * math.pi * t + wob2_p) * env
         px = x1 + sx * (1.0 - t) + (dx + ex) * t + nx * perp
         py = y1 + dy * t + ny * perp
         # Asymmetric real Apple Pencil pressure: firm landing -> rich body -> light flick lift-off
@@ -70,8 +66,11 @@ def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random
     return pts
 
 
-def synthesize_answer_box(x0: float, y0: float, x1: float, y1: float, rng: random.Random) -> List[List[Tuple[float, float, float]]]:
-    x0 -= 6.0; x1 += 6.0; y0 -= 5.0; y1 += 5.0
+def synthesize_answer_box(x0: float, y0: float, x1: float, y1: float, rng: random.Random) -> list[list[tuple[float, float, float]]]:
+    x0 -= 6.0
+    x1 += 6.0
+    y0 -= 5.0
+    y1 += 5.0
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
     out = []
     for i in range(4):
@@ -80,10 +79,10 @@ def synthesize_answer_box(x0: float, y0: float, x1: float, y1: float, rng: rando
     return out
 
 
-def sample_bezier_stroke_arclen(st: Dict[str, Any], n_samples: int = 16) -> Optional[List[Tuple[float, float, float]]]:
+def sample_bezier_stroke_arclen(st: dict[str, Any], n_samples: int = 16) -> list[tuple[float, float, float]] | None:
     """Sample a raw_bezier stroke into `n_samples` uniform arc-length (x, y, w) points."""
     ox, oy = float(st["ox"]), float(st["oy"])
-    dense: List[Tuple[float, float, float]] = []
+    dense: list[tuple[float, float, float]] = []
     cx, cy, cw = ox, oy, 1.0
     for seg in st.get("segs", []):
         op = seg[0]
@@ -98,8 +97,8 @@ def sample_bezier_stroke_arclen(st: Dict[str, Any], n_samples: int = 16) -> Opti
             for k in range(1, 7):
                 t = k / 6.0
                 u = 1.0 - t
-                px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
-                py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+                px = u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3
+                py = u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3
                 pw = cw + (w3 - cw) * t
                 dense.append((px, py, pw))
             cx, cy, cw = x3, y3, w3
@@ -134,8 +133,7 @@ def sample_bezier_stroke_arclen(st: Dict[str, Any], n_samples: int = 16) -> Opti
 def stroke_as_segs(st: dict) -> dict:
     if "pts" in st:
         p = st["pts"]
-        return {"ox": p[0][0], "oy": p[0][1],
-                "segs": [["M", 0.0, 0.0, 1.0]] + [["L", x - p[0][0], y - p[0][1], 1.0] for x, y, _ in p[1:]]}
+        return {"ox": p[0][0], "oy": p[0][1], "segs": [["M", 0.0, 0.0, 1.0]] + [["L", x - p[0][0], y - p[0][1], 1.0] for x, y, _ in p[1:]]}
     ox, oy, cmds = st["raw_bezier"]
     return {"ox": ox, "oy": oy, "segs": [list(c) for c in cmds]}
 
@@ -144,6 +142,6 @@ def stroke_pts(st: dict) -> np.ndarray:
     return sample_bezier_stroke_dense(stroke_as_segs(st), step_pt=0.5)[:, :2]
 
 
-def ink_bbox(strokes: List[dict]) -> Tuple[float, float, float, float]:
+def ink_bbox(strokes: list[dict]) -> tuple[float, float, float, float]:
     P = np.vstack([stroke_pts(st) for st in strokes])
     return float(P[:, 0].min()), float(P[:, 1].min()), float(P[:, 0].max()), float(P[:, 1].max())

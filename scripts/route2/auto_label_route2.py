@@ -10,6 +10,7 @@ Outputs:
   data/route2_seq/lines_labeled.jsonl (resumable)
   data/route2_seq/splits/{train,val,test}.jsonl (clean, junk-filtered ML splits!)
 """
+
 import argparse
 import base64
 import io
@@ -23,7 +24,6 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from typing import List, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -31,7 +31,7 @@ from PIL import Image, ImageDraw
 from notability_ai.paths import DATA
 
 
-def load_env_key(env_file: str, key_names: Tuple[str, ...]) -> str:
+def load_env_key(env_file: str, key_names: tuple[str, ...]) -> str:
     for kn in key_names:
         if os.environ.get(kn):
             return os.environ[kn]
@@ -83,7 +83,7 @@ def render_6d_line_image(seq_6d: np.ndarray, scale_y: float, target_w: int = 760
     return img
 
 
-def stack_line_batch(batch: List[Tuple[dict, np.ndarray]]) -> bytes:
+def stack_line_batch(batch: list[tuple[dict, np.ndarray]]) -> bytes:
     imgs = [render_6d_line_image(arr, rec["norm"]["scale_y"]) for rec, arr in batch]
     W = max(im.width for im in imgs) + 48
     H = sum(im.height + 10 for im in imgs) + 10
@@ -147,13 +147,20 @@ def _call_vision_json(backend: str, model: str, png_bytes: bytes, prompt: str, c
             out_p = Path(td) / "out.txt"
             img_p.write_bytes(png_bytes)
             cmd = [
-                "codex", "exec",
-                "-m", model,
-                "-c", 'model_reasoning_effort="low"',
-                "--ephemeral", "--skip-git-repo-check",
-                "-s", "read-only",
-                "-i", str(img_p),
-                "-o", str(out_p),
+                "codex",
+                "exec",
+                "-m",
+                model,
+                "-c",
+                'model_reasoning_effort="low"',
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "-i",
+                str(img_p),
+                "-o",
+                str(out_p),
                 prompt,
             ]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -162,6 +169,7 @@ def _call_vision_json(backend: str, model: str, png_bytes: bytes, prompt: str, c
             return out_p.read_text(encoding="utf-8")
     else:
         from google.genai import types
+
         resp = client.models.generate_content(
             model=model,
             contents=[types.Part.from_bytes(data=png_bytes, mime_type="image/png"), prompt],
@@ -173,11 +181,11 @@ def _call_vision_json(backend: str, model: str, png_bytes: bytes, prompt: str, c
 def label_batch(
     backend: str,
     model: str,
-    batch: List[Tuple[dict, np.ndarray]],
+    batch: list[tuple[dict, np.ndarray]],
     client=None,
     openai_key: str = "",
     max_retries: int = 5,
-) -> List[dict]:
+) -> list[dict]:
     png_bytes = stack_line_batch(batch)
     last_err = None
     for attempt in range(max_retries):
@@ -197,7 +205,7 @@ def label_batch(
             last_err = e
             es = str(e)
             if any(code in es for code in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "timed out")):
-                wait_s = _parse_retry_delay(es, 12.0 * (2 ** attempt))
+                wait_s = _parse_retry_delay(es, 12.0 * (2**attempt))
                 print(f"    [rate-limit/transient] retry {attempt + 1}/{max_retries} after {wait_s:.1f}s...", flush=True)
                 time.sleep(wait_s)
                 continue
@@ -208,7 +216,7 @@ def label_batch(
 def export_splits(labeled_path: Path, splits_dir: Path, seed: int = 42):
     splits_dir.mkdir(parents=True, exist_ok=True)
     clean = []
-    with open(labeled_path, "r", encoding="utf-8") as f:
+    with open(labeled_path, encoding="utf-8") as f:
         for line in f:
             if not line.strip():
                 continue
@@ -220,7 +228,7 @@ def export_splits(labeled_path: Path, splits_dir: Path, seed: int = 42):
     n = len(clean)
     n_train = int(n * 0.85)
     n_val = int(n * 0.10)
-    splits = {"train": clean[:n_train], "val": clean[n_train:n_train + n_val], "test": clean[n_train + n_val:]}
+    splits = {"train": clean[:n_train], "val": clean[n_train : n_train + n_val], "test": clean[n_train + n_val :]}
     for name, rows in splits.items():
         with open(splits_dir / f"{name}.jsonl", "w", encoding="utf-8") as outf:
             for r in rows:
@@ -243,6 +251,7 @@ def main():
     openai_key = ""
     if args.backend == "gemini":
         from google import genai
+
         client = genai.Client(api_key=load_gemini_key())
     elif args.backend == "openai":
         openai_key = load_openai_key()
@@ -258,7 +267,7 @@ def main():
                 done_ids.add(json.loads(line)["id"])
 
     pool = []
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         for line in f:
             rec = json.loads(line)
             if rec["id"] in done_ids or rec["id"] not in npz:
@@ -272,18 +281,20 @@ def main():
     rng = random.Random(args.seed)
     rng.shuffle(pool)
     target = pool[: args.batches * args.batch_size]
-    batches = [
-        [(r, npz[r["id"]]) for r in target[i:i + args.batch_size]]
-        for i in range(0, len(target), args.batch_size)
-    ]
-    print(f"Labeling {len(target)} Route 2 lines across {len(batches)} batches ({args.batch_size}/batch, interval={args.min_interval}s) using {args.model}...", flush=True)
+    batches = [[(r, npz[r["id"]]) for r in target[i : i + args.batch_size]] for i in range(0, len(target), args.batch_size)]
+    print(
+        f"Labeling {len(target)} Route 2 lines across {len(batches)} batches ({args.batch_size}/batch, interval={args.min_interval}s) using {args.model}...",
+        flush=True,
+    )
 
     kept = junk = errors = 0
     from concurrent.futures import ThreadPoolExecutor, as_completed
+
     workers = max(1, args.workers)
     with open(out_path, "a", encoding="utf-8") as outf:
         if workers == 1:
             last_call_ts = 0.0
+
             def _iter():
                 nonlocal last_call_ts
                 for bi, b in enumerate(batches, 1):
@@ -295,16 +306,19 @@ def main():
                         yield bi, label_batch(args.backend, args.model, b, client=client, openai_key=openai_key), None
                     except Exception as e:
                         yield bi, None, e
+
             results = _iter()
         else:
             ex = ThreadPoolExecutor(max_workers=workers)
             futs = {ex.submit(label_batch, args.backend, args.model, b, client, openai_key): bi for bi, b in enumerate(batches, 1)}
+
             def _iter2():
                 for f in as_completed(futs):
                     try:
                         yield futs[f], f.result(), None
                     except Exception as e:
                         yield futs[f], None, e
+
             results = _iter2()
         for n, (bi, rows, err) in enumerate(results, 1):
             if err is not None:

@@ -1,9 +1,10 @@
 """Shared bank wrapper and vector-PDF drawing for the benchmark runners."""
+
 from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import fitz
 
@@ -12,17 +13,65 @@ from notability_ai.route1_bank import LosslessPersonalBank
 from notability_ai.symbols import SYMBOL_NAME_MAP
 
 NATIVE_HANDLED = {
-    "‖", "∬", "∮", "ħ", "\u20d7", "∏", "†", "∧", "⌣", "…", "⋯", "⋱", "⋮", "\ue0f0",
-    ";", "¯", "˙", "¨", "^", "~", "}", "'", ",", ".", "·", "ρ", "η", "ψ",
-    "Π", "Θ", "℘", "δ", "⊗", "⊕", "≪", "≫", "≻", "≺", "⪰", "⪯", "∖", "⇔",
-    "□", "∴", "∵", "≅", "≃", "⊆", "∅", "∘", "⋆", "ℒ",
+    "‖",
+    "∬",
+    "∮",
+    "ħ",
+    "\u20d7",
+    "∏",
+    "†",
+    "∧",
+    "⌣",
+    "…",
+    "⋯",
+    "⋱",
+    "⋮",
+    "\ue0f0",
+    ";",
+    "¯",
+    "˙",
+    "¨",
+    "^",
+    "~",
+    "}",
+    "'",
+    ",",
+    ".",
+    "·",
+    "ρ",
+    "η",
+    "ψ",
+    "Π",
+    "Θ",
+    "℘",
+    "δ",
+    "⊗",
+    "⊕",
+    "≪",
+    "≫",
+    "≻",
+    "≺",
+    "⪰",
+    "⪯",
+    "∖",
+    "⇔",
+    "□",
+    "∴",
+    "∵",
+    "≅",
+    "≃",
+    "⊆",
+    "∅",
+    "∘",
+    "⋆",
+    "ℒ",
 }
 
 
 CARD_SEED = 20261209
 
 
-def new_bank() -> "InstrumentedBank":
+def new_bank() -> InstrumentedBank:
     return InstrumentedBank(str(CARD), seed=CARD_SEED)
 
 
@@ -33,26 +82,21 @@ def save_pdf(doc: fitz.Document, path: Path) -> None:
 class InstrumentedBank(LosslessPersonalBank):
     def __init__(self, card_path: str, seed: int = 20261209):
         super().__init__(card_path, seed=seed)
-        self.current_fallbacks: List[str] = []
+        self.current_fallbacks: list[str] = []
 
     def make_glyph_placer(self, base_width: float = 0.56, scale_clamp=(0.14, 1.45), page_idx: int = 0):
         inner = super().make_glyph_placer(base_width=base_width, scale_clamp=scale_clamp, page_idx=page_idx)
 
         def _wrapped(sym: str, gx: float, g_base_y: float, fs: float, adv: float, ymax: float, ymin: float, line_slope: float):
             key = SYMBOL_NAME_MAP.get(sym, sym)
-            if (
-                key not in self.bank
-                and key.lower() not in self.bank
-                and key.upper() not in self.bank
-                and key not in NATIVE_HANDLED
-            ):
+            if key not in self.bank and key.lower() not in self.bank and key.upper() not in self.bank and key not in NATIVE_HANDLED:
                 self.current_fallbacks.append(key)
             return inner(sym, gx, g_base_y, fs, adv, ymax, ymin, line_slope)
 
         return _wrapped
 
 
-def scale_and_center_strokes(strokes: List[Dict[str, Any]], bb, target_rect: fitz.Rect):
+def scale_and_center_strokes(strokes: list[dict[str, Any]], bb, target_rect: fitz.Rect):
     """Scale strokes uniformly to fill target_rect cleanly (full-bleed, capped max zoom so small eqs don't explode)."""
     bx0, by0, bx1, by1 = bb
     bw = max(1.0, bx1 - bx0)
@@ -70,21 +114,26 @@ def scale_and_center_strokes(strokes: List[Dict[str, Any]], bb, target_rect: fit
             nox = dst_x0 + (ox - bx0) * sf
             noy = dst_y0 + (oy - by0) * sf
             ncmds = [
-                ("M", c[1] * sf, c[2] * sf, c[3]) if c[0] == "M"
-                else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7]) if c[0] == "C"
+                ("M", c[1] * sf, c[2] * sf, c[3])
+                if c[0] == "M"
+                else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7])
+                if c[0] == "C"
                 else ("L", c[1] * sf, c[2] * sf, c[3])
                 for c in cmds
             ]
             out.append({**st, "width": w, "raw_bezier": (nox, noy, ncmds)})
         else:
-            out.append({
-                **st, "width": w,
-                "pts": [(dst_x0 + (x - bx0) * sf, dst_y0 + (y - by0) * sf, pw) for x, y, pw in st["pts"]],
-            })
+            out.append(
+                {
+                    **st,
+                    "width": w,
+                    "pts": [(dst_x0 + (x - bx0) * sf, dst_y0 + (y - by0) * sf, pw) for x, y, pw in st["pts"]],
+                }
+            )
     return out, sf
 
 
-def sample_stroke_for_ribbon(st: Dict[str, Any]) -> List[tuple]:
+def sample_stroke_for_ribbon(st: dict[str, Any]) -> list[tuple]:
     """Sample a stroke (raw_bezier or pts) into dense (x, y, half_width) points reflecting true Apple Pencil pressure!"""
     base_w = max(0.32, float(st.get("width", 0.56)) * 0.85)
     pts = []
@@ -105,8 +154,8 @@ def sample_stroke_for_ribbon(st: Dict[str, Any]) -> List[tuple]:
                 for k in range(1, 5):
                     t = k / 4.0
                     u = 1.0 - t
-                    px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
-                    py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+                    px = u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3
+                    py = u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3
                     pw = cw + (w3 - cw) * t
                     pts.append((px, py, base_w * pw))
                 cx, cy, cw = x3, y3, w3
@@ -122,7 +171,7 @@ def sample_stroke_for_ribbon(st: Dict[str, Any]) -> List[tuple]:
     return pts
 
 
-def draw_strokes_vector_pdf(page: fitz.Page, strokes: List[Dict[str, Any]], ink_color=(0.05, 0.07, 0.13)):
+def draw_strokes_vector_pdf(page: fitz.Page, strokes: list[dict[str, Any]], ink_color=(0.05, 0.07, 0.13)):
     """Render every stroke as a true variable-width filled polygon ribbon reflecting Apple Pencil pressure!"""
     shape = page.new_shape()
     for st in strokes:

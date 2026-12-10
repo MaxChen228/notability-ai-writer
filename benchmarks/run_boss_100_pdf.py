@@ -10,6 +10,7 @@ Outputs:
   - outputs/Boss_100_Benchmark.pdf       (exactly 100 pages, full vector)
   - outputs/Boss_100_Diagnostics.json    (parse errors, fallback symbols, stroke counts)
 """
+
 import json
 import random
 import subprocess
@@ -18,7 +19,7 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import fitz
 
@@ -27,17 +28,17 @@ from notability_ai.paths import OUTPUTS, ROOT
 sys.path.insert(0, str(ROOT))  # the benchmarks package lives at the repo root
 
 from benchmarks.boss_100_suite import BOSS_100  # noqa: E402
-from notability_ai.tex_box_engine import layout_latex_line_texbox  # noqa: E402
 from benchmarks.common import (  # noqa: E402
     CARD_SEED,
     draw_strokes_vector_pdf,
-    scale_and_center_strokes,
     new_bank,
     save_pdf,
+    scale_and_center_strokes,
 )
+from notability_ai.tex_box_engine import layout_latex_line_texbox  # noqa: E402
 
 
-def compile_latex_reference_pdf(items: List[tuple], workdir: Path) -> Path:
+def compile_latex_reference_pdf(items: list[tuple], workdir: Path) -> Path:
     """Compile all 100 equations in ONE pdflatex pass into a 100-page tight-cropped vector PDF."""
     tex_lines = [
         r"\documentclass[border=4pt,multi=eqbox]{standalone}",
@@ -64,7 +65,6 @@ def compile_latex_reference_pdf(items: List[tuple], workdir: Path) -> Path:
     if proc.returncode != 0 or not ref_pdf.exists():
         raise RuntimeError(f"pdflatex failed (rc={proc.returncode}):\n{proc.stdout[-1500:]}\n{proc.stderr[-500:]}")
     return ref_pdf
-
 
 
 def main():
@@ -98,7 +98,7 @@ def main():
             page = doc.new_page(width=PAGE_W, height=PAGE_H)
             bank.current_fallbacks = []
 
-            rec: Dict[str, Any] = {
+            rec: dict[str, Any] = {
                 "id": idx + 1,
                 "domain": domain,
                 "title": title,
@@ -122,8 +122,15 @@ def main():
             try:
                 # Render unconstrained width first (max_width=3000) so we scale cleanly to full-bleed hw_rect!
                 sts, bb, _ = layout_latex_line_texbox(
-                    latex=tex, start_x=0.0, baseline_y=0.0, bank=bank, rng=rng,
-                    fontsize=14.0, max_width=3000.0, box_final=False, page_idx=idx,
+                    latex=tex,
+                    start_x=0.0,
+                    baseline_y=0.0,
+                    bank=bank,
+                    rng=rng,
+                    fontsize=14.0,
+                    max_width=3000.0,
+                    box_final=False,
+                    page_idx=idx,
                 )
                 scaled_sts, sf = scale_and_center_strokes(sts, bb, hw_rect)
                 draw_strokes_vector_pdf(page, scaled_sts)
@@ -153,7 +160,9 @@ def main():
                 page.insert_textbox(
                     fitz.Rect(34, 68, PAGE_W - 34, 294),
                     f"PARSE ERROR:\n{err_msg}\n\nRAW LATEX:\n{tex}",
-                    fontsize=8.5, fontname="cour", color=(0.55, 0.08, 0.08),
+                    fontsize=8.5,
+                    fontname="cour",
+                    color=(0.55, 0.08, 0.08),
                 )
 
             # Render BOTTOM HALF: Standard Publication LaTeX (exact vector fit to tex_rect)

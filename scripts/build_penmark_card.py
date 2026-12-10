@@ -14,18 +14,18 @@ Zero manual template writing needed:
   Phase 3 (Output): Writes `data/penmark_card/personal_card.json` (lossless raw Bezier + calibrated
       height/baseline stats) AND renders `personal_card_sheet.png` for instant visual inspection!
 """
+
 import argparse
 import base64
-from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import json
 import os
 import random
 import time
 import urllib.request
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 from PIL import Image, ImageDraw
 
@@ -41,13 +41,31 @@ CORE_SYMBOLS = (
 )
 
 LATEX_HINTS = {
-    "∑": r"\sum", "∫": r"\int", "∞": r"\infty", "√": r"\sqrt",
-    "⇒": r"\Rightarrow", "→": r"\to", "≤": r"\le", "≥": r"\ge",
-    "≠": r"\ne", "±": r"\pm", "·": r"\cdot",
-    "π": r"\pi", "θ": r"\theta", "α": r"\alpha", "β": r"\beta",
-    "γ": r"\gamma", "λ": r"\lambda", "μ": r"\mu", "ω": r"\omega",
-    "Δ": r"\Delta", "∂": r"\partial", "∇": r"\nabla",
-    "σ": r"\sigma", "φ": r"\phi", "ε": r"\epsilon",
+    "∑": r"\sum",
+    "∫": r"\int",
+    "∞": r"\infty",
+    "√": r"\sqrt",
+    "⇒": r"\Rightarrow",
+    "→": r"\to",
+    "≤": r"\le",
+    "≥": r"\ge",
+    "≠": r"\ne",
+    "±": r"\pm",
+    "·": r"\cdot",
+    "π": r"\pi",
+    "θ": r"\theta",
+    "α": r"\alpha",
+    "β": r"\beta",
+    "γ": r"\gamma",
+    "λ": r"\lambda",
+    "μ": r"\mu",
+    "ω": r"\omega",
+    "Δ": r"\Delta",
+    "∂": r"\partial",
+    "∇": r"\nabla",
+    "σ": r"\sigma",
+    "φ": r"\phi",
+    "ε": r"\epsilon",
 }
 
 
@@ -69,13 +87,15 @@ def call_openai_vision_json(api_key: str, model: str, png_bytes: bytes, prompt: 
     payload = {
         "model": model,
         "response_format": {"type": "json_object"},
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            ],
-        }],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            }
+        ],
     }
     data = json.dumps(payload).encode("utf-8")
     last_err = None
@@ -98,8 +118,7 @@ def call_openai_vision_json(api_key: str, model: str, png_bytes: bytes, prompt: 
     raise last_err
 
 
-def draw_glyph_in_box(draw: ImageDraw.ImageDraw, item: dict, ox_c: int, oy_c: int, cw: int, ch: int,
-                      fixed_scale: float = 0.0, color=(0, 0, 0)):
+def draw_glyph_in_box(draw: ImageDraw.ImageDraw, item: dict, ox_c: int, oy_c: int, cw: int, ch: int, fixed_scale: float = 0.0, color=(0, 0, 0)):
     x0, y0, x1, y1 = item["bb"]
     bw, bh = max(1.0, x1 - x0), max(1.0, y1 - y0)
     if fixed_scale > 0:
@@ -128,20 +147,22 @@ def draw_glyph_in_box(draw: ImageDraw.ImageDraw, item: dict, ox_c: int, oy_c: in
                 w0, w1 = cur_w, (seg[7] if 0.2 < seg[7] < 5.0 else 1.2)
                 prev = p0
                 for step in range(1, 7):
-                    t = step / 6.0; mt = 1.0 - t
-                    px = mt**3*p0[0] + 3*mt**2*t*p1[0] + 3*mt*t**2*p2[0] + t**3*p3[0]
-                    py = mt**3*p0[1] + 3*mt**2*t*p1[1] + 3*mt*t**2*p2[1] + t**3*p3[1]
+                    t = step / 6.0
+                    mt = 1.0 - t
+                    px = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+                    py = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
                     rad = max(0.7, sw * 0.5 * (w0 * mt + w1 * t))
                     draw.line([prev, (px, py)], fill=color, width=max(1, int(round(rad * 2))))
                     prev = (px, py)
-                cur = p3; cur_w = w1
+                cur = p3
+                cur_w = w1
             elif cmd == "L" and cur is not None:
                 p1 = (cx + (sox + seg[1] - mx) * sc, cy + (soy + seg[2] - my) * sc)
                 draw.line([cur, p1], fill=color, width=max(1, int(round(sw))))
                 cur = p1
 
 
-def render_grid(items: List[dict], cols: int, rows: int, cw: int = 92, ch: int = 96, fixed_scale: float = 0.0) -> bytes:
+def render_grid(items: list[dict], cols: int, rows: int, cw: int = 92, ch: int = 96, fixed_scale: float = 0.0) -> bytes:
     img = Image.new("RGB", (cols * cw, rows * ch), (255, 255, 255))
     draw = ImageDraw.Draw(img)
     for k, item in enumerate(items):
@@ -155,7 +176,7 @@ def render_grid(items: List[dict], cols: int, rows: int, cw: int = 92, ch: int =
     return buf.getvalue()
 
 
-def targeted_mine_scarce(api_key: str, model: str, bank_path: Path, scarce: List[str], max_sheets: int = 25, workers: int = 8):
+def targeted_mine_scarce(api_key: str, model: str, bank_path: Path, scarce: list[str], max_sheets: int = 25, workers: int = 8):
     if not scarce:
         return
     print(f"Phase 1: Targeted mining for {len(scarce)} scarce symbols: {scarce}", flush=True)
@@ -196,7 +217,7 @@ def targeted_mine_scarce(api_key: str, model: str, bank_path: Path, scarce: List
 
     random.Random(123).shuffle(pool)
     per_sheet = 60
-    batches = [pool[i:i + per_sheet] for i in range(0, min(len(pool), max_sheets * per_sheet), per_sheet)]
+    batches = [pool[i : i + per_sheet] for i in range(0, min(len(pool), max_sheets * per_sheet), per_sheet)]
     print(f"  Labeling {sum(len(b) for b in batches)} targeted candidates across {len(batches)} sheets...", flush=True)
 
     mine_prompt = """You are labeling handwritten math/English single-character glyphs from a 10x6 numbered grid (cells 0..59, blue index top-left).
@@ -225,9 +246,10 @@ Return ONLY valid JSON mapping "0".."59" to string or null."""
     print(f"  Phase 1 added {added} targeted labeled glyphs!", flush=True)
 
 
-def curate_symbol(api_key: str, model: str, sym: str, cands: List[dict], top_k: int = 5) -> Tuple[str, List[dict]]:
+def curate_symbol(api_key: str, model: str, sym: str, cands: list[dict], top_k: int = 5) -> tuple[str, list[dict]]:
     if not cands:
         return sym, []
+
     # Deduplicate and prefer clean university-note stroke widths (~0.45..1.05 pt)
     def width_score(rec):
         ws = [s.get("width", 0.6) for s in rec["strokes"]]
@@ -245,7 +267,7 @@ def curate_symbol(api_key: str, model: str, sym: str, cands: List[dict], top_k: 
 
     prompt = f"""You are a strict typography art director curating a personal handwriting font card (like Penmark).
 Target symbol: {json.dumps(sym, ensure_ascii=False)}
-The image shows {len(pool)} candidate handwritten samples (numbered 0..{len(pool)-1} in blue), all drawn at the SAME physical scale.
+The image shows {len(pool)} candidate handwritten samples (numbered 0..{len(pool) - 1} in blue), all drawn at the SAME physical scale.
 Select up to {top_k} indices that:
 1. Are 100% UNAMBIGUOUSLY the exact symbol {json.dumps(sym, ensure_ascii=False)} (strictly REJECT any mislabeled lookalikes, e.g. reject 'D' if target is '0', reject '7' if target is '2', reject wrong case!).
 2. Are neat, crisp, well-formed, and stylistically consistent with each other in size, slant, and stroke weight.
@@ -266,7 +288,7 @@ Return ONLY valid JSON: {{"selected": [int, ...]}} ordered from BEST to GOOD (em
     return sym, chosen
 
 
-def render_card_sheet(card: Dict[str, List[dict]], out_png: Path):
+def render_card_sheet(card: dict[str, list[dict]], out_png: Path):
     syms = [s for s in CORE_SYMBOLS if card.get(s)]
     cols = 10
     rows = (len(syms) + cols - 1) // cols
@@ -312,7 +334,7 @@ def main():
         targeted_mine_scarce(api_key, args.model, bank_path, scarce, max_sheets=args.mine_sheets, workers=args.workers)
 
     # Reload full bank grouped by symbol
-    by_sym: Dict[str, List[dict]] = defaultdict(list)
+    by_sym: dict[str, list[dict]] = defaultdict(list)
     seen_ids = set()
     for l in open(bank_path, encoding="utf-8"):
         if not l.strip():
@@ -326,7 +348,7 @@ def main():
             by_sym[lbl].append(rec)
 
     print(f"Phase 2: Art-director visual curation of {len(CORE_SYMBOLS)} core symbols with {args.model}...", flush=True)
-    card: Dict[str, List[dict]] = {}
+    card: dict[str, list[dict]] = {}
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = {ex.submit(curate_symbol, api_key, args.model, sym, by_sym[sym], args.top_k): sym for sym in CORE_SYMBOLS if by_sym[sym]}
         done = 0
@@ -357,7 +379,9 @@ def main():
     out_png = out_dir / "personal_card_sheet.png"
     render_card_sheet(card, out_png)
     missing = [s for s in CORE_SYMBOLS if not card.get(s)]
-    print(f"DONE! Curated {len(card)}/{len(CORE_SYMBOLS)} symbols ({sum(len(v) for v in card.values())} museum-grade Bezier variants), median_x_h={med_x_h:.2f}")
+    print(
+        f"DONE! Curated {len(card)}/{len(CORE_SYMBOLS)} symbols ({sum(len(v) for v in card.values())} museum-grade Bezier variants), median_x_h={med_x_h:.2f}"
+    )
     print(f"Missing ({len(missing)}): {missing}")
     print(f"Card JSON -> {out_json}")
     print(f"Visual Sheet -> {out_png}")

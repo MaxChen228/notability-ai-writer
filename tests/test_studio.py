@@ -1,4 +1,5 @@
 """Studio tests: live document (write/overflow/erase/upload/export) and a session driven by a scripted model."""
+
 import json
 import threading
 from pathlib import Path
@@ -99,6 +100,7 @@ def test_session(tmp_path):
     st.upload("q.pdf", _pdf(tmp_path / "q.pdf"))
     q = st.subscribe()
     assert q.get_nowait()["type"] == "state"
+
     def decline():  # the user clicks "no" once the question shows up
         for _ in range(1200):
             if st._pending:

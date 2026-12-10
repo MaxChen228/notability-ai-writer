@@ -8,7 +8,7 @@ Dual-route AI handwriting synthesis & Notability `.ntb` automation system.
 3. **2D Math & Text Layout** (`pdf_layout.py`): `StixFonts` 2D box-tree + humanization jitter + collision-free horizontal sweep + right-margin auto-fit guard.
 4. **Dual Pluggable Stroke Backends**:
    - **Route 1 (`route1_bank.py` / lossless personal bank)**: Directly applies lossless affine transforms to the user's real Notability cubic Bézier control points & Apple Pencil pressure curves (zero resampling, zero GPU).
-   - **Route 2 (`route2_trajectories.py` / online generative AI)**: Standard 6D (`[dx, dy, pressure, p_down, p_up, p_eos]`) and 5D DiffInk/IAM-OnDB trajectory dataset + Savitzky-Golay smoothing + Schneider error-bounded cubic Bézier fitter back to Notability `Type 15`.
+   - **Route 2 (`src/notability_ai/route2/` / online generative AI)**: Standard 6D (`[dx, dy, pressure, p_down, p_up, p_eos]`) and 5D DiffInk/IAM-OnDB trajectory dataset + Savitzky-Golay smoothing + Schneider error-bounded cubic Bézier fitter back to Notability `Type 15`.
 5. **Native `.ntb` Packager** (`ntb_codec.py`): Verified importable & editable in **both Mac Desktop & iPad Notability** (`ZIP_STORED`, `version`, `noteBundle`, `assets/<sha512>.pdf`, `manifest.json`, `thumbnail.png`).
 
 ## Common Commands
@@ -22,10 +22,18 @@ bash scripts/sync_notes.sh
 # 2. Rebuild Master Corpus + Route 1 Glyph Bank + Route 2 6D Trajectories
 uv run python scripts/run_ingest.py
 
-# 3. Verify full pipeline tests
-nbw verify   # tests + Boss-100 + Paper-3
+# 3. Tests (pytest; golden render hashes in tests/golden/)
+uv run pytest
+# Intentional behaviour change only: regenerate golden hashes
+NBW_UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py
 
-# 4. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
+# 4. Full verification: lint + tests + Boss-100 + Paper-3
+nbw verify
+uv run ruff check src tests benchmarks scripts && uv run ruff format --check src tests benchmarks scripts
+# Install git pre-commit hook (ruff check + format check)
+bash scripts/install_hooks.sh
+
+# 5. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
 notability --help
 # First-time login (with Chrome signed into notability.com/app):
 # notability account login

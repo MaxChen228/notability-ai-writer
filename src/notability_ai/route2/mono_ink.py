@@ -7,8 +7,8 @@ alignment even on small ~6.5k-line personal datasets!) with:
   - Native 6D Apple Pencil trajectory modeling [dx, dy, pressure_w, p_down, p_up, p_eos]
   - Zero-shot style priming from any real user line + automatic cursor-based stopping.
 """
+
 import math
-from typing import Optional, Tuple
 
 import numpy as np
 import torch
@@ -41,7 +41,7 @@ class MonoInkMDN(nn.Module):
         self.lstm1 = nn.LSTMCell(6 + d_txt, d_hid)
         self.attn_proj = nn.Linear(d_hid, 3 * k_attn)
         # Initialize kappa step bias slightly negative so initial cursor advances ~0.08 tokens/step
-        nn.init.constant_(self.attn_proj.bias[2 * k_attn:], -2.5)
+        nn.init.constant_(self.attn_proj.bias[2 * k_attn :], -2.5)
 
         self.lstm2 = nn.LSTMCell(6 + d_txt + d_hid, d_hid)
         self.lstm3 = nn.LSTMCell(6 + d_txt + d_hid, d_hid)
@@ -51,7 +51,7 @@ class MonoInkMDN(nn.Module):
         # Output head: K_mix * 6 (pi, mux, muy, lsx, lsy, rho) + 2 (w_mu, w_ls) + 3 (pen logits)
         self.head = nn.Linear(d_hid, k_mix * 6 + 2 + 3)
 
-    def encode_text(self, text_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def encode_text(self, text_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         h = self.tok_emb(text_ids)
         c, _ = self.txt_gru(h)
         c = self.txt_norm(c + h)
@@ -70,7 +70,7 @@ class MonoInkMDN(nn.Module):
 
         # phi: [B, U]
         diff = kappa.unsqueeze(-1) - u_grid  # [B, K, U]
-        phi = (alpha.unsqueeze(-1) * torch.exp(-beta.unsqueeze(-1) * (diff ** 2))).sum(dim=1)
+        phi = (alpha.unsqueeze(-1) * torch.exp(-beta.unsqueeze(-1) * (diff**2))).sum(dim=1)
         phi = phi * c_mask
         w_t = torch.bmm(phi.unsqueeze(1), c).squeeze(1)  # [B, d_txt]
 
@@ -85,7 +85,7 @@ class MonoInkMDN(nn.Module):
         k0 = torch.zeros(B, self.k_attn, device=dev)
         return ((z_h(), z_h()), (z_h(), z_h()), (z_h(), z_h()), w0, k0)
 
-    def forward(self, y: torch.Tensor, text_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, y: torch.Tensor, text_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Teacher-forced forward over y [B, T, 6]. Returns (head_out [B, T, D_out], last_kappa [B, K])."""
         B, T, _ = y.shape
         dev = y.device
@@ -106,11 +106,11 @@ class MonoInkMDN(nn.Module):
     def split_head(self, o: torch.Tensor):
         K = self.k_mix
         pi = o[..., :K]
-        mx, my = o[..., K:2 * K], o[..., 2 * K:3 * K]
-        lsx, lsy = o[..., 3 * K:4 * K].clamp(-5.5, 2.0), o[..., 4 * K:5 * K].clamp(-5.5, 2.0)
-        rho = torch.tanh(o[..., 5 * K:6 * K]) * 0.95
+        mx, my = o[..., K : 2 * K], o[..., 2 * K : 3 * K]
+        lsx, lsy = o[..., 3 * K : 4 * K].clamp(-5.5, 2.0), o[..., 4 * K : 5 * K].clamp(-5.5, 2.0)
+        rho = torch.tanh(o[..., 5 * K : 6 * K]) * 0.95
         wm, wls = o[..., 6 * K], o[..., 6 * K + 1].clamp(-4.0, 1.0)
-        pen = o[..., 6 * K + 2:]
+        pen = o[..., 6 * K + 2 :]
         return pi, mx, my, lsx, lsy, rho, wm, wls, pen
 
     def loss(self, o: torch.Tensor, y: torch.Tensor, pen_t: torch.Tensor, valid: torch.Tensor):
@@ -118,8 +118,8 @@ class MonoInkMDN(nn.Module):
         dx, dy = y[..., 0:1], y[..., 1:2]
         zx = (dx - mx) / lsx.exp()
         zy = (dy - my) / lsy.exp()
-        om = 1.0 - rho ** 2
-        lp = -(zx ** 2 - 2 * rho * zx * zy + zy ** 2) / (2 * om) - lsx - lsy - 0.5 * torch.log(om) - math.log(2 * math.pi)
+        om = 1.0 - rho**2
+        lp = -(zx**2 - 2 * rho * zx * zy + zy**2) / (2 * om) - lsx - lsy - 0.5 * torch.log(om) - math.log(2 * math.pi)
         nll = -torch.logsumexp(F.log_softmax(pi, -1) + lp, -1)
 
         w_t = y[..., 2]
@@ -133,9 +133,9 @@ class MonoInkMDN(nn.Module):
     @torch.no_grad()
     def sample(
         self,
-        text_ids: torch.Tensor,            # [1, U]
-        prime_seq: Optional[torch.Tensor] = None,  # [1, T_p, 6] optional style primer (matching prefix of text_ids)
-        bias: float = 1.5,                 # Graves sampling bias: higher = cleaner/neater handwriting!
+        text_ids: torch.Tensor,  # [1, U]
+        prime_seq: torch.Tensor | None = None,  # [1, T_p, 6] optional style primer (matching prefix of text_ids)
+        bias: float = 1.5,  # Graves sampling bias: higher = cleaner/neater handwriting!
         max_steps: int = 850,
         seed: int = 0,
     ) -> np.ndarray:

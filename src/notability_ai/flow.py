@@ -17,13 +17,14 @@ Plan schema (JSON; relative paths resolve against the plan file's directory):
 }
 Lines that do not fit a region spill onto inserted blank pages headed "(<label> cont.)".
 """
+
 from __future__ import annotations
 
 import json
 import random
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import fitz
 from PIL import Image, ImageDraw
@@ -43,7 +44,7 @@ SHRINK_WARN = 0.92
 _STRIP = [(re.compile(r"(?:\\ )*\\#"), r"\#")]
 
 
-def _abs(base: Path, p: Optional[str]) -> Optional[str]:
+def _abs(base: Path, p: str | None) -> str | None:
     if not p:
         return p
     q = Path(p).expanduser()
@@ -62,7 +63,7 @@ def draw_grid(page) -> None:
         y += 36.0
 
 
-def _compose_pdf(compose: List[dict], grid: bool):
+def _compose_pdf(compose: list[dict], grid: bool):
     doc = fitz.open()
     bottoms = []
     for pg in compose:
@@ -104,9 +105,9 @@ class Builder:
         self.layout = _load_layout(plan.get("layout", False), base)
         if self.layout is not None:
             self.layout.variability = float(plan.get("layout_variability", DEFAULT_VARIABILITY))
-        self.warn: Dict[str, Any] = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
+        self.warn: dict[str, Any] = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
 
-    def line(self, spec, label: str, idx: int, x0, x1, base_y, page_idx) -> Tuple[list, tuple, float]:
+    def line(self, spec, label: str, idx: int, x0, x1, base_y, page_idx) -> tuple[list, tuple, float]:
         if isinstance(spec, str):
             spec = {"t": spec}
         fs = float(spec.get("fs", self.fs0))
@@ -123,9 +124,17 @@ class Builder:
         stats: dict = {}
         try:
             sts, bb, _ = layout_latex_line_texbox(
-                latex=tex, start_x=x0 + 6.0 + indent, baseline_y=base_y, bank=self.bank, rng=self.rng,
-                fontsize=fs, max_width=(x1 - x0) - 12.0 - indent, box_final=bool(spec.get("box", False)),
-                page_idx=page_idx, stats=stats, layout=self.layout,
+                latex=tex,
+                start_x=x0 + 6.0 + indent,
+                baseline_y=base_y,
+                bank=self.bank,
+                rng=self.rng,
+                fontsize=fs,
+                max_width=(x1 - x0) - 12.0 - indent,
+                box_final=bool(spec.get("box", False)),
+                page_idx=page_idx,
+                stats=stats,
+                layout=self.layout,
             )
         except Exception as e:  # surface the offending line instead of a stack trace
             raise ValueError(f"[{label} line {idx}] {type(e).__name__}: {str(e).splitlines()[0][:160]} :: {spec['t']}") from None
@@ -133,7 +142,7 @@ class Builder:
             self.warn["shrunk"].append(f"{label}#{idx}:x{stats['scale']:.2f}")
         return sts, bb, fs
 
-    def fill(self, items: List[Tuple[str, int, Any]], region, page_idx, out: list, force_first: bool = False) -> List[Tuple[str, int, Any]]:
+    def fill(self, items: list[tuple[str, int, Any]], region, page_idx, out: list, force_first: bool = False) -> list[tuple[str, int, Any]]:
         """Lay items top-down into region; return the ones that did not fit."""
         x0, y0, x1, y1 = region
         prev_bottom, cur_y = y0, y0 + 18.0
@@ -155,7 +164,7 @@ class Builder:
         return rem
 
 
-def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> Dict[str, Any]:
+def build(plan_path: str, out: str | None = None, previews: bool = True) -> dict[str, Any]:
     plan_file = Path(plan_path).expanduser().resolve()
     base = plan_file.parent
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
@@ -173,7 +182,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
     elif plan.get("src_pdf"):
         src = fitz.open(_abs(base, plan["src_pdf"]))
     else:
-        raise ValueError("plan needs `src_pdf` (worksheet) or `compose` (pages from images; [{\"images\": []}] = blank page)")
+        raise ValueError('plan needs `src_pdf` (worksheet) or `compose` (pages from images; [{"images": []}] = blank page)')
     bad = [f.get("label", i) for i, f in enumerate(flows) if not 0 <= int(f["page"]) < len(src)]
     if bad:
         raise ValueError(f"flow page out of range (pages are 0-based, document has {len(src)}): {bad}")
@@ -181,23 +190,22 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
     for rd in plan.get("redact", []):
         pg = src[rd["page"]]
         pg.add_redact_annot(fitz.Rect(*rd["rect"]), fill=(1, 1, 1))
-        pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
-                            text=fitz.PDF_REDACT_TEXT_REMOVE)
+        pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED, text=fitz.PDF_REDACT_TEXT_REMOVE)
     for ov in plan.get("overlay", []):
         od = fitz.open(_abs(base, ov["from_pdf"]))
         r = fitz.Rect(*ov["rect"])
         src[ov["page"]].show_pdf_page(r, od, ov["from_page"], clip=r)
 
-    by_page: Dict[int, List[dict]] = {}
+    by_page: dict[int, list[dict]] = {}
     for f in flows:
         by_page.setdefault(f["page"], []).append(f)
 
-    out_pages: List[tuple] = []
-    strokes: Dict[int, list] = {}
+    out_pages: list[tuple] = []
+    strokes: dict[int, list] = {}
     for sp in range(len(src)):
         out_pages.append(("src", sp))
         cur = len(out_pages) - 1
-        pending: List[Tuple[str, List]] = []
+        pending: list[tuple[str, list]] = []
         for f in by_page.get(sp, []):
             label = f.get("label", "")
             items = [(label, i, s) for i, s in enumerate(f["lines"])]
@@ -213,7 +221,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
                 head = [(label, -1, {"t": r"\text{(" + label + r" cont.)}", "fs": b.fs0 * 0.9})] if label else []
                 items += head + rem
             rem = b.fill(items, BLANK_REGION, cur, strokes.setdefault(cur, []), force_first=True)
-            nxt: Dict[str, list] = {}
+            nxt: dict[str, list] = {}
             for it in rem:
                 if it[1] >= 0:
                     nxt.setdefault(it[0], []).append(it)
@@ -237,7 +245,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
             s["page"] = pi
         all_strokes.extend(sts)
     info = write_ntb(str(out_ntb), str(bg_pdf), plan["title"], all_strokes)
-    res: Dict[str, Any] = {"ntb": str(out_ntb), "pages": len(out_pages), "strokes": info["num_strokes"]}
+    res: dict[str, Any] = {"ntb": str(out_ntb), "pages": len(out_pages), "strokes": info["num_strokes"]}
     if previews:
         pdir = out_ntb.with_suffix("")
         pdir.mkdir(exist_ok=True)
@@ -255,7 +263,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
     return res
 
 
-def contact_sheet(pngs: List[Path], out: Path, cols: int = 3, thumb_w: int = 560) -> Path:
+def contact_sheet(pngs: list[Path], out: Path, cols: int = 3, thumb_w: int = 560) -> Path:
     """Tile page previews into one image so a whole document is reviewed in a single read."""
     ims = [Image.open(p).convert("RGB") for p in pngs]
     th = int(thumb_w * ims[0].height / ims[0].width)

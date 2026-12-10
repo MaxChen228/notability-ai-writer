@@ -5,6 +5,7 @@ and a timestamp. The whole store is rendered into the system prompt at session s
 preferences, adaptation results, recurring corrections); the model edits it through the remember/forget tools.
 Short-term memory is the conversation itself (loop.py); the full record of a run is its trace (trace.py).
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -12,8 +13,9 @@ import fcntl
 import json
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any
 
 MAX_PROMPT_CHARS = 4000
 
@@ -21,9 +23,9 @@ MAX_PROMPT_CHARS = 4000
 class MemoryStore:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.entries: Dict[str, Dict[str, Any]] = self._read()
+        self.entries: dict[str, dict[str, Any]] = self._read()
 
-    def _read(self) -> Dict[str, Dict[str, Any]]:
+    def _read(self) -> dict[str, dict[str, Any]]:
         if not self.path.exists():
             return {}
         try:
@@ -47,7 +49,7 @@ class MemoryStore:
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
 
-    def remember(self, key: str, value: Any, source: str = "") -> Dict[str, Any]:
+    def remember(self, key: str, value: Any, source: str = "") -> dict[str, Any]:
         key = key.strip()
         if not key:
             raise ValueError("empty key")
@@ -56,12 +58,12 @@ class MemoryStore:
             self.entries[key] = {"value": value, "source": source, "updated": time.strftime("%Y-%m-%d %H:%M")}
         return {"key": key, "replaced": prev is not None, "previous": prev}
 
-    def forget(self, key: str) -> Dict[str, Any]:
+    def forget(self, key: str) -> dict[str, Any]:
         with self._locked():
             gone = self.entries.pop(key, None)
         return {"key": key, "removed": gone is not None}
 
-    def get(self, key: str, default: Optional[Any] = None) -> Any:
+    def get(self, key: str, default: Any | None = None) -> Any:
         e = self.entries.get(key)
         return e["value"] if e else default
 
@@ -69,7 +71,8 @@ class MemoryStore:
         """Prompt block, stable ordering (keys sorted) so the prefix stays cache-friendly."""
         if not self.entries:
             return "(nothing remembered yet)"
-        lines = [f"- {k}: {json.dumps(e['value'], ensure_ascii=False)}" + (f"  ({e['source']})" if e.get("source") else "")
-                 for k, e in sorted(self.entries.items())]
+        lines = [
+            f"- {k}: {json.dumps(e['value'], ensure_ascii=False)}" + (f"  ({e['source']})" if e.get("source") else "") for k, e in sorted(self.entries.items())
+        ]
         s = "\n".join(lines)
         return s if len(s) <= MAX_PROMPT_CHARS else s[:MAX_PROMPT_CHARS] + "\n- ... (truncated; forget stale keys)"

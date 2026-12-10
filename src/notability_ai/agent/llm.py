@@ -5,13 +5,15 @@ The loop only depends on the `ChatModel` protocol; `OpenAIChatModel` is the one 
 Credentials come from the environment or from `~/.secrets/<provider>.env` (KEY=VALUE lines); they are never
 logged or put into the trace.
 """
+
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol
+from typing import Any, Protocol
 
 SECRETS = Path.home() / ".secrets"
 
@@ -26,45 +28,44 @@ class ToolCall:
 @dataclass
 class AssistantTurn:
     content: str = ""
-    tool_calls: List[ToolCall] = field(default_factory=list)
-    usage: Dict[str, int] = field(default_factory=dict)
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
     finish_reason: str = ""
     reasoning: str = ""  # the model's reasoning summary, when the backend provides one (not sent back as content)
 
-    def to_message(self) -> Dict[str, Any]:
+    def to_message(self) -> dict[str, Any]:
         """Back into the OpenAI message shape, for the conversation history."""
-        msg: Dict[str, Any] = {"role": "assistant", "content": self.content or None}
+        msg: dict[str, Any] = {"role": "assistant", "content": self.content or None}
         if self.tool_calls:
-            msg["tool_calls"] = [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
-                                 for c in self.tool_calls]
+            msg["tool_calls"] = [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}} for c in self.tool_calls]
         return msg
 
 
 class ChatModel(Protocol):
     name: str
 
-    def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> AssistantTurn: ...
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> AssistantTurn: ...
 
 
 @dataclass(frozen=True)
 class Provider:
     name: str
-    base_url: Optional[str]
+    base_url: str | None
     key_env: str
     default_model: str
     secrets_file: str
     api: str = "chat"  # "chat" (/chat/completions, portable) | "responses" (/responses, OpenAI's newer endpoint)
-    base_url_env: Optional[str] = None
+    base_url_env: str | None = None
 
 
-PROVIDERS: Dict[str, Provider] = {
+PROVIDERS: dict[str, Provider] = {
     # gpt-6-* reject function tools on /chat/completions unless reasoning is off -> Responses API.
     "openai": Provider("openai", None, "OPENAI_API_KEY", "gpt-6-luna", "openai.env", api="responses"),
 }  # OpenAI only for now; another OpenAI-compatible endpoint is one more entry here.
 
 
-def _read_env_file(path: Path) -> Dict[str, str]:
-    out: Dict[str, str] = {}
+def _read_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
     if not path.exists():
         return out
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -78,8 +79,7 @@ def _read_env_file(path: Path) -> Dict[str, str]:
 class _OpenAIBase:
     """Credentials, endpoint and model resolution shared by both wire formats."""
 
-    def __init__(self, provider: str = "openai", model: Optional[str] = None, base_url: Optional[str] = None,
-                 effort: Optional[str] = None, timeout: float = 300.0):
+    def __init__(self, provider: str = "openai", model: str | None = None, base_url: str | None = None, effort: str | None = None, timeout: float = 300.0):
         from openai import OpenAI
 
         if provider not in PROVIDERS:
@@ -99,9 +99,8 @@ class _OpenAIBase:
 class OpenAIChatModel(_OpenAIBase):
     """/chat/completions with function tools: works with any OpenAI-compatible server."""
 
-    def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> AssistantTurn:
-        kw: Dict[str, Any] = {"model": self.name,
-                              "messages": [{k: v for k, v in m.items() if k != "tool_images"} for m in messages]}
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> AssistantTurn:
+        kw: dict[str, Any] = {"model": self.name, "messages": [{k: v for k, v in m.items() if k != "tool_images"} for m in messages]}
         if tools:
             kw.update(tools=tools, tool_choice="auto")
         if self.effort:
@@ -109,8 +108,7 @@ class OpenAIChatModel(_OpenAIBase):
         r = self._client.chat.completions.create(**kw)
         ch = r.choices[0]
         m = ch.message
-        calls = [ToolCall(c.id, c.function.name, c.function.arguments or "{}") for c in (m.tool_calls or [])
-                 if getattr(c, "function", None) is not None]
+        calls = [ToolCall(c.id, c.function.name, c.function.arguments or "{}") for c in (m.tool_calls or []) if getattr(c, "function", None) is not None]
         u = r.usage
         usage = {"prompt": u.prompt_tokens, "completion": u.completion_tokens} if u else {}
         return AssistantTurn(m.content or "", calls, usage, ch.finish_reason or "")
@@ -125,17 +123,22 @@ class OpenAIResponsesModel(_OpenAIBase):
 
     def __init__(self, *a: Any, **kw: Any):
         super().__init__(*a, **kw)
-        self._items: Dict[tuple, List[Dict[str, Any]]] = {}
-        self.on_thinking: Optional[Callable[[str], None]] = None  # set -> stream, reasoning text as it arrives
+        self._items: dict[tuple, list[dict[str, Any]]] = {}
+        self.on_thinking: Callable[[str], None] | None = None  # set -> stream, reasoning text as it arrives
 
     @staticmethod
-    def _tool(spec: Dict[str, Any]) -> Dict[str, Any]:
+    def _tool(spec: dict[str, Any]) -> dict[str, Any]:
         f = spec["function"]
-        return {"type": "function", "name": f["name"], "description": f.get("description", ""),
-                "parameters": f["parameters"], "strict": False}  # strict needs all-required schemas
+        return {
+            "type": "function",
+            "name": f["name"],
+            "description": f.get("description", ""),
+            "parameters": f["parameters"],
+            "strict": False,
+        }  # strict needs all-required schemas
 
-    def _input(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
+    def _input(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         for m in messages:
             role = m["role"]
             if role == "tool":
@@ -148,23 +151,21 @@ class OpenAIResponsesModel(_OpenAIBase):
                     continue
                 if m.get("content"):
                     out.append({"role": "assistant", "content": m["content"]})
-                out.extend({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
-                            "arguments": c["function"]["arguments"]} for c in calls)
+                out.extend({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"], "arguments": c["function"]["arguments"]} for c in calls)
             elif isinstance(m["content"], list):  # multimodal user message (chat parts -> Responses parts)
                 parts = []
                 for p in m["content"]:
                     if p["type"] == "text":
                         parts.append({"type": "input_text", "text": p["text"]})
                     elif p["type"] == "image_url":
-                        parts.append({"type": "input_image", "image_url": p["image_url"]["url"],
-                                      "detail": p["image_url"].get("detail", "auto")})
+                        parts.append({"type": "input_image", "image_url": p["image_url"]["url"], "detail": p["image_url"].get("detail", "auto")})
                 out.append({"role": role, "content": parts})
             else:
                 out.append({"role": role, "content": m["content"]})
         return out
 
-    def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> AssistantTurn:
-        kw: Dict[str, Any] = {"model": self.name, "input": self._input(messages)}
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> AssistantTurn:
+        kw: dict[str, Any] = {"model": self.name, "input": self._input(messages)}
         if tools:
             kw.update(tools=[self._tool(t) for t in tools], tool_choice="auto")
         kw["reasoning"] = {"summary": "auto", **({"effort": self.effort} if self.effort else {})}
@@ -178,7 +179,7 @@ class OpenAIResponsesModel(_OpenAIBase):
         finish = r.status if r.status != "completed" else ("tool_calls" if calls else "stop")
         return AssistantTurn(r.output_text or "", calls, usage, finish, reasoning)
 
-    def _stream(self, kw: Dict[str, Any]):
+    def _stream(self, kw: dict[str, Any]):
         """Same request, streamed: reasoning-summary text goes to on_thinking as it is produced."""
         final = None
         for ev in self._client.responses.create(stream=True, **kw):
@@ -193,8 +194,7 @@ class OpenAIResponsesModel(_OpenAIBase):
         return final
 
 
-def make_model(provider: str = "openai", model: Optional[str] = None, api: Optional[str] = None,
-               effort: Optional[str] = None) -> ChatModel:
+def make_model(provider: str = "openai", model: str | None = None, api: str | None = None, effort: str | None = None) -> ChatModel:
     api = api or PROVIDERS[provider].api if provider in PROVIDERS else api
     cls = {"chat": OpenAIChatModel, "responses": OpenAIResponsesModel}.get(api or "chat")
     if cls is None:
@@ -207,9 +207,9 @@ class ScriptedModel:
 
     name = "scripted"
 
-    def __init__(self, turns: List[AssistantTurn]):
+    def __init__(self, turns: list[AssistantTurn]):
         self.turns = list(turns)
-        self.seen: List[List[Dict[str, Any]]] = []
+        self.seen: list[list[dict[str, Any]]] = []
 
     def chat(self, messages, tools) -> AssistantTurn:
         self.seen.append(json.loads(json.dumps(messages, default=str)))

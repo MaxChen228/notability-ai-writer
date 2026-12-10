@@ -8,8 +8,9 @@ normalized ML training tensors:
   - Inverse conversion: 6D/5D AI output -> Savitzky-Golay smoothing -> Schneider error-bounded cubic Bezier
     -> Notability Type 15 strokes (zero sawtooth artifacts!).
 """
+
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import numpy as np
 from scipy.signal import savgol_filter
@@ -17,7 +18,7 @@ from scipy.signal import savgol_filter
 from ..ntb_codec import fit_schneider_bezier
 
 
-def sample_bezier_stroke_dense(st: Dict[str, Any], step_pt: float = 1.5) -> np.ndarray:
+def sample_bezier_stroke_dense(st: dict[str, Any], step_pt: float = 1.5) -> np.ndarray:
     """
     Uniformly arc-length resample a Notability Type 15 stroke into shape (M, 3): [x, y, pressure_w].
     """
@@ -41,7 +42,8 @@ def sample_bezier_stroke_dense(st: Dict[str, Any], step_pt: float = 1.5) -> np.n
             for k in range(1, n_sub + 1):
                 t = k / n_sub
                 raw_pts.append((cur[0] + (p1[0] - cur[0]) * t, cur[1] + (p1[1] - cur[1]) * t, cur_w * (1 - t) + w1 * t))
-            cur = p1; cur_w = w1
+            cur = p1
+            cur_w = w1
         elif cmd == "C" and cur is not None:
             p0 = cur
             p1 = (ox + seg[1], oy + seg[2])
@@ -55,10 +57,11 @@ def sample_bezier_stroke_dense(st: Dict[str, Any], step_pt: float = 1.5) -> np.n
             for k in range(1, n_sub + 1):
                 t = k / n_sub
                 mt = 1.0 - t
-                x = mt ** 3 * p0[0] + 3 * mt ** 2 * t * p1[0] + 3 * mt * t ** 2 * p2[0] + t ** 3 * p3[0]
-                y = mt ** 3 * p0[1] + 3 * mt ** 2 * t * p1[1] + 3 * mt * t ** 2 * p2[1] + t ** 3 * p3[1]
+                x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+                y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
                 raw_pts.append((x, y, w0 * mt + w1 * t))
-            cur = p3; cur_w = w1
+            cur = p3
+            cur_w = w1
 
     if len(raw_pts) <= 1:
         return np.array(raw_pts, dtype=np.float32).reshape(-1, 3)
@@ -80,10 +83,10 @@ def sample_bezier_stroke_dense(st: Dict[str, Any], step_pt: float = 1.5) -> np.n
 
 
 def strokes_to_6d_sequence(
-    strokes: List[Dict[str, Any]],
+    strokes: list[dict[str, Any]],
     step_pt: float = 2.0,
     normalize_scale: bool = True,
-) -> Tuple[np.ndarray, Dict[str, float]]:
+) -> tuple[np.ndarray, dict[str, float]]:
     """
     Convert a chronologically ordered group of strokes (e.g. a text line or equation block)
     into a standard 6D online handwriting sequence:
@@ -105,13 +108,13 @@ def strokes_to_6d_sequence(
     rows = []
     prev_x, prev_y = origin_x, origin_y
     for s_idx, arr in enumerate(sampled):
-        is_last_stroke = (s_idx == len(sampled) - 1)
+        is_last_stroke = s_idx == len(sampled) - 1
         for p_idx in range(len(arr)):
             x, y, w = float(arr[p_idx, 0]), float(arr[p_idx, 1]), float(arr[p_idx, 2])
             dx = (x - prev_x) / scale_y
             dy = (y - prev_y) / scale_y
             prev_x, prev_y = x, y
-            is_end_of_stroke = (p_idx == len(arr) - 1)
+            is_end_of_stroke = p_idx == len(arr) - 1
             if is_end_of_stroke and is_last_stroke:
                 state = (0.0, 0.0, 1.0)  # p_eos
             elif is_end_of_stroke:
@@ -139,10 +142,10 @@ def sequence_6d_to_notability_strokes(
     scale_y: float,
     page_idx: int = 0,
     base_width: float = 0.5977,
-    rgba: Tuple[int, int, int, int] = (0, 0, 0, 255),
+    rgba: tuple[int, int, int, int] = (0, 0, 0, 255),
     savgol_window: int = 5,
     bezier_max_error: float = 0.25,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Inverse Stage (Route 2 AI Output -> Silky-Smooth Lossless-Feeling Notability Type 15 Strokes):
       1. Integrate (dx, dy) back to page pt coordinates
@@ -158,7 +161,7 @@ def sequence_6d_to_notability_strokes(
     ws = np.clip(seq_6d[:, 2], 0.45, 2.2)
 
     out_strokes = []
-    cur_pts: List[Tuple[float, float, float]] = []
+    cur_pts: list[tuple[float, float, float]] = []
     for i in range(len(seq_6d)):
         cur_pts.append((float(xs[i]), float(ys[i]), float(ws[i])))
         p_up = seq_6d[i, 4] > 0.5
@@ -176,12 +179,14 @@ def sequence_6d_to_notability_strokes(
                     arr = np.stack([sx, sy, np.clip(sw, 0.45, 2.2)], axis=1)
                 pts_clean = [(float(r[0]), float(r[1]), float(r[2])) for r in arr]
                 ox, oy, cmds = fit_schneider_bezier(pts_clean, max_error=bezier_max_error, smooth_window=1)
-                out_strokes.append({
-                    "page": page_idx,
-                    "raw_bezier": (ox, oy, cmds),
-                    "width": base_width,
-                    "rgba": rgba,
-                })
+                out_strokes.append(
+                    {
+                        "page": page_idx,
+                        "raw_bezier": (ox, oy, cmds),
+                        "width": base_width,
+                        "rgba": rgba,
+                    }
+                )
             cur_pts = []
             if p_eos:
                 break

@@ -5,6 +5,7 @@ train_route2.py — train the Route 2 InkTransformer (EXPERIMENTAL, never run: n
 Reads data/route2_seq/lines_labeled.jsonl (+ trajectories_6d.npz), splits by NOTE (no style leakage),
 writes models/route2/{ckpt.pt,vocab.json,log.jsonl}. Re-run to resume from ckpt.pt.
 """
+
 import argparse
 import json
 import random
@@ -15,7 +16,7 @@ import numpy as np
 import torch
 
 from notability_ai.paths import DATA, MODELS
-from notability_ai.route2.ar_transformer import (CharVocab, InkTransformer, LineDataset, collate, loss_fn)  # noqa: E402
+from notability_ai.route2.ar_transformer import CharVocab, InkTransformer, LineDataset, collate, loss_fn  # noqa: E402
 
 
 def pick_device():
@@ -28,7 +29,7 @@ def pick_device():
 
 def length_buckets(ds, bs, shuffle=True):
     idx = sorted(range(len(ds)), key=lambda i: ds.rows[i]["seq_len"])
-    batches = [idx[i:i + bs] for i in range(0, len(idx), bs)]
+    batches = [idx[i : i + bs] for i in range(0, len(idx), bs)]
     if shuffle:
         random.shuffle(batches)
     return batches
@@ -133,12 +134,12 @@ def main():
             step += 1
             ema = loss.item() if ema is None else 0.98 * ema + 0.02 * loss.item()
             if step % 50 == 0:
-                print(f"step {step} loss {ema:.3f} (nll {nll.item():.2f} w {wl.item():.3f} pen {pl.item():.3f}) "
-                      f"{(time.time() - t0) / 60:.1f}min", flush=True)
+                print(f"step {step} loss {ema:.3f} (nll {nll.item():.2f} w {wl.item():.3f} pen {pl.item():.3f}) {(time.time() - t0) / 60:.1f}min", flush=True)
             if step % args.eval_every == 0 or step >= args.steps:
                 ev = evaluate()
                 rec = {"step": step, "train_ema": ema, "val_nll": ev[0], "val_w": ev[1], "val_pen": ev[2]}
-                logf.write(json.dumps(rec) + "\n"); logf.flush()
+                logf.write(json.dumps(rec) + "\n")
+                logf.flush()
                 print("EVAL", rec, flush=True)
                 torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "step": step, "d": args.d}, ck)
             if step >= args.steps or (args.time_budget_min and (time.time() - t0) / 60 > args.time_budget_min):

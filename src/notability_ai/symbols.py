@@ -1,4 +1,5 @@
 """Symbol tables and typographic zone classes shared by the bank, layout statistics and adaptation."""
+
 from matplotlib._mathtext_data import tex2uni
 
 ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔΠΘδβθλ∂∇∀∃†□")
@@ -64,6 +65,7 @@ def classify_symbol(key: str) -> str:
         return "x_height"
     return "x_height"
 
+
 IDEAL_HEIGHT_RATIO = {
     "x_height": 1.00,
     "short_ascender": 1.32,
@@ -87,16 +89,60 @@ def tex_char(key: str) -> str:
     name = key[1:]
     return chr(tex2uni[name]) if name in tex2uni else (name if len(name) == 1 else key)
 
+
 SYMBOL_NAME_MAP = {
-    "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
-    "parenleft": "(", "parenright": ")", "bracketleft": "[", "bracketright": "]",
-    "braceleft": "{", "braceright": "}", "prime": "'", "int": "∫", "infty": "∞",
-    "sum": "∑", "Rightarrow": "⇒", "rightarrow": "→", "cdot": "·", "bar": "|",
-    "less": "<", "greater": ">", "leq": "≤", "geq": "≥", "neq": "≠", "pm": "±",
-    "uni2112": "ℒ", "uniE238": "ℒ", "\ue238": "ℒ", "uni2212": "-", "uni222B": "∫",
-    "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
-    "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
-    "′": "'", "−": "-", "∗": "*",
+    "minus": "-",
+    "plus": "+",
+    "equal": "=",
+    "comma": ",",
+    "period": ".",
+    "colon": ":",
+    "parenleft": "(",
+    "parenright": ")",
+    "bracketleft": "[",
+    "bracketright": "]",
+    "braceleft": "{",
+    "braceright": "}",
+    "prime": "'",
+    "int": "∫",
+    "infty": "∞",
+    "sum": "∑",
+    "Rightarrow": "⇒",
+    "rightarrow": "→",
+    "cdot": "·",
+    "bar": "|",
+    "less": "<",
+    "greater": ">",
+    "leq": "≤",
+    "geq": "≥",
+    "neq": "≠",
+    "pm": "±",
+    "uni2112": "ℒ",
+    "uniE238": "ℒ",
+    "\ue238": "ℒ",
+    "uni2212": "-",
+    "uni222B": "∫",
+    "uni221E": "∞",
+    "uni2211": "∑",
+    "uni21D2": "⇒",
+    "uni2192": "→",
+    "uni2032": "'",
+    "uni00B7": "·",
+    "uni2264": "≤",
+    "uni2265": "≥",
+    "uni2260": "≠",
+    "uni00B1": "±",
+    "′": "'",
+    "−": "-",
+    "∗": "*",
     # Extended STEM Unicode mappings (reuse real personal strokes!)
-    "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ", "∼": "~",
+    "⋅": "·",
+    "⟨": "<",
+    "⟩": ">",
+    "ϵ": "ε",
+    "ϕ": "φ",
+    "ϑ": "θ",
+    "ϖ": "π",
+    "ϱ": "ρ",
+    "∼": "~",
 }

@@ -8,12 +8,12 @@ Normalizes every expression to the EXACT same 6D format as our Notability corpus
     [dx, dy, w=1.15, p_down, p_up, p_eos]
 with `scale_y = std(y)` and arc-length resampling at `step_norm = 0.18` (matching Notability's 2pt / ~11pt).
 """
+
 import argparse
 import json
 import tarfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import List, Tuple
 
 import numpy as np
 
@@ -36,10 +36,10 @@ def resample_stroke(pts: np.ndarray, step_norm: float = 0.18) -> np.ndarray:
     return np.stack([xs, ys], axis=1)
 
 
-def parse_inkml_bytes(raw: bytes, step_norm: float = 0.18) -> Tuple[str, np.ndarray]:
+def parse_inkml_bytes(raw: bytes, step_norm: float = 0.18) -> tuple[str, np.ndarray]:
     root = ET.fromstring(raw)
     label = ""
-    strokes: List[np.ndarray] = []
+    strokes: list[np.ndarray] = []
     for elem in root.iter():
         tag = elem.tag.split("}")[-1]
         if tag == "annotation":
@@ -74,13 +74,13 @@ def parse_inkml_bytes(raw: bytes, step_norm: float = 0.18) -> Tuple[str, np.ndar
     prev_y = float(np.median(all_n[:, 1]))
     rows = []
     for si, arr in enumerate(norm_strokes):
-        last_s = (si == len(norm_strokes) - 1)
+        last_s = si == len(norm_strokes) - 1
         for pi in range(len(arr)):
             x, y = float(arr[pi, 0]), float(arr[pi, 1])
             dx = np.clip(x - prev_x, -8.0, 8.0)
             dy = np.clip(y - prev_y, -8.0, 8.0)
             prev_x, prev_y = x, y
-            end_s = (pi == len(arr) - 1)
+            end_s = pi == len(arr) - 1
             if end_s and last_s:
                 st = (0.0, 0.0, 1.0)
             elif end_s:

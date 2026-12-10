@@ -8,8 +8,8 @@ Key upgrades over DiffInk v1:
      and clean 25-step ODE sampling.
   3. True Dual Classifier-Free Guidance (independent text CFG + style CFG).
 """
+
 import math
-from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -45,8 +45,7 @@ class AdaLNZeroBlock(nn.Module):
         nn.init.zeros_(self.ada[-1].weight)
         nn.init.zeros_(self.ada[-1].bias)
 
-    def forward(self, x: torch.Tensor, t_emb: torch.Tensor, text_mem: torch.Tensor,
-                x_pad: torch.Tensor, text_pad: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, t_emb: torch.Tensor, text_mem: torch.Tensor, x_pad: torch.Tensor, text_pad: torch.Tensor) -> torch.Tensor:
         s1, g1, a1, s2, g2, a2, s3, g3, a3 = self.ada(t_emb).unsqueeze(1).chunk(9, dim=-1)
         h1 = self.n1(x) * (1 + g1) + s1
         sa_out, _ = self.sa(h1, h1, h1, key_padding_mask=x_pad, need_weights=False)
@@ -83,9 +82,7 @@ class CrossAttnFlowDiT(nn.Module):
         self.tok_emb = nn.Embedding(vocab_size, dim, padding_idx=0)
         self.text_pos = nn.Embedding(max_text, dim)
         self.null_text = nn.Parameter(torch.zeros(1, 1, dim))
-        enc_layer = nn.TransformerEncoderLayer(
-            dim, heads, dim * 3, dropout=drop, activation="gelu", batch_first=True, norm_first=True
-        )
+        enc_layer = nn.TransformerEncoderLayer(dim, heads, dim * 3, dropout=drop, activation="gelu", batch_first=True, norm_first=True)
         self.text_enc = nn.TransformerEncoder(enc_layer, text_layers)
 
         # Latent + condition input: [x_t (C), cond_clean (C), is_target_mask (1)] -> dim
@@ -102,7 +99,7 @@ class CrossAttnFlowDiT(nn.Module):
         nn.init.zeros_(self.out_proj.weight)
         nn.init.zeros_(self.out_proj.bias)
 
-    def encode_text(self, text_ids: torch.Tensor, drop_text: Optional[torch.Tensor] = None):
+    def encode_text(self, text_ids: torch.Tensor, drop_text: torch.Tensor | None = None):
         B, L = text_ids.shape
         pos = torch.arange(L, device=text_ids.device).unsqueeze(0)
         h = self.tok_emb(text_ids) + self.text_pos(pos)
@@ -120,13 +117,13 @@ class CrossAttnFlowDiT(nn.Module):
 
     def forward(
         self,
-        x_t: torch.Tensor,          # [B, T, C]
-        cond: torch.Tensor,         # [B, T, C] (clean style prefix, 0 on target)
+        x_t: torch.Tensor,  # [B, T, C]
+        cond: torch.Tensor,  # [B, T, C] (clean style prefix, 0 on target)
         target_mask: torch.Tensor,  # [B, T] (1 = generate/noise, 0 = clean prefix)
-        t: torch.Tensor,            # [B] in [0, 1]
-        text_ids: torch.Tensor,     # [B, L]
-        valid: torch.Tensor,        # [B, T] bool (True = valid)
-        drop_text: Optional[torch.Tensor] = None,  # [B] bool
+        t: torch.Tensor,  # [B] in [0, 1]
+        text_ids: torch.Tensor,  # [B, L]
+        valid: torch.Tensor,  # [B, T] bool (True = valid)
+        drop_text: torch.Tensor | None = None,  # [B] bool
     ) -> torch.Tensor:
         B, T, _ = x_t.shape
         t_emb = self.t_mlp(sinusoidal_emb(t * 1000.0, self.dim))
@@ -150,7 +147,7 @@ class CrossAttnFlowDiT(nn.Module):
         self,
         cond_prefix: torch.Tensor,  # [1, T_ref, C] normalized
         target_len: int,
-        text_ids: torch.Tensor,     # [1, L]
+        text_ids: torch.Tensor,  # [1, L]
         steps: int = 28,
         cfg_text: float = 3.5,
         cfg_style: float = 1.5,

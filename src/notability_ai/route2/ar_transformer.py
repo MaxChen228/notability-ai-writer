@@ -12,10 +12,10 @@ Per-step target (matches route2/trajectories 6D): [dx, dy, w, p_down(cont), p_up
 Conditioning memory = [text tokens (char-level LaTeX / zh / en)] + [style reference: a window of another
 line from the SAME note, so ink style, slant, size and pressure follow the writer's real hand].
 """
+
 import math
 import random
 from collections import Counter
-from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -50,16 +50,16 @@ def pen_class(seq6: np.ndarray) -> np.ndarray:
 
 
 class CharVocab:
-    def __init__(self, chars: List[str]):
+    def __init__(self, chars: list[str]):
         self.itos = ["<pad>", "<bos>", "<unk>"] + chars
         self.stoi = {c: i for i, c in enumerate(self.itos)}
 
     @classmethod
-    def build(cls, texts: List[str], min_count: int = 2) -> "CharVocab":
+    def build(cls, texts: list[str], min_count: int = 2) -> "CharVocab":
         c = Counter("".join(texts))
         return cls(sorted(ch for ch, n in c.items() if n >= min_count))
 
-    def encode(self, s: str, max_len: int = 220) -> List[int]:
+    def encode(self, s: str, max_len: int = 220) -> list[int]:
         return [BOS] + [self.stoi.get(ch, UNK) for ch in s[: max_len - 1]]
 
     def to_json(self):
@@ -76,13 +76,13 @@ class CharVocab:
 class LineDataset(torch.utils.data.Dataset):
     """Labeled lines; style reference = random window of another labeled line from the same note."""
 
-    def __init__(self, rows: List[dict], npz, vocab: CharVocab, max_len: int = 900, train: bool = True):
+    def __init__(self, rows: list[dict], npz, vocab: CharVocab, max_len: int = 900, train: bool = True):
         self.npz = npz
         keys = set(npz.keys())
         self.rows = [r for r in rows if r["id"] in keys and r.get("label") and r["seq_len"] <= max_len]
         self.vocab = vocab
         self.train = train
-        self.by_note: Dict[str, List[int]] = {}
+        self.by_note: dict[str, list[int]] = {}
         for i, r in enumerate(self.rows):
             self.by_note.setdefault(r["note"], []).append(i)
 
@@ -96,7 +96,7 @@ class LineDataset(torch.utils.data.Dataset):
         f = seq_to_feat(self.npz[self.rows[j]["id"]])
         if len(f) > MAX_STYLE:
             s = random.randint(0, len(f) - MAX_STYLE) if self.train else 0
-            f = f[s:s + MAX_STYLE]
+            f = f[s : s + MAX_STYLE]
         return f
 
     def __getitem__(self, i):
@@ -130,8 +130,9 @@ def collate(batch):
 
 
 class InkTransformer(nn.Module):
-    def __init__(self, vocab_size: int, d: int = 256, heads: int = 8, enc_layers: int = 4, dec_layers: int = 6,
-                 max_y: int = 1024, max_t: int = 224, drop: float = 0.1):
+    def __init__(
+        self, vocab_size: int, d: int = 256, heads: int = 8, enc_layers: int = 4, dec_layers: int = 6, max_y: int = 1024, max_t: int = 224, drop: float = 0.1
+    ):
         super().__init__()
         self.d = d
         self.tok = nn.Embedding(vocab_size, d, padding_idx=PAD)
@@ -175,11 +176,11 @@ class InkTransformer(nn.Module):
 def split_head(o):
     K = K_MIX
     pi = o[..., :K]
-    mx, my = o[..., K:2 * K], o[..., 2 * K:3 * K]
-    lsx, lsy = o[..., 3 * K:4 * K].clamp(-6, 2), o[..., 4 * K:5 * K].clamp(-6, 2)
-    rho = torch.tanh(o[..., 5 * K:6 * K]) * 0.95
+    mx, my = o[..., K : 2 * K], o[..., 2 * K : 3 * K]
+    lsx, lsy = o[..., 3 * K : 4 * K].clamp(-6, 2), o[..., 4 * K : 5 * K].clamp(-6, 2)
+    rho = torch.tanh(o[..., 5 * K : 6 * K]) * 0.95
     wm, wls = o[..., 6 * K], o[..., 6 * K + 1].clamp(-5, 1)
-    pen = o[..., 6 * K + 2:]
+    pen = o[..., 6 * K + 2 :]
     return pi, mx, my, lsx, lsy, rho, wm, wls, pen
 
 
@@ -188,8 +189,8 @@ def loss_fn(o, y, pen_t, valid):
     dx, dy = y[..., 0:1], y[..., 1:2]
     zx = (dx - mx) / lsx.exp()
     zy = (dy - my) / lsy.exp()
-    om = 1 - rho ** 2
-    lp = -(zx ** 2 - 2 * rho * zx * zy + zy ** 2) / (2 * om) - lsx - lsy - 0.5 * torch.log(om) - math.log(2 * math.pi)
+    om = 1 - rho**2
+    lp = -(zx**2 - 2 * rho * zx * zy + zy**2) / (2 * om) - lsx - lsy - 0.5 * torch.log(om) - math.log(2 * math.pi)
     nll = -torch.logsumexp(F.log_softmax(pi, -1) + lp, -1)
     w_t = y[..., 2]
     wl = F.huber_loss(wm, w_t, reduction="none", delta=0.5)
@@ -201,8 +202,17 @@ def loss_fn(o, y, pen_t, valid):
 
 
 @torch.no_grad()
-def sample_line(model: InkTransformer, vocab: CharVocab, text: str, style_feat: Optional[np.ndarray],
-                device, max_steps: int = 900, temp: float = 0.6, pen_temp: float = 1.0, seed: Optional[int] = None):
+def sample_line(
+    model: InkTransformer,
+    vocab: CharVocab,
+    text: str,
+    style_feat: np.ndarray | None,
+    device,
+    max_steps: int = 900,
+    temp: float = 0.6,
+    pen_temp: float = 1.0,
+    seed: int | None = None,
+):
     """Autoregressively sample a 6D raw sequence (undo slog) for `text` in the style of `style_feat`."""
     model.eval()
     g = torch.Generator(device="cpu")

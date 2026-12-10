@@ -7,11 +7,12 @@ Scans a directory of raw .ntb files (e.g. synced from gdrive:Notability or nb-cl
   3. data/route2_seq/lines_manifest.jsonl + trajectories_6d.npz (line/equation clusters with 6D & 5D tensors
      + optional crisp white-background line crops for VLM/OCR auto-labeling!)
 """
+
 import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -20,7 +21,7 @@ from .renderer import render_strokes_crop, stroke_bbox
 from .route2.trajectories import strokes_to_6d_sequence
 
 
-def is_clean_pen_stroke(st: Dict[str, Any]) -> bool:
+def is_clean_pen_stroke(st: dict[str, Any]) -> bool:
     """Filter out translucent highlighters, giant page borders, and degenerate dots."""
     r, g, b, a = st["rgba"]
     # Highlighters have alpha < 200 or very thick width > 3.5 pt
@@ -57,7 +58,7 @@ def _boxes_close_for_glyph(b1, b2, dt_ms: int) -> bool:
     return False
 
 
-def segment_page_into_lines(page_strokes: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+def segment_page_into_lines(page_strokes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """
     Spatiotemporal line / equation-block segmentation for Route 2 training:
     Groups strokes written within same vertical band & temporal window into clean lines.
@@ -67,7 +68,7 @@ def segment_page_into_lines(page_strokes: List[Dict[str, Any]]) -> List[List[Dic
     items = [(st, stroke_bbox(st)) for st in page_strokes]
     items.sort(key=lambda x: (x[0]["ts_start"], x[0]["eid"]))
 
-    lines: List[Dict[str, Any]] = []
+    lines: list[dict[str, Any]] = []
     for st, bb in items:
         cy = 0.5 * (bb[1] + bb[3])
         placed = False
@@ -82,8 +83,10 @@ def segment_page_into_lines(page_strokes: List[Dict[str, Any]]) -> List[List[Dic
             if y_close and dx <= 55.0 and dt <= 45000:
                 ln["strokes"].append(st)
                 ln["bb"] = (
-                    min(ln["bb"][0], bb[0]), min(ln["bb"][1], bb[1]),
-                    max(ln["bb"][2], bb[2]), max(ln["bb"][3], bb[3]),
+                    min(ln["bb"][0], bb[0]),
+                    min(ln["bb"][1], bb[1]),
+                    max(ln["bb"][2], bb[2]),
+                    max(ln["bb"][3], bb[3]),
                 )
                 ln["t_end"] = max(ln["t_end"], st["ts_end"])
                 placed = True
@@ -101,7 +104,7 @@ def segment_page_into_lines(page_strokes: List[Dict[str, Any]]) -> List[List[Dic
     return clean_lines
 
 
-def segment_page_into_glyphs(page_strokes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def segment_page_into_glyphs(page_strokes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Spatiotemporal single-glyph / short-ligature clustering for Route 1 lossless bank."""
     items = [(st, stroke_bbox(st)) for st in page_strokes]
     items.sort(key=lambda x: (x[0]["ts_start"], x[0]["eid"]))
@@ -113,8 +116,10 @@ def segment_page_into_glyphs(page_strokes: List[Dict[str, Any]]) -> List[Dict[st
             if len(cl["strokes"]) < 4 and _boxes_close_for_glyph(cl["bb"], bb, dt):
                 cl["strokes"].append(st)
                 cl["bb"] = (
-                    min(cl["bb"][0], bb[0]), min(cl["bb"][1], bb[1]),
-                    max(cl["bb"][2], bb[2]), max(cl["bb"][3], bb[3]),
+                    min(cl["bb"][0], bb[0]),
+                    min(cl["bb"][1], bb[1]),
+                    max(cl["bb"][2], bb[2]),
+                    max(cl["bb"][3], bb[3]),
                 )
                 cl["t_end"] = max(cl["t_end"], st["ts_end"])
                 merged = True
@@ -147,15 +152,16 @@ class _Totals:
 @dataclass
 class _Sinks:
     """Output handles and accumulators shared by every note in one ingestion run."""
+
     out_root: Path
     glyph_f: Any
     lines_f: Any
     crops_dir: Path
     crop_budget: int
-    seq: Dict[str, np.ndarray] = field(default_factory=dict)
+    seq: dict[str, np.ndarray] = field(default_factory=dict)
     totals: _Totals = field(default_factory=_Totals)
 
-    def render_crop(self, lid: str, strokes: List[Dict[str, Any]]) -> Optional[str]:
+    def render_crop(self, lid: str, strokes: list[dict[str, Any]]) -> str | None:
         """Sample line crop for visual inspection, until the budget is spent; returns its path relative to out_root."""
         if self.totals.crops_rendered >= self.crop_budget:
             return None
@@ -165,7 +171,7 @@ class _Sinks:
         return str(crop_file.relative_to(self.out_root))
 
 
-def _glyph_record(rel: str, page: int, gid: str, cl: Dict[str, Any]) -> Dict[str, Any]:
+def _glyph_record(rel: str, page: int, gid: str, cl: dict[str, Any]) -> dict[str, Any]:
     x0, y0, x1, y1 = cl["bb"]
     return {
         "id": gid,
@@ -187,7 +193,7 @@ def _glyph_record(rel: str, page: int, gid: str, cl: Dict[str, Any]) -> Dict[str
     }
 
 
-def _write_glyphs(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[str, Any]]) -> int:
+def _write_glyphs(sinks: _Sinks, rel: str, page: int, page_strokes: list[dict[str, Any]]) -> int:
     """Route 1: lossless raw-Bezier glyph candidates. Returns the number written."""
     clusters = segment_page_into_glyphs(page_strokes)
     for ci, cl in enumerate(clusters):
@@ -198,7 +204,7 @@ def _write_glyphs(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[st
     return len(clusters)
 
 
-def _write_lines(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[str, Any]]) -> int:
+def _write_lines(sinks: _Sinks, rel: str, page: int, page_strokes: list[dict[str, Any]]) -> int:
     """Route 2: line / equation 6D trajectories. Returns the number written."""
     written = 0
     for li, l_strokes in enumerate(segment_page_into_lines(page_strokes)):
@@ -211,33 +217,41 @@ def _write_lines(sinks: _Sinks, rel: str, page: int, page_strokes: List[Dict[str
         crop_rel = sinks.render_crop(lid, l_strokes)
         bbs = [stroke_bbox(s) for s in l_strokes]
         lbb = [
-            round(min(b[0] for b in bbs), 2), round(min(b[1] for b in bbs), 2),
-            round(max(b[2] for b in bbs), 2), round(max(b[3] for b in bbs), 2),
+            round(min(b[0] for b in bbs), 2),
+            round(min(b[1] for b in bbs), 2),
+            round(max(b[2] for b in bbs), 2),
+            round(max(b[3] for b in bbs), 2),
         ]
-        sinks.lines_f.write(json.dumps({
-            "id": lid,
-            "note": rel,
-            "page": page,
-            "num_strokes": len(l_strokes),
-            "seq_len": int(len(seq_6d)),
-            "bb": lbb,
-            "norm": {k: round(float(v), 4) for k, v in meta.items()},
-            "crop": crop_rel,
-            "label": None,  # To be populated by batch VLM/OCR auto-labeler
-        }, ensure_ascii=False) + "\n")
+        sinks.lines_f.write(
+            json.dumps(
+                {
+                    "id": lid,
+                    "note": rel,
+                    "page": page,
+                    "num_strokes": len(l_strokes),
+                    "seq_len": int(len(seq_6d)),
+                    "bb": lbb,
+                    "norm": {k: round(float(v), 4) for k, v in meta.items()},
+                    "crop": crop_rel,
+                    "label": None,  # To be populated by batch VLM/OCR auto-labeler
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
         sinks.totals.training_lines += 1
         written += 1
     return written
 
 
-def _ingest_note(sinks: _Sinks, rel: str, res: Dict[str, Any]) -> Dict[str, Any]:
+def _ingest_note(sinks: _Sinks, rel: str, res: dict[str, Any]) -> dict[str, Any]:
     """Route both outputs from one parsed note; returns its notes_index row."""
     live = res["live_strokes"]
     clean = [s for s in live if is_clean_pen_stroke(s)]
     sinks.totals.raw_strokes += len(live)
     sinks.totals.clean_strokes += len(clean)
 
-    by_page: Dict[Tuple[int, int, int], List[Dict[str, Any]]] = {}
+    by_page: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
     for s in clean:
         by_page.setdefault(s["page"], []).append(s)
 
@@ -262,7 +276,7 @@ def ingest_ntb_directory(
     raw_ntb_dir: str,
     data_root: str,
     render_sample_line_crops: int = 120,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     raw_root = Path(raw_ntb_dir)
     out_root = Path(data_root)
     (out_root / "master").mkdir(parents=True, exist_ok=True)
@@ -272,11 +286,13 @@ def ingest_ntb_directory(
     crops_dir.mkdir(parents=True, exist_ok=True)
 
     ntb_files = sorted(raw_root.rglob("*.ntb"))
-    notes_index: List[Dict[str, Any]] = []
-    errors: List[Dict[str, str]] = []
+    notes_index: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
 
-    with open(out_root / "route1_bank" / "glyph_candidates.jsonl", "w", encoding="utf-8") as glyph_f, \
-            open(out_root / "route2_seq" / "lines_manifest.jsonl", "w", encoding="utf-8") as lines_f:
+    with (
+        open(out_root / "route1_bank" / "glyph_candidates.jsonl", "w", encoding="utf-8") as glyph_f,
+        open(out_root / "route2_seq" / "lines_manifest.jsonl", "w", encoding="utf-8") as lines_f,
+    ):
         sinks = _Sinks(out_root, glyph_f, lines_f, crops_dir, render_sample_line_crops)
         for ntb_path in ntb_files:
             rel = str(ntb_path.relative_to(raw_root))

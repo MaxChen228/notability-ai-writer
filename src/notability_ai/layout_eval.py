@@ -8,13 +8,13 @@ the layout bank; the new engine boxes replace `eng_box` in the stored fit and th
 Per quantity, class level (ctx[1]):  n-weighted |median(user) - median(engine)|  before vs after, and the
 spread ratio IQR(engine) / IQR(user) (does the engine vary as much as the user?).
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import random
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -31,23 +31,24 @@ log = logging.getLogger(__name__)
 OUT = OUTPUTS / "layout_qa"
 
 
-def _render(row: dict, layout) -> Optional[List[dict]]:
+def _render(row: dict, layout) -> list[dict] | None:
     bank = F._W["bank"]
     F._reset_bank(bank, row["id"])
     try:
-        sts, _, _ = layout_latex_line_texbox(N.engine_latex(row["label"], row["kind"]), 0.0, 0.0, bank,
-                                             random.Random(row["id"]), fontsize=13.0, max_width=1e9, layout=layout)
+        sts, _, _ = layout_latex_line_texbox(
+            N.engine_latex(row["label"], row["kind"]), 0.0, 0.0, bank, random.Random(row["id"]), fontsize=13.0, max_width=1e9, layout=layout
+        )
     except Exception:
         log.warning("render failed for id=%s", row["id"], exc_info=True)
         return None
     return sts
 
 
-def _units(sts: List[dict]) -> List[dict]:
+def _units(sts: list[dict]) -> list[dict]:
     return Line(sts).units
 
 
-def evaluate(limit: Optional[int] = None, variability: float = 0.0, sheet_out: Optional[Path] = None) -> Dict:
+def evaluate(limit: int | None = None, variability: float = 0.0, sheet_out: Path | None = None) -> dict:
     """Held-out before/after: bias of the group medians and spread (IQR) relative to the user's, per quantity."""
     recs = [r for r in map(json.loads, open(S.FITS, encoding="utf-8")) if "units" in r]
     train = S.LayoutBank.build([r for r in recs if not S._split(r["id"])])
@@ -69,7 +70,7 @@ def evaluate(limit: Optional[int] = None, variability: float = 0.0, sheet_out: O
         pairs.append((r, r2))
     res = {"lines": len(pairs), "unit_mismatch": mism, "quantities": {}}
     for q in ("size", "gap", "script_dx", "script_dy", "script_size"):
-        groups: Dict[str, Dict[str, List[float]]] = {}
+        groups: dict[str, dict[str, list[float]]] = {}
         for old, new in pairs:
             for tag, rec in (("old", old), ("new", new)):
                 for ctx, rv, ev in S.samples_from_line(rec, flat).get(q, []):
@@ -91,21 +92,25 @@ def evaluate(limit: Optional[int] = None, variability: float = 0.0, sheet_out: O
             if iq(u) > 0:
                 sp.append((iq(g["old"]) / iq(u), iq(g["new"]) / iq(u)))
         if tot:
-            res["quantities"][q] = {"n": int(tot), "bias_before": round(bo / tot, 3), "bias_after": round(bn / tot, 3),
-                                    "iqr_ratio_before": round(float(np.median([a for a, _ in sp])), 2) if sp else None,
-                                    "iqr_ratio_after": round(float(np.median([b for _, b in sp])), 2) if sp else None}
+            res["quantities"][q] = {
+                "n": int(tot),
+                "bias_before": round(bo / tot, 3),
+                "bias_after": round(bn / tot, 3),
+                "iqr_ratio_before": round(float(np.median([a for a, _ in sp])), 2) if sp else None,
+                "iqr_ratio_after": round(float(np.median([b for _, b in sp])), 2) if sp else None,
+            }
     res["variability"] = variability
     res["sheet"] = str(sheet([p[0] for p in pairs], train, out=sheet_out or OUT / "p2c_before_after.png"))
     return res
 
 
-def sweep(alphas=(0.0, 0.35, 0.6, 1.0), limit: Optional[int] = None) -> Dict:
+def sweep(alphas=(0.0, 0.35, 0.6, 1.0), limit: int | None = None) -> dict:
     """Tune layout variability: for each alpha, bias (should not grow) and IQR ratio (towards the user's spread,
     which itself includes fit noise, so the target is below 1). One before/after sheet per alpha."""
     return {str(a): evaluate(limit, a, OUT / f"p2c_variability_{a:.2f}.png") for a in alphas}
 
 
-def sheet(recs: List[dict], layout, n: int = 8, seed: int = 0, out: Path = OUT / "p2c_before_after.png") -> Path:
+def sheet(recs: list[dict], layout, n: int = 8, seed: int = 0, out: Path = OUT / "p2c_before_after.png") -> Path:
     """Per held-out line, three rows on one ink-height scale: user (black), engine before (blue), engine with the
     user's layout bank (green)."""
 

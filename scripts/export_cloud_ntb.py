@@ -8,13 +8,14 @@ Features:
   - Resumable per-note directory caching + JSONL progress log
   - Optional `--auto-ingest` to immediately rebuild Route 1 & Route 2 datasets after export
 """
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from notability_ai.paths import DATA, ROOT, notability_bin
@@ -36,19 +37,30 @@ def export_one(nb_bin: str, yr: int, note: dict, out_root: Path, delay: float) -
     try:
         proc = subprocess.run(
             [nb_bin, "files", "export", nid, "--to", "ntb", "--out", str(note_dir)],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
         ntbs = list(note_dir.glob("*.ntb"))
         if proc.returncode == 0 and ntbs:
             rec = {
-                "id": nid, "year": yr, "folder": folder, "title": title,
-                "status": "ok", "file": str(ntbs[0].relative_to(ROOT)),
-                "bytes": ntbs[0].stat().st_size, "sec": round(time.time() - t0, 2),
+                "id": nid,
+                "year": yr,
+                "folder": folder,
+                "title": title,
+                "status": "ok",
+                "file": str(ntbs[0].relative_to(ROOT)),
+                "bytes": ntbs[0].stat().st_size,
+                "sec": round(time.time() - t0, 2),
             }
         else:
             rec = {
-                "id": nid, "year": yr, "folder": folder, "title": title,
-                "status": "error", "rc": proc.returncode,
+                "id": nid,
+                "year": yr,
+                "folder": folder,
+                "title": title,
+                "status": "error",
+                "rc": proc.returncode,
                 "stderr": (proc.stderr or proc.stdout)[-300:],
             }
     except Exception as e:
@@ -135,6 +147,7 @@ def main():
 
     if args.auto_ingest:
         from notability_ai.ingest import ingest_ntb_directory
+
         print("Running unified Route 1 + Route 2 ingestion on data/cloud_ntb ...", flush=True)
         summary = ingest_ntb_directory(str(out_root), str(DATA), render_sample_line_crops=200)
         print("INGEST SUMMARY:", json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

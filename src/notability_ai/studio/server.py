@@ -1,13 +1,14 @@
 """Local web server for the studio (stdlib only; binds 127.0.0.1).
 
-  GET  /                 the page            GET  /events     server-sent events (state, chat, block, ...)
-  GET  /static/app.{css,js}  page assets
-  GET  /bg/<page>.png    page background     GET  /export     download the paper as .ntb
-  POST /chat {text}      start a user turn   POST /stop       stop the running turn
-  POST /confirm {id,ok}  answer a publish confirmation
-  POST /upload?name=...  raw file body       POST /page       add a blank page
-  POST /edit {op, ...}   user edit: erase {block} | move {block,dx,dy} | undo | delete_page {page} | title {title}
+GET  /                 the page            GET  /events     server-sent events (state, chat, block, ...)
+GET  /static/app.{css,js}  page assets
+GET  /bg/<page>.png    page background     GET  /export     download the paper as .ntb
+POST /chat {text}      start a user turn   POST /stop       stop the running turn
+POST /confirm {id,ok}  answer a publish confirmation
+POST /upload?name=...  raw file body       POST /page       add a blank page
+POST /edit {op, ...}   user edit: erase {block} | move {block,dx,dy} | undo | delete_page {page} | title {title}
 """
+
 from __future__ import annotations
 
 import json
@@ -54,7 +55,7 @@ def make_handler(studio: Studio):
             if u.path == "/":
                 return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             if u.path.startswith("/static/"):
-                name = u.path[len("/static/"):]
+                name = u.path[len("/static/") :]
                 if name not in STATIC_TYPES:
                     return self._send(404, b"")
                 return self._send(200, (STATIC / name).read_bytes(), STATIC_TYPES[name])
@@ -68,8 +69,9 @@ def make_handler(studio: Studio):
                 return self._send(200, png.read_bytes(), "image/png") if png else self._send(404, b"")
             if u.path == "/export":
                 out = studio.doc.export_ntb(studio.dir / "export" / f"{safe_name(studio.doc.title)}.ntb")
-                return self._send(200, Path(out["ntb"]).read_bytes(), "application/octet-stream",
-                                  {"Content-Disposition": f'attachment; filename="{Path(out["ntb"]).name}"'})
+                return self._send(
+                    200, Path(out["ntb"]).read_bytes(), "application/octet-stream", {"Content-Disposition": f'attachment; filename="{Path(out["ntb"]).name}"'}
+                )
             self._send(404, b"")
 
         def do_POST(self) -> None:

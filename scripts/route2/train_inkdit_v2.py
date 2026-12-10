@@ -6,7 +6,9 @@ Reuses the proven InkVAE 4x latents (`models/inkdit/latents.npz`), filters to pu
 (zero CJK), tokenizes LaTeX commands atomically, and trains CrossAttnFlowDiT with periodic
 visual sample checkpoints so we can verify readability live!
 """
+
 import os
+
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import argparse
 import json
@@ -21,14 +23,16 @@ import torch
 from PIL import Image, ImageDraw
 
 from notability_ai.paths import DIFFINK, MODELS
+
 sys.path.insert(0, str(DIFFINK))
 
-from model.vae import VAE  # noqa: E402
 from model.gmm import get_mixture_coef_max  # noqa: E402
+from model.vae import VAE  # noqa: E402
+from train_inkvae import load_corpus, pick_device  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
-from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
+
 from notability_ai.route2.flow_dit_v2 import CrossAttnFlowDiT  # noqa: E402
-from train_inkvae import pick_device, load_corpus  # noqa: E402
+from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
 
 
 def draw_seq5(seq5, W=860, H=96, color=(0, 70, 190)):
@@ -48,9 +52,9 @@ def draw_seq5(seq5, W=860, H=96, color=(0, 70, 190)):
         if seq5[i, 3] > 0.5 or seq5[i, 4] > 0.5:
             continue
         d.line(
-            [(ox + (xs[i] - x0) * sc, oy + (ys[i] - y0) * sc),
-             (ox + (xs[i + 1] - x0) * sc, oy + (ys[i + 1] - y0) * sc)],
-            fill=color, width=2,
+            [(ox + (xs[i] - x0) * sc, oy + (ys[i] - y0) * sc), (ox + (xs[i + 1] - x0) * sc, oy + (ys[i + 1] - y0) * sc)],
+            fill=color,
+            width=2,
         )
     return img
 
@@ -85,7 +89,7 @@ def save_preview(model, vae, tok, ref_lat, ref_label, mean, std, fpt, dev, out_p
                 break
         im = draw_seq5(seq)
         pan = Image.new("RGB", (876, 118), (248, 248, 248))
-        ImageDraw.Draw(pan).text((8, 3), f"[{i+1}] {p}  ({len(seq)} pts, {t_len} lat)", fill=(20, 60, 160))
+        ImageDraw.Draw(pan).text((8, 3), f"[{i + 1}] {p}  ({len(seq)} pts, {t_len} lat)", fill=(20, 60, 160))
         pan.paste(im, (8, 18))
         panels.append(pan)
     canvas = Image.new("RGB", (876, sum(p.height + 4 for p in panels) + 4), (225, 225, 225))
@@ -135,10 +139,19 @@ def main():
     allz = np.concatenate([lat[r["id"]] for r in tr])
     mean, std = allz.mean(0).astype(np.float32), (allz.std(0) + 1e-5).astype(np.float32)
     fpt = float(np.median([len(lat[r["id"]]) / max(1, len(tokenize_latex(r["label"]))) for r in tr]))
-    (out / "meta.json").write_text(json.dumps({
-        "mean": mean.tolist(), "std": std.tolist(), "fpt": fpt, "vae": args.vae,
-        "train_lines": len(tr), "val_lines": len(va), "vocab_size": len(tok.itos),
-    }))
+    (out / "meta.json").write_text(
+        json.dumps(
+            {
+                "mean": mean.tolist(),
+                "std": std.tolist(),
+                "fpt": fpt,
+                "vae": args.vae,
+                "train_lines": len(tr),
+                "val_lines": len(va),
+                "vocab_size": len(tok.itos),
+            }
+        )
+    )
     print(f"Pure En+Math: train={len(tr)} val={len(va)} vocab={len(tok.itos)} fpt={fpt:.2f}", flush=True)
 
     lat_dim = allz.shape[1]
@@ -212,7 +225,7 @@ def main():
 
     def buckets(rs, shuffle: bool):
         idx = sorted(range(len(rs)), key=lambda i: len(lat[rs[i]["id"]]))
-        bl = [idx[i:i + args.bs] for i in range(0, len(idx), args.bs)]
+        bl = [idx[i : i + args.bs] for i in range(0, len(idx), args.bs)]
         if shuffle:
             random.shuffle(bl)
         return bl
@@ -246,7 +259,8 @@ def main():
                         vs.append(flow_loss([va[i] for i in bb], False).item())
                 model.train()
                 rec = {"step": step, "train_ema": ema, "val": float(np.mean(vs))}
-                logf.write(json.dumps(rec) + "\n"); logf.flush()
+                logf.write(json.dumps(rec) + "\n")
+                logf.flush()
                 print("EVAL", rec, flush=True)
                 torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "step": step}, ck)
             if (args.preview_every and step % args.preview_every == 0) or done:

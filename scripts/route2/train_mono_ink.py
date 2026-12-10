@@ -5,7 +5,9 @@ train_mono_ink.py — Train Route 2 Architecture B (EXPERIMENTAL pretraining; Mo
 Trains on pure English+Math 6D Apple Pencil trajectories (with real pressure w!) and saves
 visual readability previews every 500 steps so we can compare directly against InkDiT-v2.
 """
+
 import os
+
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import argparse
 import json
@@ -17,12 +19,11 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
+from train_inkvae import pick_device  # noqa: E402
 
 from notability_ai.paths import DATA, MODELS
-
 from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
 from notability_ai.route2.mono_ink import MonoInkMDN  # noqa: E402
-from train_inkvae import pick_device  # noqa: E402
 
 
 def draw_seq6(seq6, W=860, H=96, color=(0, 80, 180)):
@@ -44,9 +45,9 @@ def draw_seq6(seq6, W=860, H=96, color=(0, 80, 180)):
             continue
         lw = max(1, int(round(1.6 * 0.5 * (ws[i] + ws[i + 1]))))
         d.line(
-            [(ox + (xs[i] - x0) * sc, oy + (ys[i] - y0) * sc),
-             (ox + (xs[i + 1] - x0) * sc, oy + (ys[i + 1] - y0) * sc)],
-            fill=color, width=lw,
+            [(ox + (xs[i] - x0) * sc, oy + (ys[i] - y0) * sc), (ox + (xs[i + 1] - x0) * sc, oy + (ys[i + 1] - y0) * sc)],
+            fill=color,
+            width=lw,
         )
     return img
 
@@ -77,7 +78,7 @@ def save_preview(model, tok, prime_seq, prime_text, dev, out_png):
         seq = model.sample(ids, prime_seq=pt_t, bias=1.8, max_steps=650, seed=42 + i)
         im = draw_seq6(seq)
         pan = Image.new("RGB", (876, 118), (248, 248, 248))
-        ImageDraw.Draw(pan).text((8, 3), f"[MonoInk #{i+1}] {p}  ({len(seq)} pts)", fill=(20, 60, 160))
+        ImageDraw.Draw(pan).text((8, 3), f"[MonoInk #{i + 1}] {p}  ({len(seq)} pts)", fill=(20, 60, 160))
         pan.paste(im, (8, 18))
         panels.append(pan)
     canvas = Image.new("RGB", (876, sum(p.height + 4 for p in panels) + 4), (225, 225, 225))
@@ -197,7 +198,7 @@ def main():
 
     def buckets(rs, shuffle: bool):
         idx = sorted(range(len(rs)), key=lambda i: len(data[rs[i]["id"]]))
-        bl = [idx[i:i + args.bs] for i in range(0, len(idx), args.bs)]
+        bl = [idx[i : i + args.bs] for i in range(0, len(idx), args.bs)]
         if shuffle:
             random.shuffle(bl)
         return bl
@@ -222,7 +223,7 @@ def main():
             step += 1
             ema = loss.item() if ema is None else 0.97 * ema + 0.03 * loss.item()
             if step % 50 == 0:
-                print(f"step {step} loss {ema:.3f} (nll {nll.item():.2f} w {wl.item():.3f} pen {pl.item():.3f}) {(time.time() - t0)/60:.1f}min", flush=True)
+                print(f"step {step} loss {ema:.3f} (nll {nll.item():.2f} w {wl.item():.3f} pen {pl.item():.3f}) {(time.time() - t0) / 60:.1f}min", flush=True)
             done = step >= args.steps or (args.time_budget_min and (time.time() - t0) / 60 > args.time_budget_min)
             if step % args.eval_every == 0 or done:
                 model.eval()
@@ -231,10 +232,14 @@ def main():
                 with torch.no_grad():
                     for bb in buckets(va, False)[:15]:
                         a, b_, c_ = run_batch([va[i] for i in bb], False)
-                        vn += a.item(); vw += b_.item(); vp += c_.item(); nb += 1
+                        vn += a.item()
+                        vw += b_.item()
+                        vp += c_.item()
+                        nb += 1
                 model.train()
                 rec = {"step": step, "train_ema": ema, "val_nll": vn / nb, "val_w": vw / nb, "val_pen": vp / nb}
-                logf.write(json.dumps(rec) + "\n"); logf.flush()
+                logf.write(json.dumps(rec) + "\n")
+                logf.flush()
                 print("EVAL", rec, flush=True)
                 torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "step": step}, ck)
             if (args.preview_every and step % args.preview_every == 0) or done:

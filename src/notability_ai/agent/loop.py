@@ -9,20 +9,22 @@
 Stops early on `max_errors` consecutive failed tool calls (the model is stuck). Every turn and call is
 written to the trace; `on_event` lets a UI show progress.
 """
+
 from __future__ import annotations
 
 import base64
 import json
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from .llm import ChatModel
 from .memory import MemoryStore
 from .tools import Confirm, ToolRegistry
 from .trace import Trace
 
-OnEvent = Callable[[str, Dict[str, Any]], None]
+OnEvent = Callable[[str, dict[str, Any]], None]
 
 
 @dataclass
@@ -30,12 +32,18 @@ class RunResult:
     status: str  # done | incomplete | max_steps | stuck | stopped
     answer: str
     steps: int
-    calls: List[Dict[str, Any]] = field(default_factory=list)
-    usage: Dict[str, int] = field(default_factory=dict)
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
 
-    def summary(self) -> Dict[str, Any]:
-        return {"status": self.status, "answer": self.answer, "steps": self.steps, "tool_calls": len(self.calls),
-                "failed_calls": sum(not c["ok"] for c in self.calls), "usage": self.usage}
+    def summary(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "answer": self.answer,
+            "steps": self.steps,
+            "tool_calls": len(self.calls),
+            "failed_calls": sum(not c["ok"] for c in self.calls),
+            "usage": self.usage,
+        }
 
 
 @dataclass
@@ -43,12 +51,12 @@ class Agent:
     model: ChatModel
     tools: ToolRegistry
     instructions: str
-    memory: Optional[MemoryStore] = None
+    memory: MemoryStore | None = None
     max_steps: int = 40
     max_errors: int = 5
-    confirm: Optional[Confirm] = None
+    confirm: Confirm | None = None
     trace: Trace = field(default_factory=lambda: Trace(None))
-    on_event: Optional[OnEvent] = None
+    on_event: OnEvent | None = None
     keep_images: int = 2  # image messages kept in full; older ones become their captions (context cost)
 
     def system_prompt(self) -> str:
@@ -61,11 +69,10 @@ class Agent:
         if self.on_event:
             self.on_event(kind, data)
 
-    def conversation(self) -> "Conversation":
+    def conversation(self) -> Conversation:
         return Conversation(self)
 
-    def run(self, task: str, messages: Optional[List[Dict[str, Any]]] = None,
-            stop: Optional[threading.Event] = None) -> RunResult:
+    def run(self, task: str, messages: list[dict[str, Any]] | None = None, stop: threading.Event | None = None) -> RunResult:
         """One user turn. `messages`: an ongoing conversation (system message first) to continue in place;
         `stop`: set it to end the turn at the next safe point (between model calls / tool calls)."""
         if messages is None:
@@ -87,25 +94,29 @@ class Agent:
             for k, v in turn.usage.items():
                 res.usage[k] = res.usage.get(k, 0) + v
             messages.append(turn.to_message())
-            self._emit("turn", step=step, content=turn.content, finish=turn.finish_reason, reasoning=turn.reasoning,
-                       calls=[{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls])
+            self._emit(
+                "turn",
+                step=step,
+                content=turn.content,
+                finish=turn.finish_reason,
+                reasoning=turn.reasoning,
+                calls=[{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls],
+            )
             if not turn.tool_calls:
                 cut = turn.finish_reason in ("length", "incomplete", "max_output_tokens", "content_filter")
                 res.status, res.answer = ("incomplete" if cut else "done"), turn.content
                 break
-            shown: List[Any] = []
+            shown: list[Any] = []
             for call in turn.tool_calls:
                 if stopped():  # every tool call still needs a result message, or the history is invalid
-                    messages.append({"role": "tool", "tool_call_id": call.id,
-                                     "content": '{"ok": false, "error": "stopped by the user"}'})
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": '{"ok": false, "error": "stopped by the user"}'})
                     continue
                 r = self.tools.call(call.name, call.arguments, self.confirm)
                 shown += r.images
                 content = r.to_content()
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
                 res.calls.append({"step": step, "name": call.name, "ok": r.ok, "seconds": r.seconds})
-                self._emit("tool", step=step, name=call.name, arguments=_loads(call.arguments), ok=r.ok,
-                           seconds=r.seconds, result=content)
+                self._emit("tool", step=step, name=call.name, arguments=_loads(call.arguments), ok=r.ok, seconds=r.seconds, result=content)
                 errors = 0 if r.ok else errors + 1
             if shown:  # tool messages are text-only: the images follow as one user message
                 messages.append(image_message(shown))
@@ -117,21 +128,19 @@ class Agent:
         return res
 
 
-def image_message(images: List[Any]) -> Dict[str, Any]:
+def image_message(images: list[Any]) -> dict[str, Any]:
     """Chat-format user message carrying tool images (caption text + PNG data URLs)."""
-    content: List[Dict[str, Any]] = [{"type": "text", "text": "[tool images] " + "; ".join(c for c, _ in images)}]
+    content: list[dict[str, Any]] = [{"type": "text", "text": "[tool images] " + "; ".join(c for c, _ in images)}]
     for _, png in images:
-        content.append({"type": "image_url", "image_url": {
-            "url": "data:image/png;base64," + base64.b64encode(png).decode(), "detail": "high"}})
+        content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode(), "detail": "high"}})
     return {"role": "user", "content": content, "tool_images": True}
 
 
-def _prune_images(messages: List[Dict[str, Any]], keep: int) -> None:
+def _prune_images(messages: list[dict[str, Any]], keep: int) -> None:
     idx = [i for i, m in enumerate(messages) if m.get("tool_images") and isinstance(m.get("content"), list)]
     for i in idx[:-keep] if keep else idx:
         text = messages[i]["content"][0]["text"]
-        messages[i] = {"role": "user", "content": text + " (image no longer shown; view again if needed)",
-                       "tool_images": True}
+        messages[i] = {"role": "user", "content": text + " (image no longer shown; view again if needed)", "tool_images": True}
 
 
 class Conversation:
@@ -139,9 +148,9 @@ class Conversation:
 
     def __init__(self, agent: Agent):
         self.agent = agent
-        self.messages: List[Dict[str, Any]] = [{"role": "system", "content": agent.system_prompt()}]
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": agent.system_prompt()}]
 
-    def send(self, text: str, stop: Optional[threading.Event] = None) -> RunResult:
+    def send(self, text: str, stop: threading.Event | None = None) -> RunResult:
         return self.agent.run(text, messages=self.messages, stop=stop)
 
 

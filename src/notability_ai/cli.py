@@ -12,6 +12,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw studio [--session NAME]         -> local web studio: paper left, chat right, live handwriting
   nbw agent-eval [--k 3]              -> end-to-end agent evaluation on evals/tasks.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -21,16 +22,15 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any
 
-from .paths import (CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS,
-                    notability_bin)
+from .paths import CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS, notability_bin
 
 
 class CliError(Exception):
     """A failed command. `payload` (if set) is emitted as the JSON line on stdout, else `str(e)` goes to stderr."""
 
-    def __init__(self, msg: str, payload: Optional[dict] = None):
+    def __init__(self, msg: str, payload: dict | None = None):
         super().__init__(msg)
         self.payload = payload
 
@@ -107,8 +107,7 @@ def cmd_inspect(a) -> dict:
     zones = []
     for pg in detect_pdf_writable_regions(str(pdf)):
         for z in pg.get("zones", []):
-            zones.append({"page": z["page"], "rect": [round(z["x0"]), round(z["y0"]), round(z["x1"]), round(z["y1"])],
-                          "after": z.get("after_text", "")[:60]})
+            zones.append({"page": z["page"], "rect": [round(z["x0"]), round(z["y0"]), round(z["x1"]), round(z["y1"])], "after": z.get("after_text", "")[:60]})
         for k, b in (pg.get("inline_blanks") or {}).items():
             zones.append({"page": pg["page"], "field": k, "rect": [round(b["x0"]), round(b["y0"]), round(b["x1"]), round(b["y1"])]})
     res["zones"] = zones
@@ -122,7 +121,7 @@ def cmd_build(a) -> dict:
     try:
         return build(a.plan, out=a.out, previews=not a.no_preview)
     except ValueError as e:
-        raise CliError(str(e), payload={"error": str(e)})
+        raise CliError(str(e), payload={"error": str(e)}) from e
 
 
 def cmd_try(a) -> dict:
@@ -130,19 +129,25 @@ def cmd_try(a) -> dict:
 
     d = OUTPUTS / "_try"
     d.mkdir(parents=True, exist_ok=True)
-    plan = {"title": "try", "out": "try.ntb", "compose": [{"images": []}], "fontsize": a.fs, "seed": a.seed,
-            "layout": bool(a.layout),
-            "flows": [{"page": 0, "region": [62, 40, 562, 760], "label": "try", "lines": a.latex}]}
+    plan = {
+        "title": "try",
+        "out": "try.ntb",
+        "compose": [{"images": []}],
+        "fontsize": a.fs,
+        "seed": a.seed,
+        "layout": bool(a.layout),
+        "flows": [{"page": 0, "region": [62, 40, 562, 760], "label": "try", "lines": a.latex}],
+    }
     (d / "try.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     try:
         r = build(str(d / "try.json"))
     except ValueError as e:
-        raise CliError(str(e), payload={"error": str(e)})
+        raise CliError(str(e), payload={"error": str(e)}) from e
     return {"png": str(d / "try" / "p1.png"), "pages": r["pages"], "warn": r["warn"]}
 
 
 # ---------------------------------------------------------------- publish
-def _folder_notes(folder: str) -> List[dict]:
+def _folder_notes(folder: str) -> list[dict]:
     data = _nb_json("notes", "list", "--folder", folder)
     return [{"id": d["id"], "title": d["title"]} for d in _walk(data) if "id" in d and "title" in d]
 
@@ -180,19 +185,37 @@ def cmd_publish(a) -> dict:
 def cmd_glyphs(a) -> dict:
     card = json.loads(CARD.read_text(encoding="utf-8"))["symbols"]
     singles = sorted(k for k in card if len(k) == 1)
-    return {"symbols": len(card), "chars": "".join(singles), "ligatures": sorted(k for k in card if len(k) > 1),
-            "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)"}
+    return {
+        "symbols": len(card),
+        "chars": "".join(singles),
+        "ligatures": sorted(k for k in card if len(k) > 1),
+        "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)",
+    }
 
 
-def _run_job(args: List[str]) -> tuple:
+def _run_job(args: list[str]) -> tuple:
     r = subprocess.run([PY, "-W", "ignore", *args], cwd=ROOT, capture_output=True, text=True)
     return r, [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
 
 
+LINT_TARGETS = ["src", "tests", "benchmarks", "scripts"]
+
+
 def cmd_verify(a) -> dict:
     res = {}
-    tests = {"tests": "tests/test_pipeline.py", "agent": "tests/test_agent.py", "layout_apply": "tests/test_layout_apply.py",
-             "studio": "tests/test_studio.py", "golden": "tests/test_golden.py"}
+    lint_ok, lint_key = True, ""
+    for sub in (["check", *LINT_TARGETS], ["format", "--check", *LINT_TARGETS]):
+        r, lines = _run_job(["-m", "ruff", *sub])
+        lint_ok &= r.returncode == 0
+        lint_key = lines[-1] if lines else ""
+    res["lint"] = {"ok": lint_ok, "summary": lint_key.strip()[:120]}
+    tests = {
+        "tests": "tests/test_pipeline.py",
+        "agent": "tests/test_agent.py",
+        "layout_apply": "tests/test_layout_apply.py",
+        "studio": "tests/test_studio.py",
+        "golden": "tests/test_golden.py",
+    }
     for k, f in tests.items():
         r, lines = _run_job(["-m", "pytest", "-q", "-p", "no:cacheprovider", f])
         key = next((ln for ln in reversed(lines) if re.search(r"\b\d+ (passed|failed|errors?)\b", ln)), lines[-1] if lines else "")
@@ -210,8 +233,8 @@ def cmd_verify(a) -> dict:
 def cmd_score(a) -> dict:
     try:
         import torch  # noqa: F401
-    except ImportError:
-        raise CliError("torch missing: run `uv sync --extra ml` in the project")
+    except ImportError as e:
+        raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
     from .naturalness import score
 
     return score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats)  # seed: engine rng + split; real subset is fixed
@@ -259,13 +282,30 @@ def cmd_card_sync(a) -> dict:
         backup = bdir / f"personal_card.{time.strftime('%Y%m%d-%H%M%S')}.json"
         shutil.copy(card, backup)
     spec = a.spec or str(PENMARK / "master_spec.json")
-    r = subprocess.run([PY, "-W", "ignore", str(SCRIPTS / "ingest_template_ntb.py"), str(ntb), "--spec", spec,
-                        "--card", str(card), "--sheet", str(sheet), "--merge", a.merge,
-                        "--id-prefix", "tpl" if not a.note else "prac_" + "".join(c if c.isalnum() else "_" for c in a.note)],
-                       cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(
+        [
+            PY,
+            "-W",
+            "ignore",
+            str(SCRIPTS / "ingest_template_ntb.py"),
+            str(ntb),
+            "--spec",
+            spec,
+            "--card",
+            str(card),
+            "--sheet",
+            str(sheet),
+            "--merge",
+            a.merge,
+            "--id-prefix",
+            "tpl" if not a.note else "prac_" + "".join(c if c.isalnum() else "_" for c in a.note),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
     tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-3:]
-    out = {"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet),
-           "backup": str(backup) if backup else None, "log": tail}
+    out = {"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "backup": str(backup) if backup else None, "log": tail}
     if r.returncode != 0:
         raise CliError("card-sync failed", payload=out)
     return out
@@ -283,7 +323,7 @@ def cmd_practice(a) -> dict:
     try:
         return make_practice_sheet(a.symbols, a.name)
     except ValueError as e:
-        raise CliError(str(e), payload={"error": str(e)})
+        raise CliError(str(e), payload={"error": str(e)}) from e
 
 
 def cmd_adapt(a) -> dict:
@@ -294,10 +334,14 @@ def cmd_adapt(a) -> dict:
 
     fit = run(workers=a.workers)
     stats = build_all()
-    return {"fit": {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units_ok", "symbols_covered")},
-            "bank": stats["bank"], "chart": stats["chart"],
-            "heldout": {q: {k: v for k, v in d.items() if k.startswith("bias")} for q, d in stats["heldout"].items()},
-            "audit": audit(), "profile": profile()}
+    return {
+        "fit": {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units_ok", "symbols_covered")},
+        "bank": stats["bank"],
+        "chart": stats["chart"],
+        "heldout": {q: {k: v for k, v in d.items() if k.startswith("bias")} for q, d in stats["heldout"].items()},
+        "audit": audit(),
+        "profile": profile(),
+    }
 
 
 def cmd_agent(a) -> dict:
@@ -344,7 +388,8 @@ def cmd_studio(a) -> None:
 
 
 def cmd_agent_eval(a) -> dict:
-    from .agent.evaluate import load_tasks, run as run_evals
+    from .agent.evaluate import load_tasks
+    from .agent.evaluate import run as run_evals
     from .agent.llm import make_model
 
     tasks = load_tasks(only=a.only)
@@ -353,8 +398,7 @@ def cmd_agent_eval(a) -> dict:
 
         return regrade(Path(a.regrade), load_tasks())
     log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr))
-    return run_evals(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k,
-                     max_steps=a.max_steps, log=log)
+    return run_evals(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k, max_steps=a.max_steps, log=log)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -403,8 +447,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
     s.add_argument("--note", help="template note title/id (default: the master template)")
     s.add_argument("--spec", help="cell spec of that template (default: master_spec.json)")
-    s.add_argument("--merge", choices=["replace", "auto"], default="replace",
-                   help="replace: filled symbols replace their variants; auto: replace only if >= 6 filled, else add")
+    s.add_argument(
+        "--merge",
+        choices=["replace", "auto"],
+        default="replace",
+        help="replace: filled symbols replace their variants; auto: replace only if >= 6 filled, else add",
+    )
     s.set_defaults(fn=cmd_card_sync)
     s = sub.add_parser("audit", help="glyph card weaknesses from the user's notes: missing / few variants / mismatch")
     s.add_argument("--top", type=int, default=15)
@@ -447,7 +495,7 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
-def run(argv: List[str]) -> dict:
+def run(argv: list[str]) -> dict:
     """Parse nbw arguments and run the command in-process; returns its result. Failures raise CliError."""
     a = _parser().parse_args(argv)
     return a.fn(a)

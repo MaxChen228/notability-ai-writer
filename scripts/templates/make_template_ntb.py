@@ -10,15 +10,15 @@ Creates:
 Covers 106 core symbols (a-z, A-Z, 0-9, math operators, Greek) + 14 high-frequency math ligatures
 (dx, dt, dy, du, dv, sin, cos, tan, ln, lim, exp, log, sec, det) = 120 rows x 10 spacious boxes!
 """
+
 import argparse
 import json
 from pathlib import Path
 
 import fitz  # PyMuPDF
 
-from notability_ai.paths import OUTPUTS, PENMARK
-
 from notability_ai.ntb_codec import write_ntb
+from notability_ai.paths import OUTPUTS, PENMARK
 
 SYMBOLS_ORDERED = (
     list("abcdefghijklmnopqrstuvwxyz")
@@ -32,19 +32,42 @@ SYMBOLS_ORDERED = (
 
 # Readable ASCII fallback hints for Unicode math/Greek labels on PDF margin
 SYMBOL_SUBLABELS = {
-    "∫": "int", "∞": "inf", "∑": "sum", "√": "sqrt",
-    "⇒": "=>", "→": "->", "≤": "<=", "≥": ">=", "≠": "!=", "±": "+/-", "·": "cdot",
-    "π": "pi", "θ": "theta", "α": "alpha", "β": "beta", "γ": "gamma",
-    "λ": "lam", "μ": "mu", "ω": "omega", "Δ": "Delta", "∂": "del",
-    "∇": "nabla", "σ": "sigma", "φ": "phi", "ε": "eps",
-    "'": "prime", ",": "comma", ".": "dot", ":": "colon",
+    "∫": "int",
+    "∞": "inf",
+    "∑": "sum",
+    "√": "sqrt",
+    "⇒": "=>",
+    "→": "->",
+    "≤": "<=",
+    "≥": ">=",
+    "≠": "!=",
+    "±": "+/-",
+    "·": "cdot",
+    "π": "pi",
+    "θ": "theta",
+    "α": "alpha",
+    "β": "beta",
+    "γ": "gamma",
+    "λ": "lam",
+    "μ": "mu",
+    "ω": "omega",
+    "Δ": "Delta",
+    "∂": "del",
+    "∇": "nabla",
+    "σ": "sigma",
+    "φ": "phi",
+    "ε": "eps",
+    "'": "prime",
+    ",": "comma",
+    ".": "dot",
+    ":": "colon",
 }
 
 PAGE_W, PAGE_H = 612.0, 792.0  # Standard US Letter (pt)
 ROWS_PER_PAGE = 15
 COLS = 10
 
-MARGIN_L = 114.0     # [20..58] label | [60..110] Guide/Example box | [114..590] 10 writing boxes
+MARGIN_L = 114.0  # [20..58] label | [60..110] Guide/Example box | [114..590] 10 writing boxes
 MARGIN_R = 22.0
 MARGIN_T = 56.0
 MARGIN_B = 26.0
@@ -59,10 +82,10 @@ BOX_PAD_Y = 3.0
 BOX_H = ROW_H - 2 * BOX_PAD_Y  # ~41.3 pt usable box height
 
 # Relative Y positions inside each box (0 = top, 1 = bottom)
-REL_CAP = 0.22       # Cap-height / ascender line
-REL_X = 0.44         # x-height line
-REL_BASE = 0.76      # Baseline (write directly on this line!)
-REL_DESC = 0.94      # Descender line
+REL_CAP = 0.22  # Cap-height / ascender line
+REL_X = 0.44  # x-height line
+REL_BASE = 0.76  # Baseline (write directly on this line!)
+REL_DESC = 0.94  # Descender line
 
 
 def _draw_four_lines(page: fitz.Page, x0: float, x1: float, y_cap: float, y_xh: float, y_base: float, y_desc: float):
@@ -103,12 +126,16 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
         page.insert_text(
             (20, 28),
             f"Personal Handwriting Template ({copies}x)  —  Page {pno + 1}/{n_pages}",
-            fontsize=12.5, fontname=font_name, color=(0.12, 0.16, 0.28),
+            fontsize=12.5,
+            fontname=font_name,
+            color=(0.12, 0.16, 0.28),
         )
         page.insert_text(
             (20, 43),
             "Match the gray Example column's position relative to the 4 lines (solid blue = baseline). Stay inside each box.",
-            fontsize=8.2, fontname="helv", color=(0.40, 0.44, 0.52),
+            fontsize=8.2,
+            fontname="helv",
+            color=(0.40, 0.44, 0.52),
         )
 
         # Column headers: Ex + 1..10
@@ -168,17 +195,19 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
                 page.draw_rect(rect, color=(0.80, 0.82, 0.86), width=0.55)
                 _draw_four_lines(page, bx0, bx1, y_cap, y_xh, y_base, y_desc)
 
-                spec_cells.append({
-                    "page": pno,
-                    "row": r_local,
-                    "col": c,
-                    "symbol": sym,
-                    "bbox": [round(bx0, 2), round(ry0, 2), round(bx1, 2), round(ry1, 2)],
-                    "y_cap": round(y_cap, 2),
-                    "y_xheight": round(y_xh, 2),
-                    "y_baseline": round(y_base, 2),
-                    "y_descender": round(y_desc, 2),
-                })
+                spec_cells.append(
+                    {
+                        "page": pno,
+                        "row": r_local,
+                        "col": c,
+                        "symbol": sym,
+                        "bbox": [round(bx0, 2), round(ry0, 2), round(bx1, 2), round(ry1, 2)],
+                        "y_cap": round(y_cap, 2),
+                        "y_xheight": round(y_xh, 2),
+                        "y_baseline": round(y_base, 2),
+                        "y_descender": round(y_desc, 2),
+                    }
+                )
 
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     out_spec.parent.mkdir(parents=True, exist_ok=True)

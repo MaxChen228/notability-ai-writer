@@ -8,6 +8,7 @@ with exact character/symbol/short-ligature or null (if messy/broken/scribble), a
     data/route1_bank/personal_bank_labeled.jsonl
 Ready for zero-GPU, pixel-exact, size-matched Route 1 synthesis!
 """
+
 import argparse
 import io
 import json
@@ -16,11 +17,10 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import List
 
-from PIL import Image, ImageDraw
 from google import genai
 from google.genai import types
+from PIL import Image, ImageDraw
 
 from notability_ai.paths import DATA
 
@@ -42,7 +42,7 @@ def load_gemini_key() -> str:
     raise RuntimeError("GEMINI_API_KEY not found in env or ~/.secrets/gemini.env")
 
 
-def render_contact_sheet(items: List[dict], cols: int = 10, rows: int = 6) -> bytes:
+def render_contact_sheet(items: list[dict], cols: int = 10, rows: int = 6) -> bytes:
     cw, ch = 92, 96
     img = Image.new("RGB", (cols * cw, rows * ch), (255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -77,13 +77,15 @@ def render_contact_sheet(items: List[dict], cols: int = 10, rows: int = 6) -> by
                     w0, w1 = cur_w, (seg[7] if 0.2 < seg[7] < 5.0 else 1.2)
                     prev = p0
                     for step in range(1, 7):
-                        t = step / 6.0; mt = 1.0 - t
-                        px = mt**3*p0[0] + 3*mt**2*t*p1[0] + 3*mt*t**2*p2[0] + t**3*p3[0]
-                        py = mt**3*p0[1] + 3*mt**2*t*p1[1] + 3*mt*t**2*p2[1] + t**3*p3[1]
+                        t = step / 6.0
+                        mt = 1.0 - t
+                        px = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+                        py = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
                         rad = max(0.7, sw * 0.5 * (w0 * mt + w1 * t))
                         draw.line([prev, (px, py)], fill=(0, 0, 0), width=max(1, int(round(rad * 2))))
                         prev = (px, py)
-                    cur = p3; cur_w = w1
+                    cur = p3
+                    cur_w = w1
                 elif cmd == "L" and cur is not None:
                     p1 = (cx + (sox + seg[1] - mx) * sc, cy + (soy + seg[2] - my) * sc)
                     draw.line([cur, p1], fill=(0, 0, 0), width=max(1, int(round(sw))))
@@ -118,11 +120,11 @@ def _parse_retry_delay(err_str: str, default: float) -> float:
 def label_sheet(
     client: genai.Client,
     model: str,
-    items: List[dict],
+    items: list[dict],
     cols: int = 10,
     rows: int = 6,
     max_retries: int = 5,
-) -> List[dict]:
+) -> list[dict]:
     png_bytes = render_contact_sheet(items, cols=cols, rows=rows)
     prompt = build_prompt(cols, rows, len(items))
     last_err = None
@@ -154,7 +156,7 @@ def label_sheet(
             last_err = e
             es = str(e)
             if any(code in es for code in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500")):
-                wait_s = _parse_retry_delay(es, 12.0 * (2 ** attempt))
+                wait_s = _parse_retry_delay(es, 12.0 * (2**attempt))
                 print(f"    [rate-limit/transient] retry {attempt + 1}/{max_retries} after {wait_s:.1f}s...", flush=True)
                 time.sleep(wait_s)
                 continue
@@ -187,7 +189,7 @@ def main():
 
     # Prefer clean university calculus/physics/math/English notes (balanced sample across notes!)
     pool = []
-    with open(cand_path, "r", encoding="utf-8") as f:
+    with open(cand_path, encoding="utf-8") as f:
         for line in f:
             rec = json.loads(line)
             if rec["id"] in done_ids:
@@ -199,8 +201,11 @@ def main():
     rng = random.Random(args.seed)
     rng.shuffle(pool)
     target = pool[: args.sheets * per_sheet]
-    batches = [target[i:i + per_sheet] for i in range(0, len(target), per_sheet)]
-    print(f"Labeling {len(target)} glyph candidates across {len(batches)} sheets ({args.cols}x{args.rows}={per_sheet}/sheet, interval={args.min_interval}s) using {args.model}...", flush=True)
+    batches = [target[i : i + per_sheet] for i in range(0, len(target), per_sheet)]
+    print(
+        f"Labeling {len(target)} glyph candidates across {len(batches)} sheets ({args.cols}x{args.rows}={per_sheet}/sheet, interval={args.min_interval}s) using {args.model}...",
+        flush=True,
+    )
 
     total_kept = 0
     errors = 0
@@ -225,8 +230,9 @@ def main():
 
     # Print bank coverage summary
     from collections import Counter
+
     counts = Counter()
-    with open(out_path, "r", encoding="utf-8") as f:
+    with open(out_path, encoding="utf-8") as f:
         for line in f:
             if line.strip():
                 counts[json.loads(line)["label"]] += 1

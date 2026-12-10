@@ -1,4 +1,5 @@
 """End-to-end verification tests for notability-ai-writer (Codec, Layout, Route 1, Route 2)."""
+
 import math
 
 import pytest
@@ -41,9 +42,7 @@ def _route2_rebuilt():
     seq_6d, meta = strokes_to_6d_sequence(real_strokes, step_pt=2.0)
     assert seq_6d.ndim == 2 and seq_6d.shape[1] == 6 and len(seq_6d) > 20
     assert to_diffink_5d(seq_6d).shape == (len(seq_6d), 5)
-    return sequence_6d_to_notability_strokes(
-        seq_6d, meta["origin_x"], meta["origin_y"], meta["scale_y"], page_idx=0
-    )
+    return sequence_6d_to_notability_strokes(seq_6d, meta["origin_x"], meta["origin_y"], meta["scale_y"], page_idx=0)
 
 
 def test_route2_6d_fidelity():

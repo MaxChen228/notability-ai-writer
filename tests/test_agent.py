@@ -1,4 +1,5 @@
 """Agent core tests: registry validation/gating, memory persistence, loop control flow (scripted model, no network)."""
+
 import json
 
 from notability_ai.agent import Agent, AssistantTurn, MemoryStore, ScriptedModel, ToolCall, ToolRegistry, params
@@ -38,8 +39,7 @@ def _call(name, args, i="c"):
 
 
 def test_validate_subset():
-    s = params(["n"], n={"type": "integer"}, tags={"type": "array", "items": {"type": "string"}},
-               mode={"type": "string", "enum": ["a", "b"]})
+    s = params(["n"], n={"type": "integer"}, tags={"type": "array", "items": {"type": "string"}}, mode={"type": "string", "enum": ["a", "b"]})
     assert validate(s, {"n": 1, "tags": ["x"], "mode": "a"}) == []
     errs = validate(s, {"n": True, "tags": [1], "mode": "c", "zzz": 0})
     assert any("expected integer" in e for e in errs)  # bool is not an integer
@@ -83,10 +83,12 @@ def test_memory_persists_and_renders(tmp_path):
 
 def test_loop_runs_tools_then_answers(tmp_path):
     log = []
-    model = ScriptedModel([
-        AssistantTurn("adding", [_call("add", {"a": 1, "b": 2}, "c1"), _call("explode", {}, "c2")]),
-        AssistantTurn("the sum is 3"),
-    ])
+    model = ScriptedModel(
+        [
+            AssistantTurn("adding", [_call("add", {"a": 1, "b": 2}, "c1"), _call("explode", {}, "c2")]),
+            AssistantTurn("the sum is 3"),
+        ]
+    )
     mem = MemoryStore(tmp_path / "m.json")
     mem.remember("likes", "boxed answers")
     res = Agent(model, _registry(log), "INSTR", memory=mem).run("add 1 and 2")
@@ -173,9 +175,23 @@ def test_handwriting_tools_offline(tmp_path):
     mem = MemoryStore(tmp_path / "m.json")
     mem.remember("plan.fontsize", 12)
     reg = build_tools(tmp_path / "ws", mem)
-    assert {"capabilities", "inspect_source", "preview", "save_plan", "build", "publish", "sync_template",
-            "adapt_layout", "style_status", "remember", "forget", "audit_card", "make_practice_sheet",
-            "publish_practice_sheet", "ingest_practice"} <= set(reg.tools)
+    assert {
+        "capabilities",
+        "inspect_source",
+        "preview",
+        "save_plan",
+        "build",
+        "publish",
+        "sync_template",
+        "adapt_layout",
+        "style_status",
+        "remember",
+        "forget",
+        "audit_card",
+        "make_practice_sheet",
+        "publish_practice_sheet",
+        "ingest_practice",
+    } <= set(reg.tools)
     assert reg.tools["sync_template"].needs_confirm({"dry": False}) and not reg.tools["sync_template"].needs_confirm({})
     assert reg.tools["publish"].confirm and not reg.tools["build"].confirm
     plan = {"title": "T", "src_pdf": None, "flows": [{"page": 0, "label": None, "region": [62, 40, 562, 760], "lines": ["x=1"]}]}
@@ -187,7 +203,9 @@ def test_handwriting_tools_offline(tmp_path):
     assert "label" not in saved["flows"][0]  # nested nulls dropped too
     ws = tmp_path / "ws"
     (ws / "hw.ntb").write_bytes(b"x")
-    import os, time as _t
+    import os
+    import time as _t
+
     os.utime(ws / "hw.ntb", (_t.time() - 60, _t.time() - 60))  # plan newer than the build
     r = reg.call("publish", '{"name": "hw"}', confirm=lambda *a: True)
     assert not r.ok and "changed after the last build" in r.data

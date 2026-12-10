@@ -4,6 +4,7 @@ The agent acts only through the tools below; every change to the paper is broadc
 grows while the agent works. Long-running work (a user turn) runs on a worker thread; the UI can stop it, and
 answers confirmations (publishing) through `resolve`.
 """
+
 from __future__ import annotations
 
 import json
@@ -12,8 +13,9 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 import fitz
 
@@ -58,7 +60,7 @@ Memory: remember durable preferences and corrections (not task content).
 """
 
 
-def _ocr(images: List[Path]) -> List[str]:
+def _ocr(images: list[Path]) -> list[str]:
     """On-device Apple Vision OCR (scripts/vision_ocr); one text per image, in order."""
     if not images:
         return []
@@ -75,21 +77,27 @@ def _ocr(images: List[Path]) -> List[str]:
 
 
 class Studio:
-    def __init__(self, name: str, model_factory: Callable[[], Any], root: Path = STUDIO_DATA,
-                 memory_path: Optional[Path] = None):
+    def __init__(self, name: str, model_factory: Callable[[], Any], root: Path = STUDIO_DATA, memory_path: Path | None = None):
         self.dir = root / name
         self.doc = Document(self.dir)
         self.memory = MemoryStore(memory_path or AGENT_DATA / "memory.json")
-        self._subs: List[queue.Queue] = []
+        self._subs: list[queue.Queue] = []
         self._subs_lock = threading.Lock()
-        self.chat: List[Dict[str, Any]] = self._load_chat()
-        self._pending: Dict[str, List[Any]] = {}  # confirm id -> [Event, answer]
-        self._notes: List[str] = []  # things the user did on the paper, told to the agent with the next message
+        self.chat: list[dict[str, Any]] = self._load_chat()
+        self._pending: dict[str, list[Any]] = {}  # confirm id -> [Event, answer]
+        self._notes: list[str] = []  # things the user did on the paper, told to the agent with the next message
         self.stop = threading.Event()
         self.busy = False
-        self.agent = Agent(model=model_factory(), tools=self._tools(), instructions=INSTRUCTIONS, memory=self.memory,
-                           max_steps=40, confirm=self._confirm, trace=Trace(self.dir / "trace.jsonl"),
-                           on_event=self._on_agent)
+        self.agent = Agent(
+            model=model_factory(),
+            tools=self._tools(),
+            instructions=INSTRUCTIONS,
+            memory=self.memory,
+            max_steps=40,
+            confirm=self._confirm,
+            trace=Trace(self.dir / "trace.jsonl"),
+            on_event=self._on_agent,
+        )
         self.conv = self.agent.conversation()
         if hasattr(self.agent.model, "on_thinking"):  # stream the reasoning summary to the UI as it is produced
             self.agent.model.on_thinking = lambda d: self.emit({"type": "think", "delta": d})
@@ -102,8 +110,15 @@ class Studio:
         q: queue.Queue = queue.Queue()
         with self._subs_lock:
             self._subs.append(q)
-        q.put({"type": "state", "doc": self.doc.ui_state(), "chat": self.chat, "busy": self.busy,
-               "confirm": [{"id": k, "detail": v[2]} for k, v in self._pending.items()]})
+        q.put(
+            {
+                "type": "state",
+                "doc": self.doc.ui_state(),
+                "chat": self.chat,
+                "busy": self.busy,
+                "confirm": [{"id": k, "detail": v[2]} for k, v in self._pending.items()],
+            }
+        )
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
@@ -111,7 +126,7 @@ class Studio:
             if q in self._subs:
                 self._subs.remove(q)
 
-    def emit(self, ev: Dict[str, Any]) -> None:
+    def emit(self, ev: dict[str, Any]) -> None:
         with self._subs_lock:
             subs = list(self._subs)
         for q in subs:
@@ -125,11 +140,11 @@ class Studio:
         tmp.replace(self.dir / "chat.json")
         self.emit({"type": "chat", "item": item})
 
-    def _load_chat(self) -> List[Dict[str, Any]]:
+    def _load_chat(self) -> list[dict[str, Any]]:
         p = self.dir / "chat.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
 
-    def _on_agent(self, kind: str, data: Dict[str, Any]) -> None:
+    def _on_agent(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "model_call":
             self.emit({"type": "agent", "state": "thinking"})
         elif kind == "turn":
@@ -179,7 +194,7 @@ class Studio:
         for k in list(self._pending):
             self.resolve(k, False)
 
-    def upload(self, name: str, data: bytes) -> Dict[str, Any]:
+    def upload(self, name: str, data: bytes) -> dict[str, Any]:
         r = self.doc.add_upload(name, data)
         pages = f", pages {r['first_page'] + 1}-{r['first_page'] + r['pages_added']}" if r["pages_added"] else ""
         self._notes.append(f"the user uploaded {r['file']}{pages}")
@@ -219,7 +234,7 @@ class Studio:
         return {"ok": True}
 
     # ------------------------------------------------------------------ confirmation (publishing)
-    def _confirm(self, name: str, args: Dict[str, Any], detail: str) -> bool:
+    def _confirm(self, name: str, args: dict[str, Any], detail: str) -> bool:
         cid = uuid.uuid4().hex[:8]
         ev = threading.Event()
         self._pending[cid] = [ev, False, detail]
@@ -240,38 +255,46 @@ class Studio:
         reg = ToolRegistry()
         doc = self.doc
 
-        @reg.tool("The paper now: pages (kind, size, PDF text excerpt, answer zones with the text above them, "
-                  "free_from_y), handwriting blocks (id, page, bbox, lines) and uploaded files.")
+        @reg.tool(
+            "The paper now: pages (kind, size, PDF text excerpt, answer zones with the text above them, "
+            "free_from_y), handwriting blocks (id, page, bbox, lines) and uploaded files."
+        )
         def read_document() -> Any:
             return doc.describe()
 
-        @reg.tool("LOOK at a page: renders it as the user sees it (uploaded background + handwriting, block ids in "
-                  "small gray) and shows you the image. Use it to read uploaded questions/diagrams and to check your "
-                  "writing after each write. region [x0,y0,x1,y1] pt zooms in on part of the page.",
-                  params(["page"], page={"type": "integer", "description": "0-based page"},
-                         region={"type": "array", "items": {"type": "number"}}))
-        def view_page(page: int, region: Optional[List[float]] = None) -> Any:
+        @reg.tool(
+            "LOOK at a page: renders it as the user sees it (uploaded background + handwriting, block ids in "
+            "small gray) and shows you the image. Use it to read uploaded questions/diagrams and to check your "
+            "writing after each write. region [x0,y0,x1,y1] pt zooms in on part of the page.",
+            params(["page"], page={"type": "integer", "description": "0-based page"}, region={"type": "array", "items": {"type": "number"}}),
+        )
+        def view_page(page: int, region: list[float] | None = None) -> Any:
             if not 0 <= page < len(doc.pages):
                 raise ValueError(f"page {page} out of range (0..{len(doc.pages) - 1})")
             p = doc.pages[page]
             self.emit({"type": "look", "page": page, "region": [float(v) for v in region] if region else [0, 0, p.w, p.h]})
             where = f"page {page}" + (f" region {[round(v) for v in region]}" if region else "")
-            return Visual({"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where},
-                          [(where, doc.render_png(page, region))])
+            return Visual({"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where}, [(where, doc.render_png(page, region))])
 
-        @reg.tool("Text of an uploaded file (PDF text layer, OCR for scans/photos): an index for exact strings and "
-                  "numbers; view_page is how you actually see a page.",
-                  params(["file"], file={"type": "string"},
-                         pages={"type": "array", "items": {"type": "integer"}, "description": "0-based pages of that file"}))
-        def read_upload(file: str, pages: Optional[List[int]] = None) -> Any:
+        @reg.tool(
+            "Text of an uploaded file (PDF text layer, OCR for scans/photos): an index for exact strings and "
+            "numbers; view_page is how you actually see a page.",
+            params(["file"], file={"type": "string"}, pages={"type": "array", "items": {"type": "integer"}, "description": "0-based pages of that file"}),
+        )
+        def read_upload(file: str, pages: list[int] | None = None) -> Any:
             return self._read_upload(file, pages)
 
-        @reg.tool("Write LaTeX lines in the user's handwriting. Default region: below the last writing on the last page. "
-                  "Returns block id, bbox, lines not written (no room), warnings.",
-                  params(["lines"], lines={"type": "array", "items": LINE_SCHEMA, "minItems": 1},
-                         page={"type": "integer", "description": "0-based page"},
-                         region={"type": "array", "items": {"type": "number"}, "description": "[x0,y0,x1,y1] pt"}))
-        def write(lines: List[Any], page: Optional[int] = None, region: Optional[List[float]] = None) -> Any:
+        @reg.tool(
+            "Write LaTeX lines in the user's handwriting. Default region: below the last writing on the last page. "
+            "Returns block id, bbox, lines not written (no room), warnings.",
+            params(
+                ["lines"],
+                lines={"type": "array", "items": LINE_SCHEMA, "minItems": 1},
+                page={"type": "integer", "description": "0-based page"},
+                region={"type": "array", "items": {"type": "number"}, "description": "[x0,y0,x1,y1] pt"},
+            ),
+        )
+        def write(lines: list[Any], page: int | None = None, region: list[float] | None = None) -> Any:
             blk, rep = doc.write(drop_nulls(lines), page, region)
             self.emit({"type": "block", "block": doc.ui_block(blk)})
             return rep
@@ -282,18 +305,17 @@ class Studio:
             self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})
             return {"erased": b.id, "page": b.page}
 
-        @reg.tool("Move a handwriting block by (dx, dy) pt, optionally to another page - cheaper than erase + "
-                  "rewrite when only the position is wrong.",
-                  params(["block", "dx", "dy"], block={"type": "string"}, dx={"type": "number"}, dy={"type": "number"},
-                         page={"type": "integer"}))
-        def move(block: str, dx: float, dy: float, page: Optional[int] = None) -> Any:
+        @reg.tool(
+            "Move a handwriting block by (dx, dy) pt, optionally to another page - cheaper than erase + rewrite when only the position is wrong.",
+            params(["block", "dx", "dy"], block={"type": "string"}, dx={"type": "number"}, dy={"type": "number"}, page={"type": "integer"}),
+        )
+        def move(block: str, dx: float, dy: float, page: int | None = None) -> Any:
             b = doc.move(block, dx, dy, page)
             self.emit({"type": "doc", "doc": doc.ui_state()})
             return {"moved": b.id, "page": b.page, "bbox": [round(v) for v in b.bbox]}
 
-        @reg.tool("Add a blank page (after `after`, default at the end). Returns its index.",
-                  params(after={"type": "integer"}, grid={"type": "boolean"}))
-        def add_page(after: Optional[int] = None, grid: bool = False) -> Any:
+        @reg.tool("Add a blank page (after `after`, default at the end). Returns its index.", params(after={"type": "integer"}, grid={"type": "boolean"}))
+        def add_page(after: int | None = None, grid: bool = False) -> Any:
             i = doc.add_page(after, grid)
             self.emit({"type": "doc", "doc": doc.ui_state()})
             return {"page": i, "pages": len(doc.pages)}
@@ -308,7 +330,7 @@ class Studio:
         def export() -> Any:
             return doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")
 
-        def _pub_detail(folder: Optional[str] = None) -> str:
+        def _pub_detail(folder: str | None = None) -> str:
             folder = folder or DEFAULT_FOLDER
             out = doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")  # local file only
             try:
@@ -318,16 +340,21 @@ class Studio:
             extra = f"; replaces {len(old)} older note(s) with that title" if old else ""
             return f"Put '{doc.title}' ({len(doc.pages)} pages) into Notability folder '{folder}'{extra}?"
 
-        @reg.tool("Put the paper into Notability (asks the user first). Exports, then imports into the folder; "
-                  "an older note with the same title is moved to the trash.",
-                  params(folder={"type": "string"}), confirm=True, describe=_pub_detail)
-        def publish(folder: Optional[str] = None) -> Any:
+        @reg.tool(
+            "Put the paper into Notability (asks the user first). Exports, then imports into the folder; "
+            "an older note with the same title is moved to the trash.",
+            params(folder={"type": "string"}),
+            confirm=True,
+            describe=_pub_detail,
+        )
+        def publish(folder: str | None = None) -> Any:
             out = doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")
             return nbw("publish", out["ntb"], "--title", doc.title, "--folder", folder or DEFAULT_FOLDER)
 
-        @reg.tool("Remember a durable fact about the user (preference, correction).",
-                  params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"},
-                         source={"type": "string"}))
+        @reg.tool(
+            "Remember a durable fact about the user (preference, correction).",
+            params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"}, source={"type": "string"}),
+        )
         def remember(key: str, value: Any, source: str = "") -> Any:
             return self.memory.remember(key, value, source)
 
@@ -337,7 +364,7 @@ class Studio:
 
         return reg
 
-    def _read_upload(self, file: str, pages: Optional[List[int]]) -> Dict[str, Any]:
+    def _read_upload(self, file: str, pages: list[int] | None) -> dict[str, Any]:
 
         path = self.dir / "uploads" / Path(file).name
         if not path.exists():
@@ -350,7 +377,7 @@ class Studio:
         out = []
         pdf = fitz.open(str(path))
         sel = pages if pages else list(range(len(pdf)))
-        scans: List[int] = []
+        scans: list[int] = []
         for i in sel:
             t = pdf[i].get_text().strip()
             out.append({"page": i, "text": t})

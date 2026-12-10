@@ -8,15 +8,18 @@ Stages the model drives:
   write  capabilities / inspect_source -> preview -> save_plan -> build -> (fix warnings) -> publish
   memory remember / forget                               (preferences and lessons, kept across sessions)
 """
+
 from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 from ..adapt import profile
-from ..cli import CliError, run as cli_run
+from ..cli import CliError
+from ..cli import run as cli_run
 from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS
 from .loop import Agent
 from .memory import MemoryStore
@@ -84,33 +87,56 @@ def drop_nulls(v: Any) -> Any:
     return v
 
 
-LINE_SCHEMA: Dict[str, Any] = {"anyOf": [
+LINE_SCHEMA: dict[str, Any] = {
+    "anyOf": [
         {"type": "string", "description": "one LaTeX line"},
-        {"type": "object", "required": ["t"], "additionalProperties": False, "properties": {
-            "t": {"type": "string", "description": "LaTeX"}, "box": {"type": "boolean", "description": "draw a box (final answer)"},
-            "indent": {"type": "number"}, "fs": {"type": "number"}}}]}
+        {
+            "type": "object",
+            "required": ["t"],
+            "additionalProperties": False,
+            "properties": {
+                "t": {"type": "string", "description": "LaTeX"},
+                "box": {"type": "boolean", "description": "draw a box (final answer)"},
+                "indent": {"type": "number"},
+                "fs": {"type": "number"},
+            },
+        },
+    ]
+}
 
 
-def _plan_schema() -> Dict[str, Any]:
+def _plan_schema() -> dict[str, Any]:
     line = LINE_SCHEMA
-    flow = {"type": "object", "required": ["page", "region", "lines"], "properties": {
-        "page": {"type": "integer", "description": "0-based page index"},
-        "region": {"description": "[x0,y0,x1,y1] in pt, or \"below\" (under composed images)"},
-        "label": {"type": "string"},
-        "lines": {"type": "array", "items": line}}}
-    return {"type": "object", "required": ["title", "flows"], "properties": {
-        "title": {"type": "string"},
-        "folder": {"type": "string"},
-        "src_pdf": {"type": "string", "description": "absolute path of a worksheet PDF to write on"},
-        "compose": {"type": "array", "description": "pages built from images: [{images:[{path,width_pt}]}]; "
-                                                   "omit both src_pdf and compose for one blank page"},
-        "grid_blank": {"type": "boolean"},
-        "fontsize": {"type": "number"},
-        "seed": {"type": "integer"},
-        "layout": {"type": "boolean", "description": "apply the user's layout bank (default true when learned)"},
-        "redact": {"type": "array"},
-        "overlay": {"type": "array"},
-        "flows": {"type": "array", "items": flow}}}
+    flow = {
+        "type": "object",
+        "required": ["page", "region", "lines"],
+        "properties": {
+            "page": {"type": "integer", "description": "0-based page index"},
+            "region": {"description": '[x0,y0,x1,y1] in pt, or "below" (under composed images)'},
+            "label": {"type": "string"},
+            "lines": {"type": "array", "items": line},
+        },
+    }
+    return {
+        "type": "object",
+        "required": ["title", "flows"],
+        "properties": {
+            "title": {"type": "string"},
+            "folder": {"type": "string"},
+            "src_pdf": {"type": "string", "description": "absolute path of a worksheet PDF to write on"},
+            "compose": {
+                "type": "array",
+                "description": "pages built from images: [{images:[{path,width_pt}]}]; omit both src_pdf and compose for one blank page",
+            },
+            "grid_blank": {"type": "boolean"},
+            "fontsize": {"type": "number"},
+            "seed": {"type": "integer"},
+            "layout": {"type": "boolean", "description": "apply the user's layout bank (default true when learned)"},
+            "redact": {"type": "array"},
+            "overlay": {"type": "array"},
+            "flows": {"type": "array", "items": flow},
+        },
+    }
 
 
 class _HandwritingTools:
@@ -133,7 +159,7 @@ class _HandwritingTools:
             raise RuntimeError(f"plan {name!r} changed after the last build; build again before publishing")
         return ntb
 
-    def _practice_files(self, name: str) -> Dict[str, Path]:
+    def _practice_files(self, name: str) -> dict[str, Path]:
         d = DATA / "practice" / name
         f = {"ntb": d / f"Practice-{name}.ntb", "spec": d / "spec.json"}
         if not f["ntb"].exists():
@@ -158,10 +184,9 @@ class _HandwritingTools:
 
     def ingest_practice(self, name: str, dry: bool = True) -> Any:
         f = self._practice_files(name)
-        return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto",
-                   *(["--dry"] if dry else []))
+        return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto", *(["--dry"] if dry else []))
 
-    def make_practice_sheet(self, symbols: List[str], name: str) -> Any:
+    def make_practice_sheet(self, symbols: list[str], name: str) -> Any:
         return nbw("practice", "--name", name, "--", *symbols)
 
     def publish_practice_sheet(self, name: str) -> Any:
@@ -169,7 +194,7 @@ class _HandwritingTools:
         return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem)
 
     def adapt_layout(self, refit: bool = False) -> Any:
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         if refit:
             fit = nbw("fit-layout")
             out["fit"] = {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units", "units_ok", "symbols_covered", "qa")}
@@ -184,11 +209,11 @@ class _HandwritingTools:
     def inspect_source(self, src: str) -> Any:
         return nbw("inspect", src)
 
-    def preview(self, lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
+    def preview(self, lines: list[str], layout: bool = True, fontsize: float = 13.0) -> Any:
         flags = ["--fs", str(fontsize), *(["--layout"] if layout and LAYOUT_BANK.exists() else [])]
         return nbw("try", *flags, "--", *lines)  # "--": lines such as "-2x=4" are not options
 
-    def save_plan(self, name: str, plan: Dict[str, Any]) -> Any:
+    def save_plan(self, name: str, plan: dict[str, Any]) -> Any:
         p = self._plan_path(name)
         plan = drop_nulls(plan)
         for key, v in self.memory.entries.items():  # remembered plan defaults: key "plan.<field>"
@@ -210,8 +235,10 @@ class _HandwritingTools:
             res["problem"] = "nothing was written (0 strokes): check flow page indices and regions"
         missing = (res.get("warn") or {}).get("missing")
         if missing:
-            res["must_fix"] = (f"these were drawn as placeholder dashes: {sorted(missing)}. Rewrite or remove them, "
-                               "build again, and tell the user what was left out (CJK cannot be written).")
+            res["must_fix"] = (
+                f"these were drawn as placeholder dashes: {sorted(missing)}. Rewrite or remove them, "
+                "build again, and tell the user what was left out (CJK cannot be written)."
+            )
         return res
 
     def publish(self, name: str) -> Any:
@@ -228,79 +255,105 @@ class _HandwritingTools:
 class _ToolSpec(NamedTuple):
     fn: Callable[..., Any]
     description: str
-    parameters: Optional[Dict[str, Any]] = None
+    parameters: dict[str, Any] | None = None
     confirm: Any = False
-    describe: Optional[Callable[..., str]] = None
+    describe: Callable[..., str] | None = None
 
 
-def _tool_specs(t: _HandwritingTools) -> List[_ToolSpec]:
+def _tool_specs(t: _HandwritingTools) -> list[_ToolSpec]:
     """Declarations of every tool the model sees, in registration order."""
     return [
-        _ToolSpec(t.capabilities,
-                  "What the glyph card can write: characters, ligatures, and what is not writable."),
-        _ToolSpec(t.inspect_source,
-                  "Open a worksheet PDF (absolute path) or a Notability note (title or id): page images and "
-                  "writable zones [x0,y0,x1,y1] in pt.",
-                  params(["src"], src={"type": "string"})),
-        _ToolSpec(t.preview,
-                  "Render a few LaTeX lines to a scratch page to check glyph coverage and fit. Returns warnings "
-                  "and the PNG path (for the user).",
-                  params(["lines"], lines={"type": "array", "items": {"type": "string"}},
-                         layout={"type": "boolean", "description": "apply the learned layout (default true)"},
-                         fontsize={"type": "number"})),
-        _ToolSpec(t.save_plan,
-                  "Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
-                  params(["name", "plan"], name={"type": "string", "description": "file stem, e.g. hw2"},
-                         plan=_plan_schema())),
-        _ToolSpec(t.build,
-                  "Build a saved plan into a native note + previews. Returns pages, sheet.png path and `warn`.",
-                  params(["name"], name={"type": "string"})),
-        _ToolSpec(t.publish,
-                  "Import a built plan into Notability (older notes with the same title in that folder go to the "
-                  "trash). Needs the user's confirmation; use only when the user asked for it.",
-                  params(["name"], name={"type": "string"}), confirm=True, describe=t.describe_publish),
-        _ToolSpec(t.sync_template,
-                  "Pull the user's master template note from Notability and rebuild the glyph card. dry=true (default) "
-                  "writes a scratch copy - inspect its log first; dry=false replaces the live card (backed up, asks the "
-                  "user).",
-                  params([], dry={"type": "boolean"}),
-                  confirm=lambda a: a.get("dry", True) is False,
-                  describe=lambda dry=True: "rebuild the live glyph card from the master template note (a backup is kept)"),
-        _ToolSpec(t.audit_card,
-                  "Find where the glyph card is weak, from the user's own notes: symbols their notes need but the card "
-                  "lacks, symbols with few variants, and card glyphs that match their real writing worst. Returns a "
-                  "suggested practice list.",
-                  params([], top={"type": "integer"})),
-        _ToolSpec(t.make_practice_sheet,
-                  "Make a practice template note for up to 30 symbols (10 boxes each, same guide lines as the master "
-                  "template). Returns its files and a page preview; publish it with publish_practice_sheet.",
-                  params(["symbols", "name"], symbols={"type": "array", "items": {"type": "string"}},
-                         name={"type": "string", "description": "letters/digits/-/_ only"})),
-        _ToolSpec(t.publish_practice_sheet,
-                  "Put a practice sheet into Notability for the user to fill on the iPad (asks the user).",
-                  params(["name"], name={"type": "string"}), confirm=True,
-                  describe=lambda name: f"import practice sheet 'Practice-{name}' into Notability folder 'Handwriting AI'"),
-        _ToolSpec(t.ingest_practice,
-                  "Read a filled practice sheet back from Notability into the glyph card. dry=true (default) writes a "
-                  "scratch copy; dry=false updates the live card (backed up, asks the user). A symbol filled 6+ times "
-                  "replaces its old variants, fewer are added to them.",
-                  params(["name"], name={"type": "string"}, dry={"type": "boolean"}),
-                  confirm=lambda a: a.get("dry", True) is False,
-                  describe=lambda name, dry=True: f"update the live glyph card from the filled 'Practice-{name}' note (backup kept)"),
-        _ToolSpec(t.adapt_layout,
-                  "Learn the user's layout habits from their past notes: refit=true re-measures every line "
-                  "(slow, ~10 min), then rebuilds the layout bank with held-out validation.",
-                  params([], refit={"type": "boolean"})),
-        _ToolSpec(t.style_status,
-                  "What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings)."),
-        _ToolSpec(t.remember,
-                  "Store a durable fact about the user (preference, correction, adaptation result). "
-                  "Keys 'plan.<field>' (e.g. plan.fontsize, plan.folder, plan.grid_blank) become defaults of every new plan.",
-                  params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"},
-                         source={"type": "string", "description": "why / where it came from"})),
-        _ToolSpec(t.forget,
-                  "Delete a remembered fact.",
-                  params(["key"], key={"type": "string"})),
+        _ToolSpec(t.capabilities, "What the glyph card can write: characters, ligatures, and what is not writable."),
+        _ToolSpec(
+            t.inspect_source,
+            "Open a worksheet PDF (absolute path) or a Notability note (title or id): page images and writable zones [x0,y0,x1,y1] in pt.",
+            params(["src"], src={"type": "string"}),
+        ),
+        _ToolSpec(
+            t.preview,
+            "Render a few LaTeX lines to a scratch page to check glyph coverage and fit. Returns warnings and the PNG path (for the user).",
+            params(
+                ["lines"],
+                lines={"type": "array", "items": {"type": "string"}},
+                layout={"type": "boolean", "description": "apply the learned layout (default true)"},
+                fontsize={"type": "number"},
+            ),
+        ),
+        _ToolSpec(
+            t.save_plan,
+            "Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
+            params(["name", "plan"], name={"type": "string", "description": "file stem, e.g. hw2"}, plan=_plan_schema()),
+        ),
+        _ToolSpec(
+            t.build, "Build a saved plan into a native note + previews. Returns pages, sheet.png path and `warn`.", params(["name"], name={"type": "string"})
+        ),
+        _ToolSpec(
+            t.publish,
+            "Import a built plan into Notability (older notes with the same title in that folder go to the "
+            "trash). Needs the user's confirmation; use only when the user asked for it.",
+            params(["name"], name={"type": "string"}),
+            confirm=True,
+            describe=t.describe_publish,
+        ),
+        _ToolSpec(
+            t.sync_template,
+            "Pull the user's master template note from Notability and rebuild the glyph card. dry=true (default) "
+            "writes a scratch copy - inspect its log first; dry=false replaces the live card (backed up, asks the "
+            "user).",
+            params([], dry={"type": "boolean"}),
+            confirm=lambda a: a.get("dry", True) is False,
+            describe=lambda dry=True: "rebuild the live glyph card from the master template note (a backup is kept)",
+        ),
+        _ToolSpec(
+            t.audit_card,
+            "Find where the glyph card is weak, from the user's own notes: symbols their notes need but the card "
+            "lacks, symbols with few variants, and card glyphs that match their real writing worst. Returns a "
+            "suggested practice list.",
+            params([], top={"type": "integer"}),
+        ),
+        _ToolSpec(
+            t.make_practice_sheet,
+            "Make a practice template note for up to 30 symbols (10 boxes each, same guide lines as the master "
+            "template). Returns its files and a page preview; publish it with publish_practice_sheet.",
+            params(
+                ["symbols", "name"], symbols={"type": "array", "items": {"type": "string"}}, name={"type": "string", "description": "letters/digits/-/_ only"}
+            ),
+        ),
+        _ToolSpec(
+            t.publish_practice_sheet,
+            "Put a practice sheet into Notability for the user to fill on the iPad (asks the user).",
+            params(["name"], name={"type": "string"}),
+            confirm=True,
+            describe=lambda name: f"import practice sheet 'Practice-{name}' into Notability folder 'Handwriting AI'",
+        ),
+        _ToolSpec(
+            t.ingest_practice,
+            "Read a filled practice sheet back from Notability into the glyph card. dry=true (default) writes a "
+            "scratch copy; dry=false updates the live card (backed up, asks the user). A symbol filled 6+ times "
+            "replaces its old variants, fewer are added to them.",
+            params(["name"], name={"type": "string"}, dry={"type": "boolean"}),
+            confirm=lambda a: a.get("dry", True) is False,
+            describe=lambda name, dry=True: f"update the live glyph card from the filled 'Practice-{name}' note (backup kept)",
+        ),
+        _ToolSpec(
+            t.adapt_layout,
+            "Learn the user's layout habits from their past notes: refit=true re-measures every line "
+            "(slow, ~10 min), then rebuilds the layout bank with held-out validation.",
+            params([], refit={"type": "boolean"}),
+        ),
+        _ToolSpec(t.style_status, "What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings)."),
+        _ToolSpec(
+            t.remember,
+            "Store a durable fact about the user (preference, correction, adaptation result). "
+            "Keys 'plan.<field>' (e.g. plan.fontsize, plan.folder, plan.grid_blank) become defaults of every new plan.",
+            params(
+                ["key", "value"],
+                key={"type": "string"},
+                value={"description": "any JSON value"},
+                source={"type": "string", "description": "why / where it came from"},
+            ),
+        ),
+        _ToolSpec(t.forget, "Delete a remembered fact.", params(["key"], key={"type": "string"})),
     ]
 
 
@@ -313,11 +366,20 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
     return reg
 
 
-def make_agent(model, session: Optional[str] = None, confirm=None, on_event=None, max_steps: int = 40,
-               run_dir: Optional[Path] = None, memory_path: Optional[Path] = None) -> Agent:
+def make_agent(
+    model, session: str | None = None, confirm=None, on_event=None, max_steps: int = 40, run_dir: Path | None = None, memory_path: Path | None = None
+) -> Agent:
     """run_dir: workspace + trace (default outputs/agent/<session>); memory_path: default the user's real memory
     (evaluations pass a throwaway one so they neither read nor change it)."""
     run_dir = run_dir or RUNS_DIR / (session or time.strftime("%Y%m%d-%H%M%S"))
     memory = MemoryStore(memory_path or AGENT_DATA / "memory.json")
-    return Agent(model=model, tools=build_tools(run_dir, memory), instructions=INSTRUCTIONS, memory=memory,
-                 max_steps=max_steps, confirm=confirm, trace=Trace(run_dir / "trace.jsonl"), on_event=on_event)
+    return Agent(
+        model=model,
+        tools=build_tools(run_dir, memory),
+        instructions=INSTRUCTIONS,
+        memory=memory,
+        max_steps=max_steps,
+        confirm=confirm,
+        trace=Trace(run_dir / "trace.jsonl"),
+        on_event=on_event,
+    )

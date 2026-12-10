@@ -3,6 +3,7 @@
 Everything personal (data/, models/, outputs/) is gitignored and lives under the repo root.
 Import constants from here instead of re-deriving ``Path(__file__).parents[...]``.
 """
+
 from __future__ import annotations
 
 import shutil

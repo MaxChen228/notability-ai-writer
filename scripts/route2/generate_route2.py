@@ -8,7 +8,9 @@ line) -> editable Notability strokes.
   3. InkVAE decode -> GMM sampling -> 5D trajectory
   4. Pressure from pen speed -> 6D -> Savitzky-Golay + Schneider cubic Bezier (route2/trajectories) -> Type 15 strokes
 """
+
 import os
+
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import argparse
 import json
@@ -19,16 +21,18 @@ import numpy as np
 import torch
 
 from notability_ai.paths import DATA, DIFFINK, MODELS, OUTPUTS
+
 sys.path.insert(0, str(DIFFINK))
 
-from model.vae import VAE  # noqa: E402
-from model.dit import DiT  # noqa: E402
 from model.diffusion import Diffusion  # noqa: E402
+from model.dit import DiT  # noqa: E402
 from model.gmm import get_mixture_coef_max  # noqa: E402
+from model.vae import VAE  # noqa: E402
+from train_inkvae import pick_device  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
+
 from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
 from notability_ai.route2.trajectories import sequence_6d_to_notability_strokes  # noqa: E402
-from train_inkvae import pick_device  # noqa: E402
 
 
 class InkGenerator:
@@ -57,18 +61,20 @@ class InkGenerator:
 
     @torch.no_grad()
     def generate(self, ref_lat, ref_text, target_text, fpc, steps=12, cfg=2.0, temp=0.3, seed=0):
-        torch.manual_seed(seed); np.random.seed(seed)
+        torch.manual_seed(seed)
+        np.random.seed(seed)
         n_new = max(8, int(round(len(target_text) * fpc)))
         ref = torch.from_numpy(((ref_lat - self.mean) / self.std).astype(np.float32))
         T = len(ref) + n_new
-        cond = torch.zeros(1, T, ref.shape[1]); cond[0, : len(ref)] = ref
-        cm = torch.zeros(1, T); cm[0, len(ref):] = 1.0
+        cond = torch.zeros(1, T, ref.shape[1])
+        cond[0, : len(ref)] = ref
+        cm = torch.zeros(1, T)
+        cm[0, len(ref) :] = 1.0
         ids = np.array(self.vocab.encode(ref_text + target_text)[1:], dtype=np.int64) - 1
         text = torch.from_numpy(ids)[None].to(self.dev)
         pad = torch.ones(1, T, dtype=torch.bool, device=self.dev)
-        z = self.diff.ddim_sample(self.dit, 1, cond.to(self.dev), text, cm.to(self.dev), pad,
-                                  sampling_timesteps=steps, eta=0.0, cfg_scale=cfg)
-        z = z[0, len(ref):].cpu().numpy() * self.std + self.mean  # [n_new, C]
+        z = self.diff.ddim_sample(self.dit, 1, cond.to(self.dev), text, cm.to(self.dev), pad, sampling_timesteps=steps, eta=0.0, cfg_scale=cfg)
+        z = z[0, len(ref) :].cpu().numpy() * self.std + self.mean  # [n_new, C]
         out = self.vae.decode(torch.from_numpy(z).to(self.dev).T[None].float())  # [1, 123, T']
         pi, m1, m2, s1, s2, corr, pen, _ = get_mixture_coef_max(out, self.nm)
         seq = []
@@ -95,7 +101,9 @@ def seq5_to_seq6(seq5: np.ndarray) -> np.ndarray:
     k = np.ones(5) / 5
     w = np.convolve(np.pad(w, 2, mode="edge"), k, mode="valid")
     out = np.zeros((len(seq5), 6), dtype=np.float32)
-    out[:, 0:2] = seq5[:, 0:2]; out[:, 2] = np.clip(w, 0.7, 1.7); out[:, 3:] = seq5[:, 2:]
+    out[:, 0:2] = seq5[:, 0:2]
+    out[:, 2] = np.clip(w, 0.7, 1.7)
+    out[:, 3:] = seq5[:, 2:]
     return out
 
 

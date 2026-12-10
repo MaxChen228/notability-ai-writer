@@ -11,11 +11,12 @@ Guarantees by construction:
     piecewise systems (\\begin{cases}) with tall stretching hand-drawn delimiters!
   - Gentle line-level humanization (baseline drift wave + subtle slant) applied AFTER exact 2D assembly.
 """
+
 import math
 import random
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from matplotlib._mathtext import (
     AutoHeightChar,
@@ -45,49 +46,192 @@ _mt_parser = Parser()
 _mt_fonts = StixFonts(FontProperties(size=18.0), LoadFlags.NO_HINTING)
 
 WIDE_OPS = {
-    "=", "⇒", "⇔", "→", "≤", "≥", "≠", "<", ">", "≈", "≡", "∝", "∈", "∉",
-    "⊂", "⊆", "∪", "∩", "≪", "≫", "≻", "≺", "⪰", "⪯", "≅", "≃", "⊥", "∥",
+    "=",
+    "⇒",
+    "⇔",
+    "→",
+    "≤",
+    "≥",
+    "≠",
+    "<",
+    ">",
+    "≈",
+    "≡",
+    "∝",
+    "∈",
+    "∉",
+    "⊂",
+    "⊆",
+    "∪",
+    "∩",
+    "≪",
+    "≫",
+    "≻",
+    "≺",
+    "⪰",
+    "⪯",
+    "≅",
+    "≃",
+    "⊥",
+    "∥",
 }
 MED_OPS = {"+", "-", "±", "−", "×", "·", "⋅", "⊗", "⊕", "∖", "∘", "⋆", "∧", "⌣"}
 ACCENT_NAMES = {
-    r"\combiningrightarrowabove", r"\vec", "\u20d7",
-    r"\hat", r"\bar", r"\overline", r"\dot", r"\ddot", r"\tilde",
-    r"\circumflexaccent", r"\combiningcircumflexaccent", r"\combiningtilde",
-    r"\combiningoverline", r"\combiningdotabove", r"\combiningdiaeresis",
-    "^", "~", "¯", "˙", "¨", "⃗", "\u0302", "\u0303", "\u0304", "\u0307",
+    r"\combiningrightarrowabove",
+    r"\vec",
+    "\u20d7",
+    r"\hat",
+    r"\bar",
+    r"\overline",
+    r"\dot",
+    r"\ddot",
+    r"\tilde",
+    r"\circumflexaccent",
+    r"\combiningcircumflexaccent",
+    r"\combiningtilde",
+    r"\combiningoverline",
+    r"\combiningdotabove",
+    r"\combiningdiaeresis",
+    "^",
+    "~",
+    "¯",
+    "˙",
+    "¨",
+    "\u0302",
+    "\u0303",
+    "\u0304",
+    "\u0307",
 }
 CHAR_CMD_MAP = {
-    r"\pm": "±", r"\mp": "±", r"\times": "×", r"\cdot": "·", r"\leq": "≤", r"\le": "≤",
-    r"\geq": "≥", r"\ge": "≥", r"\neq": "≠", r"\ne": "≠", r"\approx": "≈", r"\equiv": "≡",
-    r"\propto": "∝", r"\in": "∈", r"\notin": "∉", r"\subset": "⊂", r"\subseteq": "⊆",
-    r"\cup": "∪", r"\cap": "∩", r"\setminus": "∖", r"\emptyset": "∅", r"\varnothing": "∅",
-    r"\forall": "∀", r"\exists": "∃", r"\perp": "⊥", r"\parallel": "∥", r"\sim": "~",
-    r"\cong": "≅", r"\simeq": "≃", r"\ll": "≪", r"\gg": "≫",
-    r"\succ": "≻", r"\prec": "≺", r"\succeq": "⪰", r"\preceq": "⪯",
-    r"\otimes": "⊗", r"\oplus": "⊕", r"\bigotimes": "⊗", r"\bigoplus": "⊕",
-    r"\circ": "∘", r"\star": "⋆", r"\mid": "|",
-    r"\to": "→", r"\rightarrow": "→", r"\longrightarrow": "→",
-    r"\Rightarrow": "⇒", r"\implies": "⇒", r"\Leftrightarrow": "⇔", r"\iff": "⇔",
-    r"\infty": "∞", r"\Box": "□", r"\therefore": "∴", r"\because": "∵",
-    r"\int": "∫", r"\iint": "∬", r"\oint": "∮", r"\sum": "∑", r"\prod": "∏",
-    r"\partial": "∂", r"\nabla": "∇", r"\hbar": "ħ", r"\ell": "l", r"\prime": "'",
-    r"\wp": "℘", r"\dagger": "†", r"\wedge": "∧", r"\smile": "⌣",
-    r"\dots": "…", r"\ldots": "…", r"\cdots": "⋯", r"\ddots": "⋱", r"\vdots": "⋮",
-    r"\middle": "|", r"\langle": "<", r"\rangle": ">", r"\Vert": "‖", r"\|": "‖", r"\vert": "|",
-    r"\alpha": "α", r"\beta": "β", r"\gamma": "γ", r"\delta": "δ", r"\epsilon": "ε",
-    r"\varepsilon": "ε", r"\zeta": "ζ", r"\eta": "η", r"\theta": "θ", r"\vartheta": "θ",
-    r"\kappa": "κ", r"\lambda": "λ", r"\mu": "μ", r"\nu": "ν", r"\xi": "ξ",
-    r"\pi": "π", r"\rho": "ρ", r"\sigma": "σ", r"\tau": "τ", r"\phi": "φ",
-    r"\varphi": "φ", r"\chi": "χ", r"\psi": "ψ", r"\omega": "ω",
-    r"\Delta": "Δ", r"\Gamma": "Γ", r"\Lambda": "Λ", r"\Omega": "Ω",
-    r"\Phi": "Φ", r"\Psi": "Ψ", r"\Sigma": "Σ", r"\Pi": "Π", r"\Theta": "Θ",
+    r"\pm": "±",
+    r"\mp": "±",
+    r"\times": "×",
+    r"\cdot": "·",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\equiv": "≡",
+    r"\propto": "∝",
+    r"\in": "∈",
+    r"\notin": "∉",
+    r"\subset": "⊂",
+    r"\subseteq": "⊆",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\setminus": "∖",
+    r"\emptyset": "∅",
+    r"\varnothing": "∅",
+    r"\forall": "∀",
+    r"\exists": "∃",
+    r"\perp": "⊥",
+    r"\parallel": "∥",
+    r"\sim": "~",
+    r"\cong": "≅",
+    r"\simeq": "≃",
+    r"\ll": "≪",
+    r"\gg": "≫",
+    r"\succ": "≻",
+    r"\prec": "≺",
+    r"\succeq": "⪰",
+    r"\preceq": "⪯",
+    r"\otimes": "⊗",
+    r"\oplus": "⊕",
+    r"\bigotimes": "⊗",
+    r"\bigoplus": "⊕",
+    r"\circ": "∘",
+    r"\star": "⋆",
+    r"\mid": "|",
+    r"\to": "→",
+    r"\rightarrow": "→",
+    r"\longrightarrow": "→",
+    r"\Rightarrow": "⇒",
+    r"\implies": "⇒",
+    r"\Leftrightarrow": "⇔",
+    r"\iff": "⇔",
+    r"\infty": "∞",
+    r"\Box": "□",
+    r"\therefore": "∴",
+    r"\because": "∵",
+    r"\int": "∫",
+    r"\iint": "∬",
+    r"\oint": "∮",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\partial": "∂",
+    r"\nabla": "∇",
+    r"\hbar": "ħ",
+    r"\ell": "l",
+    r"\prime": "'",
+    r"\wp": "℘",
+    r"\dagger": "†",
+    r"\wedge": "∧",
+    r"\smile": "⌣",
+    r"\dots": "…",
+    r"\ldots": "…",
+    r"\cdots": "⋯",
+    r"\ddots": "⋱",
+    r"\vdots": "⋮",
+    r"\middle": "|",
+    r"\langle": "<",
+    r"\rangle": ">",
+    r"\Vert": "‖",
+    r"\|": "‖",
+    r"\vert": "|",
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\epsilon": "ε",
+    r"\varepsilon": "ε",
+    r"\zeta": "ζ",
+    r"\eta": "η",
+    r"\theta": "θ",
+    r"\vartheta": "θ",
+    r"\kappa": "κ",
+    r"\lambda": "λ",
+    r"\mu": "μ",
+    r"\nu": "ν",
+    r"\xi": "ξ",
+    r"\pi": "π",
+    r"\rho": "ρ",
+    r"\sigma": "σ",
+    r"\tau": "τ",
+    r"\phi": "φ",
+    r"\varphi": "φ",
+    r"\chi": "χ",
+    r"\psi": "ψ",
+    r"\omega": "ω",
+    r"\Delta": "Δ",
+    r"\Gamma": "Γ",
+    r"\Lambda": "Λ",
+    r"\Omega": "Ω",
+    r"\Phi": "Φ",
+    r"\Psi": "Ψ",
+    r"\Sigma": "Σ",
+    r"\Pi": "Π",
+    r"\Theta": "Θ",
     r"\combiningrightarrowabove": "\u20d7",
-    r"\circumflexaccent": "^", r"\combiningcircumflexaccent": "^", "\u0302": "^",
-    r"\combiningtilde": "~", "\u0303": "~",
-    r"\combiningoverline": "¯", "\u0304": "¯",
-    r"\combiningdotabove": "˙", "\u0307": "˙",
+    r"\circumflexaccent": "^",
+    r"\combiningcircumflexaccent": "^",
+    "\u0302": "^",
+    r"\combiningtilde": "~",
+    "\u0303": "~",
+    r"\combiningoverline": "¯",
+    "\u0304": "¯",
+    r"\combiningdotabove": "˙",
+    "\u0307": "˙",
     r"\combiningdiaeresis": "¨",
-    r"\{": "{", r"\}": "}", r"\ ": " ", r"\,": " ", r"\;": " ", r"\quad": "  ", r"\qquad": "   ",
+    r"\{": "{",
+    r"\}": "}",
+    r"\ ": " ",
+    r"\,": " ",
+    r"\;": " ",
+    r"\quad": "  ",
+    r"\qquad": "   ",
 }
 
 SUPPORTED_ENVS = {"pmatrix", "bmatrix", "vmatrix", "matrix", "cases", "aligned"}
@@ -96,7 +240,8 @@ SUPPORTED_ENVS = {"pmatrix", "bmatrix", "vmatrix", "matrix", "cases", "aligned"}
 @dataclass
 class Box:
     """Rendered 2D handwritten rigid box in local coordinates (origin y=0 is baseline)."""
-    strokes: List[Dict[str, Any]]
+
+    strokes: list[dict[str, Any]]
     minx: float
     miny: float
     maxx: float
@@ -117,11 +262,20 @@ class Box:
 
     def shifted(self, dx: float, dy: float) -> "Box":
         if self.is_space:
-            return Box([], self.minx + dx, self.miny + dy, self.maxx + dx, self.maxy + dy,
-                       sym=self.sym, is_block=self.is_block, is_space=True, space_w=self.space_w, is_script=self.is_script)
+            return Box(
+                [],
+                self.minx + dx,
+                self.miny + dy,
+                self.maxx + dx,
+                self.maxy + dy,
+                sym=self.sym,
+                is_block=self.is_block,
+                is_space=True,
+                space_w=self.space_w,
+                is_script=self.is_script,
+            )
         sts = [shift_stroke_xy(s, dx, dy) for s in self.strokes]
-        return Box(sts, self.minx + dx, self.miny + dy, self.maxx + dx, self.maxy + dy,
-                   sym=self.sym, is_block=self.is_block, is_script=self.is_script)
+        return Box(sts, self.minx + dx, self.miny + dy, self.maxx + dx, self.maxy + dy, sym=self.sym, is_block=self.is_block, is_script=self.is_script)
 
 
 def _norm_char(c: str) -> str:
@@ -136,15 +290,17 @@ def _is_sqrt_node(node) -> bool:
     return False
 
 
-def _is_accent_box(node) -> Optional[str]:
+def _is_accent_box(node) -> str | None:
     """If a Vlist child is a single combining accent (\\vec, \\hat, \\bar, \\dot), return its symbol."""
     chars = []
+
     def collect(n):
         if isinstance(n, Char):
             chars.append(n.c)
         elif isinstance(n, (Hlist, Vlist)):
             for ch in n.children:
                 collect(ch)
+
     collect(node)
     if len(chars) == 1 and chars[0] in ACCENT_NAMES:
         return _norm_char(chars[0])
@@ -152,7 +308,7 @@ def _is_accent_box(node) -> Optional[str]:
 
 
 def _node_text(node) -> str:
-    chars: List[str] = []
+    chars: list[str] = []
 
     def collect(n):
         if isinstance(n, Char):
@@ -160,6 +316,7 @@ def _node_text(node) -> str:
         elif isinstance(n, (Hlist, Vlist)):
             for ch in n.children:
                 collect(ch)
+
     collect(node)
     return "".join(chars)
 
@@ -168,9 +325,15 @@ OVERUNDER_NAMES = {"lim", "liminf", "limsup", "sup", "max", "min"}  # = mathtext
 
 
 def _organic_segment(
-    x0: float, y0: float, x1: float, y1: float, rng: random.Random,
-    bow_amp: float = 1.1, wob_amp: float = 0.45, n_pts: int = 9,
-) -> List[Tuple[float, float, float]]:
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    rng: random.Random,
+    bow_amp: float = 1.1,
+    wob_amp: float = 0.45,
+    n_pts: int = 9,
+) -> list[tuple[float, float, float]]:
     """Hand-drawn segment with natural wrist arc, gentle 2-harmonic tremor, and Apple Pencil-matched pressure."""
     dx, dy = x1 - x0, y1 - y0
     L = max(1.0, math.hypot(dx, dy))
@@ -189,7 +352,7 @@ def _organic_segment(
     return pts
 
 
-def _piecewise_map(u: float, src_knots: List[float], dst_knots: List[float]) -> float:
+def _piecewise_map(u: float, src_knots: list[float], dst_knots: list[float]) -> float:
     """Smooth monotone piecewise-linear mapping between normalized [0,1] knots and target coordinates."""
     if u <= src_knots[0]:
         return dst_knots[0]
@@ -204,8 +367,14 @@ def _piecewise_map(u: float, src_knots: List[float], dst_knots: List[float]) -> 
 
 
 def _stretch_real_delimiter(
-    kind: str, x: float, y_top: float, y_bot: float, page_idx: int, rng: random.Random, bank,
-) -> Optional[Tuple[List[dict], Tuple[float, float, float, float]]]:
+    kind: str,
+    x: float,
+    y_top: float,
+    y_bot: float,
+    page_idx: int,
+    rng: random.Random,
+    bank,
+) -> tuple[list[dict], tuple[float, float, float, float]] | None:
     """
     First-Principles Real-Glyph Stretching for Tall Delimiters ('(', ')', '[', ']', '{', '}', '|'):
     Uses the user's OWN Apple Pencil strokes from `personal_card.json` (with 5-step LRU + manifold
@@ -239,7 +408,8 @@ def _stretch_real_delimiter(
         if pts:
             raw_strokes.append(pts)
             for px, py, _ in pts:
-                all_x.append(px); all_y.append(py)
+                all_x.append(px)
+                all_y.append(py)
     if not raw_strokes:
         return None
 
@@ -310,15 +480,22 @@ def _stretch_real_delimiter(
             trem = bow_amp * env + wob_amp * math.sin(wob_freq * math.pi * t_v + wob_phase) * env
             nx = x + (vx - 0.5) * target_w + slant_extra * (0.5 - t_v) + trem
             mapped.append((nx, ny, max(0.55, pw)))
-            ox_all.append(nx); oy_all.append(ny)
+            ox_all.append(nx)
+            oy_all.append(ny)
         out_strokes.append({"page": page_idx, "pts": mapped, "width": w_s})
 
     return out_strokes, (min(ox_all), min(oy_all), max(ox_all), max(oy_all))
 
 
 def _stretch_real_horizontal_brace(
-    bx0: float, bx1: float, by: float, is_over: bool, page_idx: int, rng: random.Random, bank,
-) -> Optional[Tuple[List[dict], Tuple[float, float, float, float], float, float]]:
+    bx0: float,
+    bx1: float,
+    by: float,
+    is_over: bool,
+    page_idx: int,
+    rng: random.Random,
+    bank,
+) -> tuple[list[dict], tuple[float, float, float, float], float, float] | None:
     """
     90°-Rotated 5-Zone Stretched Real User '{' for genuinely handwritten \\underbrace / \\overbrace!
     Preserves the user's real curls, central cusp, Apple Pencil pressure, and adds a sweeping hand-drawn arc.
@@ -337,7 +514,8 @@ def _stretch_real_horizontal_brace(
         if pts:
             raw_strokes.append(pts)
             for px, py, _ in pts:
-                all_x.append(px); all_y.append(py)
+                all_x.append(px)
+                all_y.append(py)
     if not raw_strokes:
         return None
 
@@ -397,7 +575,8 @@ def _stretch_real_horizontal_brace(
             wob = 0.42 * math.sin(3.2 * math.pi * t_x + wob_p) * math.sin(math.pi * max(0.0, min(1.0, t_x)))
             ny = by + sgn * (1.0 - vx) * depth + (nx - bm) * slope_y + arm_arc + wob
             mapped.append((nx, ny, max(0.55, pw)))
-            ox_all.append(nx); oy_all.append(ny)
+            ox_all.append(nx)
+            oy_all.append(ny)
             if abs(u - u_cusp) < best_cusp_dist:
                 best_cusp_dist = abs(u - u_cusp)
                 cusp_x, cusp_y = nx, ny
@@ -407,9 +586,15 @@ def _stretch_real_horizontal_brace(
 
 
 def _draw_tall_delimiter(
-    kind: str, x: float, y_top: float, y_bot: float, page_idx: int, rng: random.Random,
-    natural_slant: float = 0.05, bank=None,
-) -> Tuple[List[dict], Tuple[float, float, float, float]]:
+    kind: str,
+    x: float,
+    y_top: float,
+    y_bot: float,
+    page_idx: int,
+    rng: random.Random,
+    natural_slant: float = 0.05,
+    bank=None,
+) -> tuple[list[dict], tuple[float, float, float, float]]:
     """Synthesize a tall delimiter — preferring the user's REAL piecewise-stretched Apple Pencil glyph!"""
     if bank is not None and kind in ("(", ")", "[", "]", "{", "}", "|"):
         real = _stretch_real_delimiter(kind, x, y_top, y_bot, page_idx, rng, bank)
@@ -424,8 +609,16 @@ def _draw_tall_delimiter(
     w_s = 0.58
     slant = natural_slant * min(h, 48.0) + rng.uniform(-1.0, 1.2) * min(1.3, h / 65.0)
     if kind == "|":
-        pts = _organic_segment(x + slant * 0.5, y_top + rng.uniform(-0.8, 0.8), x - slant * 0.5, y_bot + rng.uniform(-0.8, 0.8),
-                               rng, bow_amp=min(2.0, h * 0.03), wob_amp=0.55, n_pts=max(8, int(h / 7)))
+        pts = _organic_segment(
+            x + slant * 0.5,
+            y_top + rng.uniform(-0.8, 0.8),
+            x - slant * 0.5,
+            y_bot + rng.uniform(-0.8, 0.8),
+            rng,
+            bow_amp=min(2.0, h * 0.03),
+            wob_amp=0.55,
+            n_pts=max(8, int(h / 7)),
+        )
         xs = [p[0] for p in pts]
         return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
     if kind in ("(", ")"):
@@ -437,7 +630,7 @@ def _draw_tall_delimiter(
         for i in range(n_p):
             t = i / (n_p - 1)
             st_val = max(0.0, math.sin(math.pi * max(0.0, min(1.0, t + asym * t * (1.0 - t)))))
-            arc = st_val ** 0.55
+            arc = st_val**0.55
             px = x + slant * (0.5 - t) + bulge * arc + 0.38 * math.sin(2.4 * math.pi * t + wob_p) * st_val
             py = y_top + h * t
             pts.append((px, py, 0.96 + 0.40 * st_val + rng.uniform(-0.05, 0.05)))
@@ -455,17 +648,23 @@ def _draw_tall_delimiter(
         yb0 = y_bot + rng.uniform(-0.9, 0.9)
         s_top = {
             "page": page_idx,
-            "pts": _organic_segment(xt + lip_top, yt0 + rng.uniform(-1.1, 1.1), xt - 0.35 * (1 if kind == "[" else -1), yt0, rng, bow_amp=0.55, wob_amp=0.22, n_pts=5),
+            "pts": _organic_segment(
+                xt + lip_top, yt0 + rng.uniform(-1.1, 1.1), xt - 0.35 * (1 if kind == "[" else -1), yt0, rng, bow_amp=0.55, wob_amp=0.22, n_pts=5
+            ),
             "width": w_s,
         }
         s_mid = {
             "page": page_idx,
-            "pts": _organic_segment(xt, yt0 - rng.uniform(0.0, 0.8), xb, yb0 + rng.uniform(0.0, 0.8), rng, bow_amp=min(2.2, h * 0.032), wob_amp=0.65, n_pts=max(9, int(h / 7))),
+            "pts": _organic_segment(
+                xt, yt0 - rng.uniform(0.0, 0.8), xb, yb0 + rng.uniform(0.0, 0.8), rng, bow_amp=min(2.2, h * 0.032), wob_amp=0.65, n_pts=max(9, int(h / 7))
+            ),
             "width": w_s,
         }
         s_bot = {
             "page": page_idx,
-            "pts": _organic_segment(xb - 0.35 * (1 if kind == "[" else -1), yb0, xb + lip_bot, yb0 + rng.uniform(-1.1, 1.1), rng, bow_amp=0.55, wob_amp=0.22, n_pts=5),
+            "pts": _organic_segment(
+                xb - 0.35 * (1 if kind == "[" else -1), yb0, xb + lip_bot, yb0 + rng.uniform(-1.1, 1.1), rng, bow_amp=0.55, wob_amp=0.22, n_pts=5
+            ),
             "width": w_s,
         }
         all_x = [p[0] for st in (s_top, s_mid, s_bot) for p in st["pts"]]
@@ -479,8 +678,16 @@ def _draw_tall_delimiter(
         sgn = -1.0 if kind == "<" else 1.0
         w = min(7.5, h * 0.18)
         ym_j = ym + rng.uniform(-1.0, 1.0)
-        s1 = {"page": page_idx, "pts": _organic_segment(x - sgn * w * 0.5, y_top, x + sgn * w * 0.5, ym_j, rng, bow_amp=0.6, wob_amp=0.25, n_pts=6), "width": w_s}
-        s2 = {"page": page_idx, "pts": _organic_segment(x + sgn * w * 0.5, ym_j, x - sgn * w * 0.5, y_bot, rng, bow_amp=0.6, wob_amp=0.25, n_pts=6), "width": w_s}
+        s1 = {
+            "page": page_idx,
+            "pts": _organic_segment(x - sgn * w * 0.5, y_top, x + sgn * w * 0.5, ym_j, rng, bow_amp=0.6, wob_amp=0.25, n_pts=6),
+            "width": w_s,
+        }
+        s2 = {
+            "page": page_idx,
+            "pts": _organic_segment(x + sgn * w * 0.5, ym_j, x - sgn * w * 0.5, y_bot, rng, bow_amp=0.6, wob_amp=0.25, n_pts=6),
+            "width": w_s,
+        }
         xs = [p[0] for st in (s1, s2) for p in st["pts"]]
         return [s1, s2], (min(xs), y_top, max(xs), y_bot)
     if kind in ("{", "}"):
@@ -516,9 +723,9 @@ def _draw_tall_delimiter(
     return [], (x, y_top, x, y_bot)
 
 
-def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
+def _sample_box_points(box: Box, dy: float = 0.0) -> list[tuple[float, float]]:
     """Sample ink points from a Box (fast cubic Bezier 4-pt sampling + polyline points) for silhouette kerning."""
-    pts: List[Tuple[float, float]] = []
+    pts: list[tuple[float, float]] = []
     for st in box.strokes:
         if "raw_bezier" in st:
             ox, oy, cmds = st["raw_bezier"]
@@ -534,8 +741,8 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
                     x3, y3 = ox + c[5], oy + c[6]
                     for t in (0.33, 0.67, 1.0):
                         u = 1.0 - t
-                        px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
-                        py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+                        px = u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3
+                        py = u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3
                         pts.append((px, py + dy))
                     cx, cy = x3, y3
                 elif op == "L":
@@ -548,7 +755,11 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
 
 
 def optical_x_target(
-    prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float, mode: str = "math",
+    prev_box: Box,
+    cur_box: Box,
+    cur_sy: float,
+    desired_gap: float,
+    mode: str = "math",
     no_intrude: bool = False,
 ) -> float:
     """
@@ -557,7 +768,7 @@ def optical_x_target(
       - mode='prose': 14-band tight contour kerning (no dilation) so English words NEVER split into fragments
         between ligatures and single glyphs!
     """
-    is_prose = (mode == "prose")
+    is_prose = mode == "prose"
     if not is_prose and prev_box.sym in ("|", "‖", "]", ")", "}"):
         return prev_box.maxx + max(desired_gap, 1.55)
 
@@ -610,14 +821,14 @@ def optical_x_target(
 
 
 # amsmath/amssymb rewrites that matplotlib mathtext lacks; order matters.
-_AMSMATH_REGEX_REWRITES: Tuple[Tuple[str, str], ...] = (
+_AMSMATH_REGEX_REWRITES: tuple[tuple[str, str], ...] = (
     # \mathcal{L} -> 'ℒ' BEFORE mathtext strips \mathcal, so plain L and calligraphic ℒ stay distinct.
     (r"\\mathcal\s*\{\s*L\s*\}", "ℒ"),
     (r"\\operatorname\*?\{([^}]*)\}", r"\\mathrm{\1}"),
     (r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)"),
     (r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)"),
 )
-_AMSMATH_TOKEN_REWRITES: Tuple[Tuple[str, str], ...] = (
+_AMSMATH_TOKEN_REWRITES: tuple[tuple[str, str], ...] = (
     (r"\implies", r"\Rightarrow"),
     (r"\iff", r"\Leftrightarrow"),
     (r"\longrightarrow", r"\rightarrow"),
@@ -669,15 +880,10 @@ def _is_plain_word_run(txt_cmd: str, txt_body: str, tail: str) -> bool:
         return True
     after_s = tail.lstrip()
     has_script = bool(after_s) and after_s[0] in ("_", "^")
-    return (
-        len(txt_body.strip()) >= 2
-        and not has_script
-        and re.fullmatch(r"[A-Za-z0-9 .,\-]+", txt_body.strip()) is not None
-    )
+    return len(txt_body.strip()) >= 2 and not has_script and re.fullmatch(r"[A-Za-z0-9 .,\-]+", txt_body.strip()) is not None
 
 
-
-def _glue_space_box(ch: Any, is_last: bool) -> Optional[Box]:
+def _glue_space_box(ch: Any, is_last: bool) -> Box | None:
     """Explicit whitespace glue/kern (`\\ `, `\\,`, `\\quad`, trailing operator kern) as a space box."""
     w = float(getattr(ch, "width", 0.0))
     if w >= 2.0:
@@ -714,14 +920,16 @@ def _hlist_gap(b: Box, prev_sym: str, prev_block: bool, scripted: bool, gap_scal
     return gap
 
 
-def _assemble_hlist(out_boxes: List[Box], cur_x: float) -> Optional[Box]:
+def _assemble_hlist(out_boxes: list[Box], cur_x: float) -> Box | None:
     if not out_boxes:
         return None
     sts = [s for b in out_boxes for s in b.strokes]
     return Box(
         sts,
-        min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
-        max(cur_x, max(b.maxx for b in out_boxes)), max(b.maxy for b in out_boxes),
+        min(b.minx for b in out_boxes),
+        min(b.miny for b in out_boxes),
+        max(cur_x, max(b.maxx for b in out_boxes)),
+        max(b.maxy for b in out_boxes),
         sym=out_boxes[-1].sym if len(out_boxes) == 1 else "",
         is_block=any(b.is_block for b in out_boxes),
     )
@@ -771,13 +979,13 @@ class TeXBoxRenderer:
         sts = self._tag([shift_stroke_xy(s, dx, 0.0) for s in sts], lig)
         return Box(sts, 0.0, bb[1], bb[2] - bb[0], bb[3], sym=lig, is_block=False)
 
-    def _tag(self, sts: List[dict], sym: str) -> List[dict]:
+    def _tag(self, sts: list[dict], sym: str) -> list[dict]:
         """Mark the strokes of one card glyph (`gid` unique per renderer, `sym` = card key) for layout analysis."""
         self._gid += 1
         return [{**st, "gid": self._gid, "sym": sym} for st in sts]
 
     @staticmethod
-    def _role(sts: List[dict], r: str) -> List[dict]:
+    def _role(sts: list[dict], r: str) -> list[dict]:
         """Prepend a structural role to each stroke's `lvl` path (outer -> inner): ^ sup, _ sub, n numerator,
         d denominator, r radicand, t text run. Analysis-only metadata; never read by rendering."""
         return [{**st, "lvl": r + st.get("lvl", "")} for st in sts]
@@ -819,16 +1027,25 @@ class TeXBoxRenderer:
         }
         st_bar = {
             "page": self.page_idx,
-            "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(rad_left - 0.4, top_j, rad_right + self.rng.uniform(-1.0, 1.6), top_j + self.rng.uniform(-0.8, 0.8), self.rng)],
+            "pts": [
+                (px, py, pw * 1.24)
+                for px, py, pw in synthesize_hand_rule(
+                    rad_left - 0.4, top_j, rad_right + self.rng.uniform(-1.0, 1.6), top_j + self.rng.uniform(-0.8, 0.8), self.rng
+                )
+            ],
             "width": 0.56,
         }
         return Box(
             self._tag([st_down, st_up, st_bar], "√") + self._role(inner_s.strokes, "r"),
-            0.0, rad_top - 1.5, rad_right, rad_bot,
-            sym="√", is_block=True,
+            0.0,
+            rad_top - 1.5,
+            rad_right,
+            rad_bot,
+            sym="√",
+            is_block=True,
         )
 
-    def _render_vlist(self, node: Vlist) -> Optional[Box]:
+    def _render_vlist(self, node: Vlist) -> Box | None:
         meaningful = self._collect_vlist_items(node)
         if not meaningful:
             return None
@@ -848,7 +1065,7 @@ class TeXBoxRenderer:
             return script_pair
         return self._stacked_operator_box(boxes)
 
-    def _collect_vlist_items(self, node: Vlist) -> List[tuple]:
+    def _collect_vlist_items(self, node: Vlist) -> list[tuple]:
         """Rules and rendered visible children, dropping spacing kerns/glue and empty boxes."""
         meaningful = []
         for ch in node.children:
@@ -862,14 +1079,14 @@ class TeXBoxRenderer:
                     meaningful.append(("box", ch, b))
         return meaningful
 
-    def _try_fraction_layout(self, meaningful: List[tuple]) -> Optional[Box]:
+    def _try_fraction_layout(self, meaningful: list[tuple]) -> Box | None:
         """[above..., Rule, below...] is a fraction; with only a below-part it is an overbar."""
         rule_indices = [i for i, m in enumerate(meaningful) if m[0] == "rule"]
         if len(rule_indices) != 1:
             return None
         ri = rule_indices[0]
         above = [m[2] for m in meaningful[:ri] if m[0] == "box" and m[2].strokes]
-        below = [m[2] for m in meaningful[ri + 1:] if m[0] == "box" and m[2].strokes]
+        below = [m[2] for m in meaningful[ri + 1 :] if m[0] == "box" and m[2].strokes]
         if above and below:
             return self._fraction_box(above[0], below[0])
         if below and not above:
@@ -895,7 +1112,8 @@ class TeXBoxRenderer:
             min(num_s.miny, bar_y - 2.0),
             max(frac_w, num_s.maxx, den_s.maxx),
             max(den_s.maxy, bar_y + 2.0),
-            sym="/", is_block=True,
+            sym="/",
+            is_block=True,
         )
 
     def _overbar_box(self, b0: Box) -> Box:
@@ -908,7 +1126,7 @@ class TeXBoxRenderer:
         }
         return Box(b0.strokes + [bar_st], b0.minx - 1.0, bar_y - 1.0, b0.maxx + 1.0, b0.maxy, sym="¯", is_block=True)
 
-    def _try_accent_layout(self, boxes: List[tuple]) -> Optional[Box]:
+    def _try_accent_layout(self, boxes: list[tuple]) -> Box | None:
         """Combining accent (\\vec{E}, \\hat{u}, \\dot{x}, ...) centred over a base."""
         acc_sym = _is_accent_box(boxes[0][0])
         if acc_sym is None or len(boxes) != 2:
@@ -925,13 +1143,15 @@ class TeXBoxRenderer:
             min(base_b.miny, acc_s.miny),
             max(base_b.maxx, acc_s.maxx),
             max(base_b.maxy, acc_s.maxy),
-            sym=base_b.sym, is_block=True,
+            sym=base_b.sym,
+            is_block=True,
         )
 
-    def _try_script_pair_layout(self, boxes: List[tuple]) -> Optional[Box]:
+    def _try_script_pair_layout(self, boxes: list[tuple]) -> Box | None:
         """Compact sup+sub pair (n_i^2, \\int_0^\\pi); kept raw so _render_hlist can re-anchor it to an integral."""
-        if not (len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95
-                and not isinstance(boxes[0][0], HCentered)):  # mathtext wraps only over/under limits in HCentered
+        if not (
+            len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95 and not isinstance(boxes[0][0], HCentered)
+        ):  # mathtext wraps only over/under limits in HCentered
             return None
         up_b, lo_b = boxes[0][1], boxes[1][1]
         up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
@@ -939,19 +1159,23 @@ class TeXBoxRenderer:
         sts = self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_")
         res_box = Box(
             sts,
-            min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
-            max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
-            sym="", is_block=False, is_script=True,
+            min(up_s.minx, lo_s.minx),
+            min(up_s.miny, lo_s.miny),
+            max(up_s.maxx, lo_s.maxx),
+            max(up_s.maxy, lo_s.maxy),
+            sym="",
+            is_block=False,
+            is_script=True,
         )
         res_box._script_pair = (up_b, lo_b)
         return res_box
 
-    def _stacked_operator_box(self, boxes: List[tuple]) -> Box:
+    def _stacked_operator_box(self, boxes: list[tuple]) -> Box:
         """Stacked operator (\\sum_{i=1}^n, \\lim_{n->inf}, \\prod): limits stacked around the anchor."""
         anchor_idx = self._stacked_anchor_index(boxes)
         max_w = max(b.w for _, b in boxes)
         cx = 0.5 * max_w
-        placed_b: List[Optional[Box]] = [None] * len(boxes)
+        placed_b: list[Box | None] = [None] * len(boxes)
         anchor = boxes[anchor_idx][1]
         placed_b[anchor_idx] = anchor.shifted(cx - 0.5 * (anchor.minx + anchor.maxx), 0.0)
 
@@ -973,17 +1197,21 @@ class TeXBoxRenderer:
 
         all_b = [b for b in placed_b if b is not None]
         # anchor first, then limits tagged over/under (analysis order only; same strokes)
-        sts = placed_b[anchor_idx].strokes + [s for i, b in enumerate(placed_b) if i != anchor_idx and b is not None
-                                              for s in self._role(b.strokes, "o" if i < anchor_idx else "u")]
+        sts = placed_b[anchor_idx].strokes + [
+            s for i, b in enumerate(placed_b) if i != anchor_idx and b is not None for s in self._role(b.strokes, "o" if i < anchor_idx else "u")
+        ]
         return Box(
             sts,
-            min(b.minx for b in all_b), min(b.miny for b in all_b),
-            max(b.maxx for b in all_b), max(b.maxy for b in all_b),
-            sym=anchor.sym, is_block=True,
+            min(b.minx for b in all_b),
+            min(b.miny for b in all_b),
+            max(b.maxx for b in all_b),
+            max(b.maxy for b in all_b),
+            sym=anchor.sym,
+            is_block=True,
         )
 
     @staticmethod
-    def _stacked_anchor_index(boxes: List[tuple]) -> int:
+    def _stacked_anchor_index(boxes: list[tuple]) -> int:
         """The operator name (\\lim, \\max) anchors if present; otherwise the main operator box."""
         named = [i for i, (n, _) in enumerate(boxes) if _node_text(n) in OVERUNDER_NAMES]
         if named:
@@ -994,17 +1222,17 @@ class TeXBoxRenderer:
             anchor_idx = 1
         return anchor_idx
 
-    def _render_hlist(self, node: Hlist) -> Optional[Box]:
+    def _render_hlist(self, node: Hlist) -> Box | None:
         ch_list = node.children
         rendered = self._collect_hlist_items(ch_list)
         if not rendered:
             return None
         return self._place_hlist_items(rendered, ch_list)
 
-    def _collect_hlist_items(self, ch_list: List[Any]) -> List[Tuple[Box, float]]:
+    def _collect_hlist_items(self, ch_list: list[Any]) -> list[tuple[Box, float]]:
         """Render each child to (box, shift_y); a radical or ligature consumes several children."""
         n = len(ch_list)
-        rendered: List[Tuple[Box, float]] = []
+        rendered: list[tuple[Box, float]] = []
         i = 0
         while i < n:
             ch = ch_list[i]
@@ -1030,7 +1258,7 @@ class TeXBoxRenderer:
             i += 1
         return rendered
 
-    def _try_radical_at(self, ch_list: List[Any], i: int) -> Optional[Box]:
+    def _try_radical_at(self, ch_list: list[Any], i: int) -> Box | None:
         """Square root = [AutoHeightChar('√'), Vlist([Rule, radicand])]."""
         if not (_is_sqrt_node(ch_list[i]) and i + 1 < len(ch_list) and isinstance(ch_list[i + 1], Vlist)):
             return None
@@ -1039,7 +1267,7 @@ class TeXBoxRenderer:
             return None
         return self._render_radical(rad_children[-1])
 
-    def _match_ligature_at(self, ch_list: List[Any], i: int) -> Optional[str]:
+    def _match_ligature_at(self, ch_list: list[Any], i: int) -> str | None:
         """Personal ligature (dx, sin, ...) whose Char run starts at index i."""
         ch = ch_list[i]
         if not (isinstance(ch, Char) and ch.c.isalpha()):
@@ -1051,12 +1279,12 @@ class TeXBoxRenderer:
                 return lig
         return None
 
-    def _place_hlist_items(self, rendered: List[Tuple[Box, float]], ch_list: List[Any]) -> Optional[Box]:
+    def _place_hlist_items(self, rendered: list[tuple[Box, float]], ch_list: list[Any]) -> Box | None:
         """Place children left-to-right with fs-proportional breathing room & host-aware script anchoring."""
         # Scale spacing gently with the local Hlist font size so subscript expressions (i=1, k-1) stay crisp!
         local_fs = next((float(getattr(c, "fontsize", self.base_fs)) for c in ch_list if isinstance(c, Char)), self.base_fs)
         gap_scale = min(1.05, max(0.66, local_fs / max(6.0, self.base_fs)))
-        out_boxes: List[Box] = []
+        out_boxes: list[Box] = []
         cur_x = 0.0
         prev_sym = ""
         prev_block = False
@@ -1099,7 +1327,7 @@ class TeXBoxRenderer:
             prev_block = b.is_block
         return _assemble_hlist(out_boxes, cur_x)
 
-    def _integral_limit_pair_box(self, host: Box, pair: Tuple[Box, Box]) -> Box:
+    def _integral_limit_pair_box(self, host: Box, pair: tuple[Box, Box]) -> Box:
         """Spread an integral's limits beside its top and bottom hooks."""
         up_raw, lo_raw = pair
         up_target_y = host.miny + 0.14 * host.h
@@ -1109,12 +1337,16 @@ class TeXBoxRenderer:
         lo_s = lo_raw.shifted(host.maxx - 2.2 - lo_raw.minx, lo_target_y - lo_raw.maxy)
         return Box(
             self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_"),
-            min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
-            max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
-            sym="", is_block=False, is_script=True,
+            min(up_s.minx, lo_s.minx),
+            min(up_s.miny, lo_s.miny),
+            max(up_s.maxx, lo_s.maxx),
+            max(up_s.maxy, lo_s.maxy),
+            sym="",
+            is_block=False,
+            is_script=True,
         )
 
-    def _script_offset_y(self, out_boxes: List[Box], b: Box, sy: float, is_sup: bool, is_sub: bool) -> float:
+    def _script_offset_y(self, out_boxes: list[Box], b: Box, sy: float, is_sup: bool, is_sub: bool) -> float:
         """Vertical shift for a script: superscripts sit above the host, subscripts below it."""
         if is_sup:
             if out_boxes:
@@ -1134,7 +1366,7 @@ class TeXBoxRenderer:
             return target_top - b.miny
         return sy
 
-    def render_node(self, node) -> Optional[Box]:
+    def render_node(self, node) -> Box | None:
         if isinstance(node, Char):
             sym = _norm_char(node.c)
             if sym == " ":
@@ -1150,7 +1382,7 @@ class TeXBoxRenderer:
         """Render \\begin{pmatrix|bmatrix|vmatrix|matrix|cases|aligned} ... \\end{...} with nested-env safety!"""
         raw_rows = [re.sub(r"^\s*\[[^\]]*\]", "", r).strip() for r in self._split_top_level(body.strip(), r"\\")]
         raw_rows = [r for r in raw_rows if r]
-        grid: List[List[Optional[Box]]] = []
+        grid: list[list[Box | None]] = []
         max_cols = 0
         cell_fs = fs if env_kind == "aligned" else fs * 0.92
         for rr in raw_rows:
@@ -1167,7 +1399,7 @@ class TeXBoxRenderer:
 
         col_gap = 6.0 if env_kind == "aligned" else (16.0 if env_kind == "cases" else 13.0)
         row_gap = 12.0 if env_kind in ("aligned", "cases") else 8.0
-        placed: List[Box] = []
+        placed: list[Box] = []
         cur_y = 0.0
         for row in grid:
             row_h_above = max((max(0.0, -b.miny) for b in row if b), default=fs * 0.6)
@@ -1197,21 +1429,30 @@ class TeXBoxRenderer:
         if env_kind != "aligned":
             dy_center = (-0.34 * fs) - 0.5 * (g_miny + g_maxy)
             placed = [b.shifted(0.0, dy_center) for b in placed]
-            g_miny += dy_center; g_maxy += dy_center
+            g_miny += dy_center
+            g_maxy += dy_center
 
         ld, rd = {
-            "pmatrix": ("(", ")"), "bmatrix": ("[", "]"), "vmatrix": ("|", "|"),
-            "matrix": ("", ""), "cases": ("{", ""), "aligned": ("", ""),
+            "pmatrix": ("(", ")"),
+            "bmatrix": ("[", "]"),
+            "vmatrix": ("|", "|"),
+            "matrix": ("", ""),
+            "cases": ("{", ""),
+            "aligned": ("", ""),
         }[env_kind]
         sts = [s for b in placed for s in b.strokes]
         minx, maxx = g_minx, g_maxx
         if ld:
-            ls, lbb = _draw_tall_delimiter(ld, g_minx - 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+            ls, lbb = _draw_tall_delimiter(
+                ld, g_minx - 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+            )
             ls = self._tag(ls, "tall" + ld)
             sts.extend(ls)
             minx = min(minx, lbb[0])
         if rd:
-            rs, rbb = _draw_tall_delimiter(rd, g_maxx + 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+            rs, rbb = _draw_tall_delimiter(
+                rd, g_maxx + 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+            )
             rs = self._tag(rs, "tall" + rd)
             sts.extend(rs)
             maxx = max(maxx, rbb[2])
@@ -1241,7 +1482,7 @@ class TeXBoxRenderer:
         return -1
 
     @staticmethod
-    def _extract_balanced_brace(s: str, start: int) -> Tuple[str, int]:
+    def _extract_balanced_brace(s: str, start: int) -> tuple[str, int]:
         assert s[start] == "{"
         depth = 0
         for i in range(start, len(s)):
@@ -1250,11 +1491,11 @@ class TeXBoxRenderer:
             elif s[i] == "}" and (i == 0 or s[i - 1] != "\\"):
                 depth -= 1
                 if depth == 0:
-                    return s[start + 1:i], i + 1
-        return s[start + 1:], len(s)
+                    return s[start + 1 : i], i + 1
+        return s[start + 1 :], len(s)
 
     @staticmethod
-    def _find_matching_env(s: str, start: int) -> Optional[Tuple[str, str, int]]:
+    def _find_matching_env(s: str, start: int) -> tuple[str, str, int] | None:
         """Stack-based parser for nested \\begin{env}...\\end{env} starting at index `start`."""
         m = re.match(r"\\begin\{([a-zA-Z*]+)\}", s[start:])
         if not m or m.group(1) not in SUPPORTED_ENVS:
@@ -1273,15 +1514,15 @@ class TeXBoxRenderer:
             else:
                 depth -= 1
                 if depth == 0:
-                    return env_name, s[body_start:tm.start()], tm.end()
+                    return env_name, s[body_start : tm.start()], tm.end()
             pos = tm.end()
         return None
 
     @staticmethod
-    def _split_top_level(body: str, sep: str) -> List[str]:
+    def _split_top_level(body: str, sep: str) -> list[str]:
         """Split `body` by `sep` ('\\\\' or '&') ONLY at env-nesting depth 0 and brace depth 0!"""
-        out: List[str] = []
-        buf: List[str] = []
+        out: list[str] = []
+        buf: list[str] = []
         i = 0
         n = len(body)
         brace_d = 0
@@ -1312,22 +1553,33 @@ class TeXBoxRenderer:
         return out
 
     @staticmethod
-    def _parse_delim_token(s: str, pos: int) -> Tuple[str, int]:
+    def _parse_delim_token(s: str, pos: int) -> tuple[str, int]:
         while pos < len(s) and s[pos].isspace():
             pos += 1
         if pos >= len(s):
             return "", pos
         for tok, norm in (
-            (r"\langle", "<"), (r"\rangle", ">"), (r"\Vert", "‖"), (r"\|", "‖"),
-            (r"\vert{}", "|"), (r"\vert", "|"), (r"\{", "{"), (r"\}", "}"),
-            ("(", "("), (")", ")"), ("[", "["), ("]", "]"), ("|", "|"), (".", ""),
+            (r"\langle", "<"),
+            (r"\rangle", ">"),
+            (r"\Vert", "‖"),
+            (r"\|", "‖"),
+            (r"\vert{}", "|"),
+            (r"\vert", "|"),
+            (r"\{", "{"),
+            (r"\}", "}"),
+            ("(", "("),
+            (")", ")"),
+            ("[", "["),
+            ("]", "]"),
+            ("|", "|"),
+            (".", ""),
         ):
             if s.startswith(tok, pos):
                 return norm, pos + len(tok)
         return s[pos], pos + 1
 
     @classmethod
-    def _find_matching_left_right(cls, s: str, start: int) -> Optional[Tuple[str, str, str, int]]:
+    def _find_matching_left_right(cls, s: str, start: int) -> tuple[str, str, str, int] | None:
         """Find matching \\left<d1> ... \\right<d2> starting at `start` (respecting nesting)."""
         if not s.startswith(r"\left", start):
             return None
@@ -1346,15 +1598,15 @@ class TeXBoxRenderer:
                 depth -= 1
                 if depth == 0:
                     rd, after_rd = cls._parse_delim_token(s, tm.end())
-                    return ld, s[body_start:tm.start()], rd, after_rd
+                    return ld, s[body_start : tm.start()], rd, after_rd
                 pos = tm.end()
         return None
 
-    def _concat_boxes(self, parts: List[Box], gap: float = 3.5, gaps: Optional[List[float]] = None) -> Optional[Box]:
+    def _concat_boxes(self, parts: list[Box], gap: float = 3.5, gaps: list[float] | None = None) -> Box | None:
         """Concatenate boxes horizontally; `gaps[i-1]` (if given) overrides `gap` before parts[i]."""
         if not parts:
             return None
-        out: List[Box] = []
+        out: list[Box] = []
         cur_x = 0.0
         for i, p in enumerate(parts):
             if out:
@@ -1373,8 +1625,11 @@ class TeXBoxRenderer:
             cur_x = ps.maxx
         sts = [s for b in out for s in b.strokes]
         return Box(
-            sts, min(b.minx for b in out), min(b.miny for b in out),
-            max(b.maxx for b in out), max(b.maxy for b in out),
+            sts,
+            min(b.minx for b in out),
+            min(b.miny for b in out),
+            max(b.maxx for b in out),
+            max(b.maxy for b in out),
             sym=out[-1].sym,
             is_block=any(b.is_block for b in out),
         )
@@ -1394,19 +1649,23 @@ class TeXBoxRenderer:
 
         # Assemble inner segments (inserting stretching vertical bar between \middle| parts)
         cur_x = 0.0
-        inner_sts: List[Dict[str, Any]] = []
+        inner_sts: list[dict[str, Any]] = []
         minx, maxx = 1e9, -1e9
         for si, sb in enumerate(seg_boxes):
             if si > 0:
                 cur_x += 4.5
-                ms, mbb = _draw_tall_delimiter("|", cur_x, g_miny - 2.0, g_maxy + 2.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                ms, mbb = _draw_tall_delimiter(
+                    "|", cur_x, g_miny - 2.0, g_maxy + 2.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+                )
                 ms = self._tag(ms, "tall" + "|")
                 inner_sts.extend(ms)
-                minx = min(minx, mbb[0]); maxx = max(maxx, mbb[2])
+                minx = min(minx, mbb[0])
+                maxx = max(maxx, mbb[2])
                 cur_x = mbb[2] + 4.5
             sbs = sb.shifted(cur_x - sb.minx, 0.0)
             inner_sts.extend(sbs.strokes)
-            minx = min(minx, sbs.minx); maxx = max(maxx, sbs.maxx)
+            minx = min(minx, sbs.minx)
+            maxx = max(maxx, sbs.maxx)
             cur_x = sbs.maxx
 
         y_top, y_bot = g_miny - 2.5, g_maxy + 2.5
@@ -1415,26 +1674,38 @@ class TeXBoxRenderer:
         out_sts = list(inner_sts)
         if ld:
             if tall:
-                ls, lbb = _draw_tall_delimiter(ld, minx - delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                ls, lbb = _draw_tall_delimiter(
+                    ld, minx - delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+                )
                 ls = self._tag(ls, "tall" + ld)
                 out_sts.extend(ls)
-                minx = min(minx, lbb[0]); g_miny = min(g_miny, lbb[1]); g_maxy = max(g_maxy, lbb[3])
+                minx = min(minx, lbb[0])
+                g_miny = min(g_miny, lbb[1])
+                g_maxy = max(g_maxy, lbb[3])
             else:
                 lb = self._render_symbol(ld, fs)
                 lbs = lb.shifted(minx - lb.w - 1.5 - lb.minx, 0.0)
                 out_sts.extend(lbs.strokes)
-                minx = min(minx, lbs.minx); g_miny = min(g_miny, lbs.miny); g_maxy = max(g_maxy, lbs.maxy)
+                minx = min(minx, lbs.minx)
+                g_miny = min(g_miny, lbs.miny)
+                g_maxy = max(g_maxy, lbs.maxy)
         if rd:
             if tall:
-                rs, rbb = _draw_tall_delimiter(rd, maxx + delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+                rs, rbb = _draw_tall_delimiter(
+                    rd, maxx + delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+                )
                 rs = self._tag(rs, "tall" + rd)
                 out_sts.extend(rs)
-                maxx = max(maxx, rbb[2]); g_miny = min(g_miny, rbb[1]); g_maxy = max(g_maxy, rbb[3])
+                maxx = max(maxx, rbb[2])
+                g_miny = min(g_miny, rbb[1])
+                g_maxy = max(g_maxy, rbb[3])
             else:
                 rb = self._render_symbol(rd, fs)
                 rbs = rb.shifted(maxx + 1.5 - rb.minx, 0.0)
                 out_sts.extend(rbs.strokes)
-                maxx = max(maxx, rbs.maxx); g_miny = min(g_miny, rbs.miny); g_maxy = max(g_maxy, rbs.maxy)
+                maxx = max(maxx, rbs.maxx)
+                g_miny = min(g_miny, rbs.miny)
+                g_maxy = max(g_maxy, rbs.maxy)
         return Box(out_sts, minx, g_miny, maxx, g_maxy, is_block=tall)
 
     def _render_overbrace(self, expr_tex: str, sup_tex: str, fs: float) -> Box:
@@ -1457,7 +1728,9 @@ class TeXBoxRenderer:
         if sb and sb.strokes:
             sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (miny - 3.2) - sb.maxy)
             sts.extend(self._role(sb_s.strokes, "o"))
-            minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); miny = min(miny, sb_s.miny)
+            minx = min(minx, sb_s.minx)
+            maxx = max(maxx, sb_s.maxx)
+            miny = min(miny, sb_s.miny)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
 
     def _render_cfrac(self, num_tex: str, den_tex: str, fs: float) -> Box:
@@ -1475,9 +1748,12 @@ class TeXBoxRenderer:
         bar_st = {"page": self.page_idx, "pts": synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng), "width": 0.58}
         return Box(
             self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d"),
-            min(0.0, num_s.minx, den_s.minx), min(num_s.miny, bar_y - 2.0),
-            max(frac_w, num_s.maxx, den_s.maxx), max(den_s.maxy, bar_y + 2.0),
-            sym="/", is_block=True,
+            min(0.0, num_s.minx, den_s.minx),
+            min(num_s.miny, bar_y - 2.0),
+            max(frac_w, num_s.maxx, den_s.maxx),
+            max(den_s.maxy, bar_y + 2.0),
+            sym="/",
+            is_block=True,
         )
 
     def _render_binom(self, top_tex: str, bot_tex: str, fs: float) -> Box:
@@ -1492,9 +1768,13 @@ class TeXBoxRenderer:
         ts = tb.shifted(cx - 0.5 * (tb.minx + tb.maxx), (ym - 2.5) - tb.maxy)
         bs = bb.shifted(cx - 0.5 * (bb.minx + bb.maxx), (ym + 2.5) - bb.miny)
         y_top, y_bot = ts.miny - 2.0, bs.maxy + 2.0
-        ls, lbb = _draw_tall_delimiter("(", min(ts.minx, bs.minx) - 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+        ls, lbb = _draw_tall_delimiter(
+            "(", min(ts.minx, bs.minx) - 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+        )
         ls = self._tag(ls, "tall" + "(")
-        rs, rbb = _draw_tall_delimiter(")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+        rs, rbb = _draw_tall_delimiter(
+            ")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank
+        )
         rs = self._tag(rs, "tall" + ")")
         return Box(self._role(ts.strokes, "n") + self._role(bs.strokes, "d") + ls + rs, lbb[0], y_top, rbb[2], y_bot, is_block=True)
 
@@ -1509,7 +1789,9 @@ class TeXBoxRenderer:
         if lb and lb.strokes:
             ls = lb.shifted(0.5 * aw - 0.5 * (lb.minx + lb.maxx), (ay - 3.6) - lb.maxy)
             sts.extend(self._role(ls.strokes, "o"))
-            minx = min(minx, ls.minx); miny = min(miny, ls.miny); maxx = max(maxx, ls.maxx)
+            minx = min(minx, ls.minx)
+            miny = min(miny, ls.miny)
+            maxx = max(maxx, ls.maxx)
         return Box(sts, minx, miny, maxx, maxy, sym="→", is_block=True)
 
     def _render_slashed(self, inner_tex: str, fs: float) -> Box:
@@ -1532,7 +1814,7 @@ class TeXBoxRenderer:
 
         max_w = max([op_b.w] + [b.w for b in row_boxes] + ([sup_b.w] if sup_b and sup_b.strokes else []))
         cx = 0.5 * max_w
-        placed: List[Box] = [op_b.shifted(cx - 0.5 * (op_b.minx + op_b.maxx), 0.0)]
+        placed: list[Box] = [op_b.shifted(cx - 0.5 * (op_b.minx + op_b.maxx), 0.0)]
         if sup_b and sup_b.strokes:
             placed.append(sup_b.shifted(cx - 0.5 * (sup_b.minx + sup_b.maxx), (placed[0].miny - 2.6) - sup_b.maxy))
         cur_y = placed[0].maxy + 2.8
@@ -1541,12 +1823,15 @@ class TeXBoxRenderer:
             placed.append(rbs)
             cur_y = rbs.maxy + 2.2
         has_sup = bool(sup_b and sup_b.strokes)
-        sts = placed[0].strokes + [st for k, b in enumerate(placed[1:], 1)
-                                   for st in self._role(b.strokes, "o" if (has_sup and k == 1) else "u")]
+        sts = placed[0].strokes + [st for k, b in enumerate(placed[1:], 1) for st in self._role(b.strokes, "o" if (has_sup and k == 1) else "u")]
         return Box(
-            sts, min(b.minx for b in placed), min(b.miny for b in placed),
-            max(b.maxx for b in placed), max(b.maxy for b in placed),
-            sym=op_sym, is_block=True,
+            sts,
+            min(b.minx for b in placed),
+            min(b.miny for b in placed),
+            max(b.maxx for b in placed),
+            max(b.maxy for b in placed),
+            sym=op_sym,
+            is_block=True,
         )
 
     def _render_text_box(self, text: str, fs: float) -> Box:
@@ -1563,7 +1848,7 @@ class TeXBoxRenderer:
         words = text.strip().split()
         word_gap = max(5.2, fs * 0.52)
         cur_x = word_gap * 0.6 if lead_sp else 0.0
-        out_boxes: List[Box] = []
+        out_boxes: list[Box] = []
 
         for wi, word in enumerate(words):
             if wi > 0:
@@ -1606,8 +1891,10 @@ class TeXBoxRenderer:
         sts = self._role([s for b in out_boxes for s in b.strokes], "t")
         return Box(
             sts,
-            min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),
-            max(cur_x, max(b.maxx for b in out_boxes)), max(b.maxy for b in out_boxes),
+            min(b.minx for b in out_boxes),
+            min(b.miny for b in out_boxes),
+            max(cur_x, max(b.maxx for b in out_boxes)),
+            max(b.maxy for b in out_boxes),
         )
 
     def _render_underbrace(self, expr_tex: str, sub_tex: str, fs: float) -> Box:
@@ -1630,10 +1917,12 @@ class TeXBoxRenderer:
         if sb and sb.strokes:
             sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (maxy + 2.8) - sb.miny)
             sts.extend(self._role(sb_s.strokes, "u"))
-            minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); maxy = max(maxy, sb_s.maxy)
+            minx = min(minx, sb_s.minx)
+            maxx = max(maxx, sb_s.maxx)
+            maxy = max(maxy, sb_s.maxy)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
 
-    def render_latex_fragment(self, latex: str, fs: float) -> Optional[Box]:
+    def render_latex_fragment(self, latex: str, fs: float) -> Box | None:
         latex = latex.strip().strip("$")
         if not latex:
             return None
@@ -1662,16 +1951,16 @@ class TeXBoxRenderer:
 
     # --- helpers for structural splits -------------------------------------------------------
 
-    def _render_optional_fragment(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_optional_fragment(self, latex: str, fs: float) -> Box | None:
         """Render a fragment, or None when it is blank."""
         if not latex.strip():
             return None
         return self.render_latex_fragment(latex, fs)
 
-    def _concat_parts(self, parts: List[Optional[Box]], gap: float) -> Optional[Box]:
+    def _concat_parts(self, parts: list[Box | None], gap: float) -> Box | None:
         return self._concat_boxes([p for p in parts if p is not None], gap=gap)
 
-    def _two_brace_args(self, s: str, start: int) -> Optional[Tuple[str, str, int]]:
+    def _two_brace_args(self, s: str, start: int) -> tuple[str, str, int] | None:
         """Read two consecutive `{...}` groups searching from `start`; returns (first, second, end)."""
         p1 = s.find("{", start)
         if p1 < 0:
@@ -1685,7 +1974,7 @@ class TeXBoxRenderer:
 
     # --- structural splits (each returns None when its construct is absent) ----------------
 
-    def _render_bigop_substack_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_bigop_substack_split(self, latex: str, fs: float) -> Box | None:
         """\\sum_{\\substack{...}^{sup}} / \\prod at brace depth 0 as a stacked multi-row limit."""
         m_sub_op = re.search(r"(\\sum|\\prod)\s*_\s*\{\s*\\substack\s*\{", latex)
         if not m_sub_op or self._find_top_level(latex, m_sub_op.group(1), is_word_cmd=True) != m_sub_op.start():
@@ -1700,12 +1989,12 @@ class TeXBoxRenderer:
         if m_sup:
             sup_tex = m_sup.group(1).strip("{}")
             rest_pos = after_outer + m_sup.end()
-        prefix = self._render_optional_fragment(latex[:m_sub_op.start()], fs)
+        prefix = self._render_optional_fragment(latex[: m_sub_op.start()], fs)
         op = self._render_bigop_substack(m_sub_op.group(1), sub_body, sup_tex, fs)
         suffix = self._render_optional_fragment(latex[rest_pos:], fs)
         return self._concat_parts([prefix, op, suffix], gap=4.0)
 
-    def _render_env_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_env_split(self, latex: str, fs: float) -> Box | None:
         """Nested-safe \\begin{env}...\\end{env} at brace depth 0."""
         b_idx = self._find_top_level(latex, r"\begin{")
         if b_idx < 0:
@@ -1719,7 +2008,7 @@ class TeXBoxRenderer:
         suffix = self._render_optional_fragment(latex[env_end:], fs)
         return self._concat_parts([prefix, env, suffix], gap=4.0)
 
-    def _render_brace_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_brace_split(self, latex: str, fs: float) -> Box | None:
         """\\overbrace{expr}^{sup} / \\underbrace{expr}_{sub} at brace depth 0 (before \\left splits)."""
         for macro_name, is_over in ((r"\overbrace", True), (r"\underbrace", False)):
             box = self._render_single_brace_split(latex, macro_name, is_over, fs)
@@ -1727,7 +2016,7 @@ class TeXBoxRenderer:
                 return box
         return None
 
-    def _render_single_brace_split(self, latex: str, macro_name: str, is_over: bool, fs: float) -> Optional[Box]:
+    def _render_single_brace_split(self, latex: str, macro_name: str, is_over: bool, fs: float) -> Box | None:
         m_idx = self._find_top_level(latex, macro_name, is_word_cmd=True)
         if m_idx < 0:
             return None
@@ -1746,7 +2035,7 @@ class TeXBoxRenderer:
         suffix = self._render_optional_fragment(latex[rest_pos:], fs)
         return self._concat_parts([prefix, brace, suffix], gap=4.2)
 
-    def _render_left_right_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_left_right_split(self, latex: str, fs: float) -> Box | None:
         """Stretching \\left<d1> ... [\\middle| ...] \\right<d2> delimiters at brace depth 0."""
         lr_idx = self._find_top_level(latex, r"\left", is_word_cmd=True)
         if lr_idx < 0:
@@ -1771,7 +2060,7 @@ class TeXBoxRenderer:
         sbs = sb.shifted(db.maxx + 1.2 - sb.minx, (db.miny + 2.5) - sb.miny)
         return Box(db.strokes + sbs.strokes, db.minx, min(db.miny, sbs.miny), max(db.maxx, sbs.maxx), max(db.maxy, sbs.maxy), is_block=True)
 
-    def _render_cfrac_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_cfrac_split(self, latex: str, fs: float) -> Box | None:
         """Display-size \\cfrac{num}{den} at brace depth 0."""
         cf_idx = self._find_top_level(latex, r"\cfrac", is_word_cmd=True)
         if cf_idx < 0:
@@ -1785,7 +2074,7 @@ class TeXBoxRenderer:
         suffix = self._render_optional_fragment(latex[a2:], fs)
         return self._concat_parts([prefix, frac, suffix], gap=3.2)
 
-    def _render_binom_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_binom_split(self, latex: str, fs: float) -> Box | None:
         """\\binom{n}{k} at brace depth 0."""
         bn_idx = self._find_top_level(latex, r"\binom", is_word_cmd=True)
         if bn_idx < 0:
@@ -1799,7 +2088,7 @@ class TeXBoxRenderer:
         suffix = self._render_optional_fragment(latex[a2:], fs)
         return self._concat_parts([prefix, binom, suffix], gap=3.0)
 
-    def _render_xrightarrow_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_xrightarrow_split(self, latex: str, fs: float) -> Box | None:
         """\\xrightarrow{label} at brace depth 0."""
         xr_idx = self._find_top_level(latex, r"\xrightarrow", is_word_cmd=True)
         if xr_idx < 0:
@@ -1813,7 +2102,7 @@ class TeXBoxRenderer:
         suffix = self._render_optional_fragment(latex[a1:], fs)
         return self._concat_parts([prefix, arrow, suffix], gap=4.0)
 
-    def _render_not_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_not_split(self, latex: str, fs: float) -> Box | None:
         """General Feynman slash \\not{X} / \\not X at brace depth 0."""
         n_idx = self._find_top_level(latex, r"\not", is_word_cmd=True)
         if n_idx < 0:
@@ -1824,10 +2113,10 @@ class TeXBoxRenderer:
         inner_not = m_not.group(1) or m_not.group(2)
         prefix = self._render_optional_fragment(latex[:n_idx], fs)
         slashed = self._render_slashed(inner_not, fs)
-        suffix = self._render_optional_fragment(latex[n_idx + m_not.end():], fs)
+        suffix = self._render_optional_fragment(latex[n_idx + m_not.end() :], fs)
         return self._concat_parts([prefix, slashed, suffix], gap=1.8)
 
-    def _render_text_run_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_text_run_split(self, latex: str, fs: float) -> Box | None:
         """Prose \\text{...} / plain \\operatorname{...} / \\mathrm{...} runs, rendered as tight English words."""
         for txt_cmd in (r"\text", r"\operatorname", r"\mathrm"):
             tx_idx = self._find_top_level(latex, txt_cmd, is_word_cmd=True)
@@ -1841,7 +2130,7 @@ class TeXBoxRenderer:
                 return self._render_word_run(latex, tx_idx, a1, txt_body, fs)
         return None
 
-    def _render_word_run(self, latex: str, tx_idx: int, a1: int, txt_body: str, fs: float) -> Optional[Box]:
+    def _render_word_run(self, latex: str, tx_idx: int, a1: int, txt_body: str, fs: float) -> Box | None:
         # Explicit spacing at either boundary (`x\ \text{ if }\ y`, `\quad`, or spaces inside
         # the braces) becomes a real word gap; it is stripped from the math fragments because
         # a dangling `\ ` is a mathtext parse error and ink-aligned concat would drop it anyway.
@@ -1853,11 +2142,11 @@ class TeXBoxRenderer:
         space_left = bool(m_l and m_l.group(0).strip()) or txt_body.startswith(" ")
         space_right = bool(m_r and m_r.group(0).strip()) or txt_body.endswith(" ")
         if m_l:
-            left_tex = left_tex[:m_l.start()]
+            left_tex = left_tex[: m_l.start()]
         if m_r:
-            right_tex = right_tex[m_r.end():]
-        parts: List[Box] = []
-        gaps: List[float] = []
+            right_tex = right_tex[m_r.end() :]
+        parts: list[Box] = []
+        gaps: list[float] = []
         left = self._render_optional_fragment(left_tex, fs)
         if left is not None:
             parts.append(left)
@@ -1869,7 +2158,7 @@ class TeXBoxRenderer:
             parts.append(right)
         return self._concat_boxes(parts, gaps=gaps)
 
-    def _render_frac_with_macros_split(self, latex: str, fs: float) -> Optional[Box]:
+    def _render_frac_with_macros_split(self, latex: str, fs: float) -> Box | None:
         """\\frac{num}{den} whose body holds \\left, \\not, \\begin, \\binom or \\cfrac: render as a nested fraction."""
         fr_idx = self._find_top_level(latex, r"\frac", is_word_cmd=True)
         if fr_idx < 0 or not any(tok in latex[fr_idx:] for tok in (r"\left", r"\not", r"\begin{", r"\binom", r"\cfrac")):
@@ -1894,7 +2183,7 @@ def layout_latex_line_texbox(
     max_width: float = 475.0,
     box_final: bool = False,
     page_idx: int = 0,
-    stats: Optional[dict] = None,
+    stats: dict | None = None,
     layout=None,
 ):
     """
@@ -1909,8 +2198,7 @@ def layout_latex_line_texbox(
     if b is None or not b.strokes:
         return [], (start_x, baseline_y - fontsize, start_x, baseline_y), fontsize
     if layout is not None:
-        sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None,
-                            rng=rng)
+        sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None, rng=rng)
         b = Box(sts, *ink_bbox(sts))
 
     # Shift to page coordinates (start_x, baseline_y)
@@ -1952,7 +2240,7 @@ def layout_latex_line_texbox(
         sf = max_width / cur_w
         if stats is not None:
             stats["scale"] = sf
-        w_comp = sf ** 0.45
+        w_comp = sf**0.45
         shrunk = []
         for st in all_strokes:
             new_w = float(st.get("width", 0.56)) * w_comp
@@ -1961,15 +2249,16 @@ def layout_latex_line_texbox(
                 nox = start_x + (ox - start_x) * sf
                 noy = baseline_y + (oy - baseline_y) * sf
                 ncmds = [
-                    ("M", c[1] * sf, c[2] * sf, c[3]) if c[0] == "M"
-                    else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7])
+                    ("M", c[1] * sf, c[2] * sf, c[3]) if c[0] == "M" else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7])
                     for c in cmds
                 ]
                 shrunk.append({**st, "width": new_w, "raw_bezier": (nox, noy, ncmds)})
             else:
                 shrunk.append({**st, "width": new_w, "pts": [(start_x + (x - start_x) * sf, baseline_y + (y - baseline_y) * sf, w) for x, y, w in st["pts"]]})
         all_strokes = shrunk
-        minx = start_x + (minx - start_x) * sf; maxx = start_x + (maxx - start_x) * sf
-        miny = baseline_y + (miny - baseline_y) * sf; maxy = baseline_y + (maxy - baseline_y) * sf
+        minx = start_x + (minx - start_x) * sf
+        maxx = start_x + (maxx - start_x) * sf
+        miny = baseline_y + (miny - baseline_y) * sf
+        maxy = baseline_y + (maxy - baseline_y) * sf
 
     return all_strokes, (minx, miny, maxx, maxy), maxy - miny

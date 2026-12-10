@@ -8,7 +8,9 @@ and (ii) a style classifier loss on z (note/session id as pseudo-writer -> keeps
 
 Uses the MIT-licensed DiffInk modules vendored in third_party/DiffInk. Runs on MPS/CUDA/CPU.
 """
+
 import os
+
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # CTC loss falls back to CPU on MPS
 import argparse
 import json
@@ -21,12 +23,14 @@ import numpy as np
 import torch
 
 from notability_ai.paths import DATA, DIFFINK, MODELS
+
 sys.path.insert(0, str(DIFFINK))
 
+from model.gmm import get_loss, get_mixture_coef_max  # noqa: E402
 from model.vae import VAE  # noqa: E402
-from model.gmm import get_mixture_coef_max, get_loss  # noqa: E402
 from utils.mask import downsample_mask  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
+
 from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
 
 STRIDES = (2, 2, 1)  # total compression 4x (8x makes CTC infeasible for dense LaTeX lines)
@@ -88,7 +92,7 @@ def make_batch(items, vocab, note2id, train):
 
 def buckets(items, bs, shuffle):
     idx = sorted(range(len(items)), key=lambda i: len(items[i][1]))
-    bl = [idx[i:i + bs] for i in range(0, len(idx), bs)]
+    bl = [idx[i : i + bs] for i in range(0, len(idx), bs)]
     if shuffle:
         random.shuffle(bl)
     return bl
@@ -108,9 +112,12 @@ def main():
     ap.add_argument("--w-style", type=float, default=0.1)
     args = ap.parse_args()
 
-    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    dev = pick_device(); print("device", dev, flush=True)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    dev = pick_device()
+    print("device", dev, flush=True)
     import zlib
+
     notes_p = out / "notes.json"
     note2id = json.loads(notes_p.read_text(encoding="utf-8")) if notes_p.exists() else {}
     MAX_WRITERS = 600
@@ -137,17 +144,35 @@ def main():
         vp.write_text(json.dumps(vocab.to_json(), ensure_ascii=False), encoding="utf-8")
     print(f"train {len(tr)} val {len(va)} notes {n_notes} vocab {len(vocab.itos)}", flush=True)
 
-    cfg = dict(in_channels=5, latent_dim=384, hidden_dims=[128, 256, 384], decoder_dims=[384, 256, 128],
-               decoder_output_dim=123, num_text_embedding=len(vocab.itos) + 2, trans_hidden_dim=256,
-               trans_num_heads=4, trans_num_layers=3, ocr_hidden_dim=384, ocr_num_heads=4, ocr_num_layers=3,
-               num_writer=MAX_WRITERS, style_classifier_dim=384, strides=list(STRIDES))
+    cfg = dict(
+        in_channels=5,
+        latent_dim=384,
+        hidden_dims=[128, 256, 384],
+        decoder_dims=[384, 256, 128],
+        decoder_output_dim=123,
+        num_text_embedding=len(vocab.itos) + 2,
+        trans_hidden_dim=256,
+        trans_num_heads=4,
+        trans_num_layers=3,
+        ocr_hidden_dim=384,
+        ocr_num_heads=4,
+        ocr_num_layers=3,
+        num_writer=MAX_WRITERS,
+        style_classifier_dim=384,
+        strides=list(STRIDES),
+    )
     vae = VAE(ModelConfig(cfg)).to(dev)
     print("params %.1fM" % (sum(p.numel() for p in vae.parameters()) / 1e6), flush=True)
     opt = torch.optim.AdamW(vae.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
-    ck = out / "vae.pt"; step = 0; ep0 = 0
+    ck = out / "vae.pt"
+    step = 0
+    ep0 = 0
     if ck.exists():
         st = torch.load(ck, map_location=dev)
-        vae.load_state_dict(st["model"]); opt.load_state_dict(st["opt"]); step = st["step"]; ep0 = st["epoch"] + 1
+        vae.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        step = st["step"]
+        ep0 = st["epoch"] + 1
         print("resumed epoch", ep0, "step", step, flush=True)
     (out / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
 
@@ -162,12 +187,14 @@ def main():
         total = 0.1 * gmm + 1.0 * lc + 1e-7 * kl + args.w_ctc * ctc + args.w_style * sty
         return total, dict(gmm=gmm.item(), pen=lc.item(), kl=kl.item(), ctc=float(ctc), sty=float(sty))
 
-    t0 = time.time(); vae.train(); stop = False
+    t0 = time.time()
+    vae.train()
+    stop = False
     log = open(out / "log.jsonl", "a")
     for ep in range(ep0, args.epochs):
         if ep > ep0:
             tr, va, n_notes = refresh()
-            print(f'[refresh] train {len(tr)} val {len(va)} notes {n_notes}', flush=True)
+            print(f"[refresh] train {len(tr)} val {len(va)} notes {n_notes}", flush=True)
         agg = {}
         nb = 0
         for b in buckets(tr, args.bs, True):
@@ -175,17 +202,22 @@ def main():
             loss, m = compute(*batch, True)
             if not torch.isfinite(loss):
                 continue
-            opt.zero_grad(set_to_none=True); loss.backward()
-            torch.nn.utils.clip_grad_norm_(vae.parameters(), 10.0); opt.step()
-            step += 1; nb += 1
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(vae.parameters(), 10.0)
+            opt.step()
+            step += 1
+            nb += 1
             for k, v in m.items():
                 agg[k] = agg.get(k, 0) + v
             if step % 25 == 0:
-                print(f"ep {ep} step {step} " + " ".join(f"{k} {v:.3f}" for k, v in m.items()) +
-                      f" | {(time.time() - t0) / 60:.1f}min", flush=True)
+                print(f"ep {ep} step {step} " + " ".join(f"{k} {v:.3f}" for k, v in m.items()) + f" | {(time.time() - t0) / 60:.1f}min", flush=True)
             if (args.max_steps and step >= args.max_steps) or (args.time_budget_min and (time.time() - t0) / 60 > args.time_budget_min):
-                stop = True; break
-        vae.eval(); vm = {}; vn = 0
+                stop = True
+                break
+        vae.eval()
+        vm = {}
+        vn = 0
         with torch.no_grad():
             for b in buckets(va, args.bs, False)[:25]:
                 _, m = compute(*make_batch([va[i] for i in b], vocab, note2id, False), False)
@@ -193,9 +225,9 @@ def main():
                     vm[k] = vm.get(k, 0) + v
                 vn += 1
         vae.train()
-        rec = {"epoch": ep, "step": step, "train": {k: v / max(nb, 1) for k, v in agg.items()},
-               "val": {k: v / max(vn, 1) for k, v in vm.items()}}
-        log.write(json.dumps(rec) + "\n"); log.flush()
+        rec = {"epoch": ep, "step": step, "train": {k: v / max(nb, 1) for k, v in agg.items()}, "val": {k: v / max(vn, 1) for k, v in vm.items()}}
+        log.write(json.dumps(rec) + "\n")
+        log.flush()
         print("EPOCH", json.dumps(rec), flush=True)
         torch.save({"model": vae.state_dict(), "opt": opt.state_dict(), "step": step, "epoch": ep}, ck)
         if stop:

@@ -8,24 +8,76 @@ with the exact same 4-line Example guide column! Filling takes ~4 minutes and me
 into `data/penmark_card/personal_card.json` via `ingest_template_ntb.py --spec data/penmark_card/extension_spec.json`.
 """
 
-from notability_ai.paths import OUTPUTS, PENMARK
-
 import make_template_ntb as mt
+
+from notability_ai.paths import OUTPUTS, PENMARK
 
 EXT_SYMBOLS = [
     # 15 remaining Greek letters for Physics / EE / Quantum / ML / Stats
-    "ρ", "ψ", "η", "τ", "ν", "κ", "ξ", "ζ", "χ", "Ω", "Σ", "Φ", "Ψ", "Γ", "Λ",
+    "ρ",
+    "ψ",
+    "η",
+    "τ",
+    "ν",
+    "κ",
+    "ξ",
+    "ζ",
+    "χ",
+    "Ω",
+    "Σ",
+    "Φ",
+    "Ψ",
+    "Γ",
+    "Λ",
     # 15 remaining STEM math / set / logic / vector operators
-    "×", "≈", "≡", "∝", "∈", "∉", "⊂", "∪", "∩", "∀", "∃", "⊥", "∥", "°", "~",
+    "×",
+    "≈",
+    "≡",
+    "∝",
+    "∈",
+    "∉",
+    "⊂",
+    "∪",
+    "∩",
+    "∀",
+    "∃",
+    "⊥",
+    "∥",
+    "°",
+    "~",
 ]
 
 EXT_SUBLABELS = {
-    "ρ": "rho", "ψ": "psi", "η": "eta", "τ": "tau", "ν": "nu", "κ": "kappa",
-    "ξ": "xi", "ζ": "zeta", "χ": "chi", "Ω": "Omega", "Σ": "Sigma",
-    "Φ": "Phi", "Ψ": "Psi", "Γ": "Gamma", "Λ": "Lambda",
-    "×": "times", "≈": "approx", "≡": "equiv", "∝": "propto",
-    "∈": "in", "∉": "notin", "⊂": "subset", "∪": "cup", "∩": "cap",
-    "∀": "forall", "∃": "exists", "⊥": "perp", "∥": "parallel", "°": "deg", "~": "sim",
+    "ρ": "rho",
+    "ψ": "psi",
+    "η": "eta",
+    "τ": "tau",
+    "ν": "nu",
+    "κ": "kappa",
+    "ξ": "xi",
+    "ζ": "zeta",
+    "χ": "chi",
+    "Ω": "Omega",
+    "Σ": "Sigma",
+    "Φ": "Phi",
+    "Ψ": "Psi",
+    "Γ": "Gamma",
+    "Λ": "Lambda",
+    "×": "times",
+    "≈": "approx",
+    "≡": "equiv",
+    "∝": "propto",
+    "∈": "in",
+    "∉": "notin",
+    "⊂": "subset",
+    "∪": "cup",
+    "∩": "cap",
+    "∀": "forall",
+    "∃": "exists",
+    "⊥": "perp",
+    "∥": "parallel",
+    "°": "deg",
+    "~": "sim",
 }
 
 

@@ -1,26 +1,28 @@
 """Adaptation: how well the system knows this user's handwriting, and targeted practice to improve it.
 
-  audit()                -> per-symbol weaknesses of the glyph card, from evidence in the user's own notes:
-                              missing   symbols the user's notes need but the card cannot write (lines skipped)
-                              few       symbols with fewer variants than a full template row
-                              mismatch  card glyphs that fit the user's real writing worst (median fit residual
-                                        of accepted units, layout_fit), i.e. the card variant is not how they
-                                        actually write it now
-  make_practice_sheet()  -> a small template note (same 4-line cells as the master template) for chosen symbols;
-                            the filled note is ingested with `nbw card-sync --note <title> --spec <spec> --merge auto`
-  profile()              -> one summary of what is learned (card, layout bank, held-out numbers), for reports
+audit()                -> per-symbol weaknesses of the glyph card, from evidence in the user's own notes:
+                            missing   symbols the user's notes need but the card cannot write (lines skipped)
+                            few       symbols with fewer variants than a full template row
+                            mismatch  card glyphs that fit the user's real writing worst (median fit residual
+                                      of accepted units, layout_fit), i.e. the card variant is not how they
+                                      actually write it now
+make_practice_sheet()  -> a small template note (same 4-line cells as the master template) for chosen symbols;
+                          the filled note is ingested with `nbw card-sync --note <title> --spec <spec> --merge auto`
+profile()              -> one summary of what is learned (card, layout bank, held-out numbers), for reports
 """
+
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
-import importlib.util
 import random
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any
 
 import fitz
 import numpy as np
@@ -44,7 +46,7 @@ def writable(sym: str) -> str:
     return tex_char(sym)
 
 
-def _card_symbols() -> Dict[str, list]:
+def _card_symbols() -> dict[str, list]:
     return json.loads(CARD.read_text(encoding="utf-8"))["symbols"]
 
 
@@ -54,7 +56,7 @@ def _fit_records() -> Iterable[dict]:
             yield from map(json.loads, f)
 
 
-def _missing_symbols(recs: List[dict]) -> Counter:
+def _missing_symbols(recs: list[dict]) -> Counter:
     """Lines per missing symbol. New fits record them; older fits are re-rendered (only the skipped lines)."""
     need = Counter()
     redo = []
@@ -71,16 +73,15 @@ def _missing_symbols(recs: List[dict]) -> Counter:
             F._reset_bank(bank, r["id"])
             before = dict(bank.missing)
             with contextlib.suppress(Exception):
-                layout_latex_line_texbox(N.engine_latex(r["label"], r["kind"]), 0.0, 0.0, bank, random.Random(r["id"]),
-                                         fontsize=13.0, max_width=1e9)
+                layout_latex_line_texbox(N.engine_latex(r["label"], r["kind"]), 0.0, 0.0, bank, random.Random(r["id"]), fontsize=13.0, max_width=1e9)
             need.update({k for k, v in bank.missing.items() if v > before.get(k, 0)})
     return Counter({writable(k): n for k, n in need.items()})
 
 
-def audit(top: int = 15) -> Dict[str, Any]:
+def audit(top: int = 15) -> dict[str, Any]:
     card = _card_symbols()
     recs = list(_fit_records())
-    res_r: Dict[str, List[float]] = defaultdict(list)
+    res_r: dict[str, list[float]] = defaultdict(list)
     seen = Counter()
     for r in recs:
         for u in r.get("units", []):
@@ -89,8 +90,10 @@ def audit(top: int = 15) -> Dict[str, Any]:
             seen[u["sym"]] += 1
             if u.get("unit_ok"):
                 res_r[u["sym"]].append(u["r"])
-    mismatch = sorted(({"sym": s, "uses": seen[s], "ok": len(v), "median_residual": round(float(np.median(v)), 4)}
-                       for s, v in res_r.items() if len(v) >= MIN_OK_UNITS), key=lambda d: -d["median_residual"])
+    mismatch = sorted(
+        ({"sym": s, "uses": seen[s], "ok": len(v), "median_residual": round(float(np.median(v)), 4)} for s, v in res_r.items() if len(v) >= MIN_OK_UNITS),
+        key=lambda d: -d["median_residual"],
+    )
     missing = _missing_symbols(recs)
     few = sorted(((s, len(v)) for s, v in card.items() if len(v) < FULL_ROW), key=lambda t: t[1])
     suggest = [s for s, _ in missing.most_common(top)]
@@ -107,7 +110,7 @@ def audit(top: int = 15) -> Dict[str, Any]:
     }
 
 
-def make_practice_sheet(symbols: List[str], name: str, copies: int = FULL_ROW) -> Dict[str, Any]:
+def make_practice_sheet(symbols: list[str], name: str, copies: int = FULL_ROW) -> dict[str, Any]:
     """Template note for `symbols` (each `copies` cells) in data/practice/<name>/ + a page-1 preview."""
     symbols = list(dict.fromkeys(s.strip() for s in symbols if s.strip()))
     if not symbols or len(symbols) > MAX_PRACTICE:
@@ -134,17 +137,23 @@ def make_practice_sheet(symbols: List[str], name: str, copies: int = FULL_ROW) -
     doc = fitz.open(str(pdf))
     png = d / "page1.png"
     doc[0].get_pixmap(dpi=80).save(str(png))
-    return {"ntb": str(ntb), "spec": str(spec), "title": ntb.stem, "pages": len(doc), "symbols": symbols,
-            "preview": str(png), "next": f"publish {ntb.name}, fill it on the iPad, then "
-                                          f"card-sync --note '{ntb.stem}' --spec {spec} --merge auto"}
+    return {
+        "ntb": str(ntb),
+        "spec": str(spec),
+        "title": ntb.stem,
+        "pages": len(doc),
+        "symbols": symbols,
+        "preview": str(png),
+        "next": f"publish {ntb.name}, fill it on the iPad, then card-sync --note '{ntb.stem}' --spec {spec} --merge auto",
+    }
 
 
-def profile() -> Dict[str, Any]:
-    def mtime(p: Path) -> Optional[str]:
+def profile() -> dict[str, Any]:
+    def mtime(p: Path) -> str | None:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime)) if p.exists() else None
 
     card = _card_symbols() if CARD.exists() else {}
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "glyph_card": {"symbols": len(card), "variants": sum(map(len, card.values())), "updated": mtime(CARD)},
         "layout_bank": {"updated": mtime(BANK)},
     }
