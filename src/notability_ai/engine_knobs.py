@@ -81,6 +81,12 @@ class Knobs:
     op_gap_scale: float = 1.0  # math gap around = + - etc. (WIDE_OPS / MED_OPS)
     gap_jitter: float = 1.0  # half-width scale of the math hlist gap jitter
 
+    # stroke_hooks: fitted pen-landing hooks / end flicks (probability multipliers on the fitted per-cell deficit;
+    # 0 = off) and a size multiplier on the real hook shapes
+    hooks_scale: float = 0.0
+    flicks_scale: float = 0.0
+    hooks_size: float = 1.0
+
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
             raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")

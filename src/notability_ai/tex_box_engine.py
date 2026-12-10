@@ -35,6 +35,7 @@ from matplotlib.ft2font import LoadFlags
 
 from . import engine_knobs
 from .layout_apply import apply as _apply_layout
+from .stroke_hooks import apply as _apply_hooks
 from .strokes import (
     ink_bbox,
     sample_bezier_stroke_arclen,
@@ -988,7 +989,8 @@ class TeXBoxRenderer:
     @staticmethod
     def _role(sts: list[dict], r: str) -> list[dict]:
         """Prepend a structural role to each stroke's `lvl` path (outer -> inner): ^ sup, _ sub, n numerator,
-        d denominator, r radicand, t text run. Analysis-only metadata; never read by rendering."""
+        d denominator, r radicand, t text run. Layout-analysis metadata; rendering reads it only to size stroke_hooks
+        on scripts."""
         return [{**st, "lvl": r + st.get("lvl", "")} for st in sts]
 
     def _render_radical(self, radicand_node) -> Box:
@@ -2211,6 +2213,9 @@ def layout_latex_line_texbox(
     if layout is not None:
         sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None, rng=rng)
         b = Box(sts, *ink_bbox(sts))
+    hooked = _apply_hooks(b.strokes, fontsize, rng)
+    if hooked is not b.strokes:
+        b = Box(hooked, *ink_bbox(hooked))
 
     # Shift to page coordinates (start_x, baseline_y)
     b = b.shifted(start_x - b.minx, baseline_y)
