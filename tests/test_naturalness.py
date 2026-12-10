@@ -111,3 +111,25 @@ def test_hbar_knobs_validated_and_bars_span_the_chord(monkeypatch):
         p = np.asarray(hbar_bank.bar_points(5.0, 2.0, 45.0, 2.0, rng, amp=amp))
         assert np.ptp(p[:, 0]) == pytest.approx(40.0, rel=0.02) and abs(p[:, 0].min() - 5.0) < 0.5
         assert (np.ptp(p[:, 1]) < 1e-9) if amp == 0.0 else (np.ptp(p[:, 1]) > 1.0)
+
+
+def test_hbar_bank_drops_non_bars():
+    from notability_ai import hbar_bank
+
+    u = np.linspace(0.0, 1.0, 40)
+    hooked_bow = np.c_[np.r_[0.04, 0.0, u[1:]], np.r_[0.05, 0.0, 0.04 * np.sin(np.pi * u[1:])]]
+    wave = np.c_[u, 0.06 * np.sin(4 * np.pi * u)]  # cursive run / '~': flat, left-to-right, not a bar
+    zig = np.c_[np.r_[np.linspace(0, 1, 10), np.linspace(1, 0.1, 10), np.linspace(0.1, 1, 10)], np.r_[np.zeros(10), np.linspace(0, 0.1, 10), np.full(10, 0.1)]]
+    assert hbar_bank.is_bar(hooked_bow) and not hbar_bank.is_bar(wave) and not hbar_bank.is_bar(zig)
+    b = hbar_bank.Bank([{"len": 10.0, "tilt": 0.0, "uv": a.tolist()} for a in (hooked_bow, wave, zig)])
+    assert len(b.uv) == 1
+
+
+def test_hbar_rule_stays_near_its_chord(monkeypatch):
+    from notability_ai import hbar_bank
+
+    u = np.linspace(0.0, 1.0, 40)
+    deep_bow = np.c_[u, 0.2 * np.sin(np.pi * u)]  # 0.2 * 60pt = 12pt off the chord unclamped
+    monkeypatch.setattr(hbar_bank, "load", lambda: hbar_bank.Bank([{"len": 60.0, "tilt": 0.1, "uv": deep_bow.tolist()}]))
+    p = np.asarray([q[:2] for q in hbar_bank.hand_rule(0.0, 5.0, 60.0, 5.0, random.Random(0), amp=1.5)])
+    assert np.abs(p[:, 1] - 5.0).max() <= hbar_bank.MAX_DEV_PT + 1e-9 and np.ptp(p[:, 0]) > 55.0

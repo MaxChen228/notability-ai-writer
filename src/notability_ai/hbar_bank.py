@@ -28,12 +28,31 @@ BANK_PATH = PENMARK / "e2_hbar_bank.json"
 FLAT_YX = 0.25  # flat stroke: y extent < FLAT_YX * x extent (same rule as the naturalness flat-stroke feature)
 MIN_W_OVER_H = 0.25  # ... and x extent > MIN_W_OVER_H * line ink height
 K_NEAREST = 24  # sample among the K bank strokes nearest in log length
+MAX_DEV_PT = 2.0  # rules: max distance (pt) of a bank rule from its chord (tilt + bow + hooks); fraction margin is 3.5pt
 STEP_PT = 0.8  # output sampling step (engine pt); real ink is sampled at 2pt of note scale (~1.1 engine pt)
+
+
+MAX_BACKTRACK = 0.45  # bar: total leftward travel (hooks) <= this * extent; above = loops / Z strokes
+MAX_WIGGLE = 0.03  # bar: core (12-88% arc) |dv| total - 2 * core v-range <= this; above = waves, cursive runs
+
+
+def is_bar(uv: np.ndarray) -> bool:
+    """A harvested flat stroke that reads as one bar (hooks and a bow allowed, no waves / loops / zigzags).
+
+    The build filter (flat y/x, mostly left-to-right) also admits cursive runs ("ww", "m") and scribbles; stretched
+    over a radical or fraction rule they become a squiggle through the content, so they are dropped at load."""
+    du = np.diff(uv[:, 0])
+    seg = np.linalg.norm(np.diff(uv, axis=0), axis=1)
+    cum = np.r_[0.0, np.cumsum(seg)]
+    if float(-du[du < 0].sum()) > MAX_BACKTRACK:
+        return False
+    v = uv[(cum >= 0.12 * cum[-1]) & (cum <= 0.88 * cum[-1]), 1]
+    return len(v) < 2 or float(np.abs(np.diff(v)).sum()) - 2.0 * float(np.ptp(v)) <= MAX_WIGGLE
 
 
 class Bank:
     def __init__(self, entries: list[dict]):
-        entries = sorted(entries, key=lambda e: e["len"])
+        entries = sorted((e for e in entries if is_bar(np.asarray(e["uv"], dtype=np.float64))), key=lambda e: e["len"])
         self.loglen = [math.log(e["len"]) for e in entries]
         self.uv = [np.asarray(e["uv"], dtype=np.float64) for e in entries]
         tilts = [float(e["tilt"]) for e in entries]
@@ -75,11 +94,16 @@ def pressure_env(t: float) -> float:
     return 1.10
 
 
-def bar_points(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0, keep_tilt: bool = True) -> list[tuple[float, float]]:
+def bar_points(
+    x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0, keep_tilt: bool = True, max_dev: float | None = None
+) -> list[tuple[float, float]]:
     """A harvested bar stretched so its x-extent spans (x1, y1) -> (x2, y2).
 
     amp blends the residual with the straight chord (0 = straight, 1 = the real stroke). keep_tilt adds the
     real stroke's own tilt (synthetic rules); glyph strokes already carry the card's tilt, so they pass False.
+    max_dev (pt) scales the off-chord displacement down so no point leaves the chord by more than that (the
+    residual is stored relative to the extent, so a hook or bow on a long fraction bar / vinculum would otherwise
+    grow with the bar and reach into its content).
     """
     dx, dy = x2 - x1, y2 - y1
     length = max(1.0, math.hypot(dx, dy))
@@ -88,18 +112,25 @@ def bar_points(x1: float, y1: float, x2: float, y2: float, rng: random.Random, a
     uv = _resample(uv, n)
     straight = np.c_[np.linspace(0.0, 1.0, n), np.zeros(n)]
     uv = straight + amp * (uv - straight)
-    ang = math.atan2(dy, dx) + (amp * tilt if keep_tilt else 0.0)
+    # chord frame (tilt rotates about the midpoint): a along the chord, b off it
+    t = amp * tilt if keep_tilt else 0.0
+    u0 = (uv[:, 0] - 0.5) * length
+    v0 = uv[:, 1] * length
+    a = u0 * math.cos(t) - v0 * math.sin(t)
+    b = u0 * math.sin(t) + v0 * math.cos(t)
+    if max_dev is not None:
+        dev = float(np.abs(b).max())
+        if dev > max_dev:
+            b = b * (max_dev / dev)
+    ang = math.atan2(dy, dx)
     ca, sa = math.cos(ang), math.sin(ang)
     mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
-    # u in [0, 1] spans the target chord; scale by the chord length (tilt rotates about the midpoint)
-    u = (uv[:, 0] - 0.5) * length
-    v = uv[:, 1] * length
-    return [(mx + a * ca - b * sa, my + a * sa + b * ca) for a, b in zip(u, v)]
+    return [(mx + p * ca - q * sa, my + p * sa + q * ca) for p, q in zip(a, b)]
 
 
 def hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0) -> list[tuple[float, float, float]]:
     """Drop-in for strokes.synthesize_hand_rule in bank mode: (x, y, pressure) points."""
-    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True)
+    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True, max_dev=MAX_DEV_PT)
     n = len(pts)
     return [(x, y, max(0.55, pressure_env(i / (n - 1)) + rng.uniform(-0.04, 0.04))) for i, (x, y) in enumerate(pts)]
 
