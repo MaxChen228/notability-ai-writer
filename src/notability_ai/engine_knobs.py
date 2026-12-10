@@ -28,6 +28,12 @@ class Knobs:
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
     damp_gain: float = 0.25
     damp_clip: float = 0.05
+    # route1_bank + wild_bank (E3): probability that a glyph is drawn from the wild in-context bank (the user's own
+    # fast in-line glyphs harvested from harvest-split notes) instead of the card; 0 = card only (shipped behaviour).
+    p_wild: float = 0.0
+    wild_min: int = 20  # a symbol uses the wild bank only with at least this many accepted wild variants
+    wild_top: int = 0  # > 0: only the wild_top symbols with the most wild variants (0 = every eligible symbol)
+    wild_card: str = "e3_wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
 
 
 DEFAULT = Knobs()

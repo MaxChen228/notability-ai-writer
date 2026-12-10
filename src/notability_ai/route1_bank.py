@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import engine_knobs
+from . import engine_knobs, wild_bank
 from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
 from .symbols import (
     ASCENDERS,
@@ -306,6 +306,9 @@ class LosslessPersonalBank:
         self._motor_shear: float = 0.0
         self._motor_aspect: float = 1.0
         self._motor_scale: float = 1.0
+        # Wild in-context variants (knob p_wild), calibrated against this card; keyed by the knobs that select them.
+        self._wild: dict[str, list[dict[str, Any]]] = {}
+        self._wild_key: tuple | None = None
         if labeled_bank_path and Path(labeled_bank_path).exists():
             self.load(labeled_bank_path)
 
@@ -569,10 +572,48 @@ class LosslessPersonalBank:
         child_bb = [min(all_xs), min(all_ys), max(all_xs), max(all_ys)]
         return child_strokes, child_bb
 
+    def _wild_pool(self, kn: engine_knobs.Knobs) -> dict[str, list[dict[str, Any]]]:
+        """Wild variants per key, calibrated like card variants (ink metrics, anchor, pressure) with the card's
+        per-symbol consensus, so a wild glyph is scaled and anchored by exactly the same rules."""
+        ck = (kn.wild_card, kn.wild_min, kn.wild_top)
+        if self._wild_key != ck:
+            raw = wild_bank.select_pool(wild_bank.load_symbols(kn.wild_card), kn.wild_min, kn.wild_top)
+            pool: dict[str, list[dict[str, Any]]] = {}
+            for key, vs in raw.items():
+                stat = self._sym_stats.get(key)
+                if stat is None:
+                    continue
+                cal = []
+                for v0 in vs:
+                    v = dict(v0)
+                    v["_ink"] = self._variant_ink_metrics(v)
+                    v["_anchor_y"] = _calibrated_anchor_y(key, stat["cls"], stat["cons_dip"], v)
+                    v["_p_scale"] = self._pressure_scale(v["_ink"]["med_p"])
+                    cal.append(v)
+                pool[key] = cal
+            self._wild, self._wild_key = pool, ck
+        return self._wild
+
+    def _pick_wild(self, key: str) -> dict[str, Any] | None:
+        """With probability p_wild, one of the user's in-context wild variants of `key` (LRU like the card)."""
+        kn = engine_knobs.current()
+        if kn.p_wild <= 0.0:
+            return None
+        pool = self._wild_pool(kn).get(key)
+        if not pool or self.rng.random() >= kn.p_wild:
+            return None
+        recent = self._recent_ids.get(key, [])
+        chosen = self.rng.choice([v for v in pool if v["id"] not in recent] or pool)
+        self._recent_ids[key] = (recent + [chosen["id"]])[-5:]
+        return chosen
+
     def pick_size_matched(self, key: str, target_h: float) -> dict[str, Any] | None:
         variants = self.bank.get(key)
         if not variants:
             return None
+        wild = self._pick_wild(key)
+        if wild is not None:
+            return wild
         if len(variants) == 1:
             return variants[0]
         # 5-step LRU history so repeated symbols (\mu, \Phi, g, i) cycle smoothly without cloning!
