@@ -32,8 +32,14 @@ from matplotlib._mathtext import (
 from matplotlib.font_manager import FontProperties
 from matplotlib.ft2font import LoadFlags
 
-from .pdf_layout import shift_stroke_xy, synthesize_answer_box, synthesize_hand_rule
-from .route1_bank import _sample_bezier_stroke_arclen
+from .layout_apply import apply as _apply_layout
+from .strokes import (
+    ink_bbox,
+    sample_bezier_stroke_arclen,
+    shift_stroke_xy,
+    synthesize_answer_box,
+    synthesize_hand_rule,
+)
 
 _mt_parser = Parser()
 _mt_fonts = StixFonts(FontProperties(size=18.0), LoadFlags.NO_HINTING)
@@ -229,7 +235,7 @@ def _stretch_real_delimiter(
     raw_strokes = []
     all_x, all_y = [], []
     for st in chosen["strokes"]:
-        pts = _sample_bezier_stroke_arclen(st, n_samples=n_samp)
+        pts = sample_bezier_stroke_arclen(st, n_samples=n_samp)
         if pts:
             raw_strokes.append(pts)
             for px, py, _ in pts:
@@ -327,7 +333,7 @@ def _stretch_real_horizontal_brace(
     raw_strokes = []
     all_x, all_y = [], []
     for st in chosen["strokes"]:
-        pts = _sample_bezier_stroke_arclen(st, n_samples=52)
+        pts = sample_bezier_stroke_arclen(st, n_samples=52)
         if pts:
             raw_strokes.append(pts)
             for px, py, _ in pts:
@@ -541,7 +547,7 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
     return pts
 
 
-def _optical_x_target(
+def optical_x_target(
     prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float, mode: str = "math",
     no_intrude: bool = False,
 ) -> float:
@@ -978,7 +984,7 @@ class TeXBoxRenderer:
                 elif prev_sym in (",", ":", ";"):
                     gap = 4.2 * gap_scale
                 if (b.is_script or is_sup or is_sub) and not prev_block and prev_sym != " ":
-                    opt_x = _optical_x_target(out_boxes[-1], b, eff_sy, gap, no_intrude=is_sup)
+                    opt_x = optical_x_target(out_boxes[-1], b, eff_sy, gap, no_intrude=is_sup)
                     cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
                 else:
                     cur_x += gap + self.rng.uniform(-0.18, 0.25)
@@ -1462,7 +1468,7 @@ class TeXBoxRenderer:
                         cur_x = out_boxes[-1].maxx + 1.55 + self.rng.uniform(-0.10, 0.14)
                     else:
                         base_gap = 0.68 if first_ch in ".,;:!?)']\"" else 0.90
-                        cur_x = _optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
+                        cur_x = optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
                 bs = cb.shifted(cur_x - cb.minx, word_dy)
                 out_boxes.append(bs)
                 cur_x = max(cur_x, bs.maxx)
@@ -1494,7 +1500,7 @@ class TeXBoxRenderer:
             sts = list(eb.strokes) + b_sts
             minx, miny, maxx, maxy = min(eb.minx, b_bb[0]), eb.miny, max(eb.maxx, b_bb[2]), max(eb.maxy, b_bb[3])
         else:
-            cusp_x, cusp_y = bm, by + 6.0
+            cusp_x = bm
             sts = list(eb.strokes) + [{"page": self.page_idx, "pts": _organic_segment(bx0, by, bx1, by, self.rng), "width": 0.55}]
             minx, miny, maxx, maxy = eb.minx, eb.miny, eb.maxx, by + 6.5
         if sb and sb.strokes:
@@ -1812,11 +1818,9 @@ def layout_latex_line_texbox(
     if b is None or not b.strokes:
         return [], (start_x, baseline_y - fontsize, start_x, baseline_y), fontsize
     if layout is not None:
-        from .layout_apply import apply as _apply_layout, bbox as _bbox
-
         sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None,
                             rng=rng)
-        b = Box(sts, *_bbox(sts))
+        b = Box(sts, *ink_bbox(sts))
 
     # Shift to page coordinates (start_x, baseline_y)
     b = b.shifted(start_x - b.minx, baseline_y)

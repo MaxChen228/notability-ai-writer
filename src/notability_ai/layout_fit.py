@@ -18,15 +18,23 @@ is kept only as a summary, so large-but-real deviations inside imperfect lines a
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import random
+import time
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial import cKDTree
 
 from . import naturalness as N
-from .paths import CARD, LAYOUT_FIT
+from .paths import CARD, LAYOUT_FIT, ROUTE2_SEQ
+from .route1_bank import LosslessPersonalBank
+from .route2_trajectories import sample_bezier_stroke_dense
+from .strokes import stroke_as_segs
+from .tex_box_engine import layout_latex_line_texbox
 
 OUT_DIR = LAYOUT_FIT  # derived from personal data -> gitignored
 CAP = 0.25            # distance cap, in line-ink heights
@@ -64,12 +72,11 @@ def _densify(poly: np.ndarray, step: float) -> np.ndarray:
 def engine_units(strokes: List[dict]) -> List[Tuple[str, Optional[int], np.ndarray, str, bool]]:
     """Tagged strokes grouped by gid (card glyphs and tagged constructs); any untagged stroke is its own '_struct'.
     Each unit carries its structural level path `lvl` (tex_box_engine._role)."""
-    from .route2_trajectories import sample_bezier_stroke_dense
 
     units: List[Tuple[str, Optional[int], List[np.ndarray], str]] = []
     spb: set = set()  # units preceded by an explicit math space (\quad)
     for st in strokes:
-        arr = sample_bezier_stroke_dense(N._stroke_as_segs(st), step_pt=DENSE_PT)[:, :2].astype(np.float64)
+        arr = sample_bezier_stroke_dense(stroke_as_segs(st), step_pt=DENSE_PT)[:, :2].astype(np.float64)
         if len(arr) < 2:
             continue
         gid, sym = st.get("gid"), st.get("sym")
@@ -337,10 +344,9 @@ _W: dict = {}
 
 
 def _init_worker():
-    from .route1_bank import LosslessPersonalBank
 
     _W["bank"] = LosslessPersonalBank(str(CARD), seed=0)
-    _W["seqs"] = np.load(N.SEQ_DIR / "trajectories_6d.npz", allow_pickle=True)
+    _W["seqs"] = np.load(ROUTE2_SEQ / "trajectories_6d.npz", allow_pickle=True)
 
 
 def _reset_bank(bank, key: str) -> None:
@@ -351,7 +357,6 @@ def _reset_bank(bank, key: str) -> None:
 
 
 def _work(row: dict, keep_pts: bool = False) -> dict:
-    from .tex_box_engine import layout_latex_line_texbox
 
     rec = {"id": row["id"], "label": row["label"], "kind": row["kind"], "scale_y": row["scale_y"]}
     bank = _W["bank"]
@@ -372,10 +377,10 @@ def _work(row: dict, keep_pts: bool = False) -> dict:
 
 
 def candidate_rows(limit: Optional[int] = None) -> List[dict]:
-    seqs = np.load(N.SEQ_DIR / "trajectories_6d.npz", allow_pickle=True)
+    seqs = np.load(ROUTE2_SEQ / "trajectories_6d.npz", allow_pickle=True)
     keys = set(seqs.files)
     rows = []
-    for ln in open(N.SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8"):
+    for ln in open(ROUTE2_SEQ / "lines_labeled.jsonl", encoding="utf-8"):
         r = json.loads(ln)
         if N._select(r, keys):
             rows.append({"id": r["id"], "label": r["label"].strip(), "kind": r["kind"],
@@ -385,8 +390,6 @@ def candidate_rows(limit: Optional[int] = None) -> List[dict]:
 
 
 def run(limit: Optional[int] = None, workers: int = 8, out: Path = OUT_DIR / "fits.jsonl") -> Dict:
-    import multiprocessing as mp
-    import time
 
     t0 = time.time()
     rows = candidate_rows(limit)
@@ -400,7 +403,6 @@ def run(limit: Optional[int] = None, workers: int = 8, out: Path = OUT_DIR / "fi
 
 
 def summarize(results: List[Dict]) -> Dict:
-    from collections import Counter
 
     fitted = [r for r in results if "units" in r]
     units = [u for r in fitted for u in r["units"]]
@@ -431,7 +433,6 @@ def qa_sheet(fits: Path = OUT_DIR / "fits.jsonl", n: int = 8, out: Optional[Path
     (3) real ink (grey) with the FITTED engine glyphs on top, coloured by verdict
     (green ok / orange inside another glyph / purple extreme move / red rejected) and script levels annotated.
     Lines are re-fitted here (deterministic), so what is drawn is exactly what was measured."""
-    from PIL import Image, ImageDraw, ImageFont
 
     recs = {r["id"]: r for r in map(json.loads, open(fits, encoding="utf-8")) if "units" in r}
     pick = ids or random.Random(seed).sample(sorted(recs), min(n, len(recs)))

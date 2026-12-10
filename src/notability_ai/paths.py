@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 DATA = ROOT / "data"
+ROUTE2_SEQ = DATA / "route2_seq"
 MODELS = ROOT / "models"
 OUTPUTS = ROOT / "outputs"
 SCRIPTS = ROOT / "scripts"

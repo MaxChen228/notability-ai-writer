@@ -9,8 +9,6 @@ Scans a directory of raw .ntb files (e.g. synced from gdrive:Notability or nb-cl
 """
 import hashlib
 import json
-import math
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 

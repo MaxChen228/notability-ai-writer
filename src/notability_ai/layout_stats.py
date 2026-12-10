@@ -29,8 +29,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
-from .paths import LAYOUT_BANK, LAYOUT_FIT, OUTPUTS
-from .route1_bank import IDEAL_HEIGHT_RATIO, TALL_OPS, _classify_symbol
+from .paths import LAYOUT_BANK, LAYOUT_FIT, OUTPUTS, ROUTE2_SEQ
+from .symbols import IDEAL_HEIGHT_RATIO, TALL_OPS, classify_symbol
 
 FITS = LAYOUT_FIT / "fits.jsonl"
 BANK = LAYOUT_BANK
@@ -82,7 +82,7 @@ def subclass(sym: str) -> str:
     if sym in GREEK_LO:
         return "greek"
     if sym.isalpha():
-        cls = _classify_symbol(sym)
+        cls = classify_symbol(sym)
         return {"x_height": "lower", "descender": "lower_desc", "full_descender": "lower_desc"}.get(cls, "lower_asc")
     return "other"
 
@@ -118,7 +118,7 @@ def _is_base(u: dict) -> bool:
 
 
 def _ratio(sym: str) -> float:
-    return IDEAL_HEIGHT_RATIO.get(_classify_symbol(sym), 1.0)
+    return IDEAL_HEIGHT_RATIO.get(classify_symbol(sym), 1.0)
 
 
 def _xh(units: List[dict], box: str) -> Optional[float]:
@@ -232,7 +232,7 @@ def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], f
             continue  # centred limits need centre/clearance measures, not script edge offsets (not modelled yet)
         ctx = [f"{rel}|{k}" for k in chain((p["sym"], u["sym"]))]
         add("script_dx", ctx, (ur[0] - pr[2]) / xr, (ue[0] - pe[2]) / xe)
-        if _classify_symbol(p["sym"]) not in ("descender", "full_descender"):
+        if classify_symbol(p["sym"]) not in ("descender", "full_descender"):
             add("script_dy", ctx, ((ur[1] + ur[3]) / 2 - pr[3]) / xr, ((ue[1] + ue[3]) / 2 - pe[3]) / xe)
         if u["sym"] not in flat and subclass(u["sym"]) in LETTER_SUBS:
             add("script_size", ctx, _h(ur) / _ratio(u["sym"]) / xr, _h(ue) / _ratio(u["sym"]) / xe)
@@ -340,9 +340,7 @@ _NOTE: Dict[str, str] = {}
 def _split(rec_id: str) -> bool:
     """Deterministic ~20% held-out, grouped by source note (lines of one note/session are correlated)."""
     if not _NOTE:
-        from .naturalness import SEQ_DIR
-
-        for ln in open(SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8"):
+        for ln in open(ROUTE2_SEQ / "lines_labeled.jsonl", encoding="utf-8"):
             r = json.loads(ln)
             _NOTE[r["id"]] = r.get("note", r["id"])
     return zlib.crc32(_NOTE.get(rec_id, rec_id).encode()) % 5 == 0

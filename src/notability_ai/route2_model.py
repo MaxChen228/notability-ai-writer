@@ -10,11 +10,10 @@ Per-step target (matches route2_trajectories 6D): [dx, dy, w, p_down(cont), p_up
 Conditioning memory = [text tokens (char-level LaTeX / zh / en)] + [style reference: a window of another
 line from the SAME note, so ink style, slant, size and pressure follow the writer's real hand].
 """
-import json
 import math
 import random
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from collections import Counter
+from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -55,7 +54,6 @@ class CharVocab:
 
     @classmethod
     def build(cls, texts: List[str], min_count: int = 2) -> "CharVocab":
-        from collections import Counter
         c = Counter("".join(texts))
         return cls(sorted(ch for ch, n in c.items() if n >= min_count))
 

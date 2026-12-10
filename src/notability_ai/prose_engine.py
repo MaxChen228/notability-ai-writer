@@ -16,8 +16,8 @@ import random
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from .pdf_layout import shift_stroke_xy, synthesize_hand_rule
-from .tex_box_engine import Box, TeXBoxRenderer, _optical_x_target, layout_latex_line_texbox
+from .strokes import shift_stroke_xy, synthesize_hand_rule
+from .tex_box_engine import Box, TeXBoxRenderer, layout_latex_line_texbox, optical_x_target
 
 # Lowercase letters that naturally accept quick cursive exit->entry hair-strokes
 CURSIVE_EXIT = set("acdehiklmnrtu")
@@ -131,7 +131,7 @@ class ProseHandwritingEngine:
                     else:
                         # Tight cohesive intra-word optical kerning without colliding letters (e.g. 'ra' in 'rate')!
                         base_gap = 1.02
-                    opt_x = _optical_x_target(out_boxes[-1], cb, micro_dy, base_gap, mode="prose")
+                    opt_x = optical_x_target(out_boxes[-1], cb, micro_dy, base_gap, mode="prose")
                     cur_x = opt_x + self.rng.uniform(-0.08, 0.10)
             bs = cb.shifted(cur_x - cb.minx, micro_dy)
 

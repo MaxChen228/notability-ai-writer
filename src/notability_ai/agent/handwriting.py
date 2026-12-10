@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..adapt import profile
 from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS, PY, ROOT
 from .loop import Agent
 from .memory import MemoryStore
@@ -83,12 +84,12 @@ def nbw(*args: str, timeout: float = 600.0) -> Any:
     return data
 
 
-def _drop_nulls(v: Any) -> Any:
+def drop_nulls(v: Any) -> Any:
     """Models send null for "not given" at any depth; the plan file should not carry them."""
     if isinstance(v, dict):
-        return {k: _drop_nulls(x) for k, x in v.items() if x is not None}
+        return {k: drop_nulls(x) for k, x in v.items() if x is not None}
     if isinstance(v, list):
-        return [_drop_nulls(x) for x in v if x is not None]
+        return [drop_nulls(x) for x in v if x is not None]
     return v
 
 
@@ -153,7 +154,7 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
                      plan=_plan_schema()))
     def save_plan(name: str, plan: Dict[str, Any]) -> Any:
         p = plan_path(name)
-        plan = _drop_nulls(plan)
+        plan = drop_nulls(plan)
         for key, v in memory.entries.items():  # remembered plan defaults: key "plan.<field>"
             if key.startswith("plan."):
                 plan.setdefault(key[5:], v["value"])
@@ -259,7 +260,6 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
 
     @reg.tool("What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings).")
     def style_status() -> Any:
-        from ..adapt import profile
 
         return profile()
 

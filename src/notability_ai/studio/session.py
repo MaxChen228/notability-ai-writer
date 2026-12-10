@@ -15,7 +15,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from ..agent.handwriting import LATEX_RULES, LINE_SCHEMA, _drop_nulls, nbw
+import fitz
+
+from ..agent.handwriting import LATEX_RULES, LINE_SCHEMA, drop_nulls, nbw
 from ..agent.loop import Agent
 from ..agent.memory import MemoryStore
 from ..agent.tools import ToolRegistry, Visual, params
@@ -270,7 +272,7 @@ class Studio:
                          page={"type": "integer", "description": "0-based page"},
                          region={"type": "array", "items": {"type": "number"}, "description": "[x0,y0,x1,y1] pt"}))
         def write(lines: List[Any], page: Optional[int] = None, region: Optional[List[float]] = None) -> Any:
-            blk, rep = doc.write(_drop_nulls(lines), page, region)
+            blk, rep = doc.write(drop_nulls(lines), page, region)
             self.emit({"type": "block", "block": doc.ui_block(blk)})
             return rep
 
@@ -304,11 +306,11 @@ class Studio:
 
         @reg.tool("Export the paper as a Notability .ntb file (local; nothing is uploaded).")
         def export() -> Any:
-            return doc.export_ntb(self.dir / "export" / f"{_safe(doc.title)}.ntb")
+            return doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")
 
         def _pub_detail(folder: Optional[str] = None) -> str:
             folder = folder or DEFAULT_FOLDER
-            out = doc.export_ntb(self.dir / "export" / f"{_safe(doc.title)}.ntb")  # local file only
+            out = doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")  # local file only
             try:
                 old = nbw("publish", "--dry", out["ntb"], "--title", doc.title, "--folder", folder).get("would_trash", [])
             except Exception:  # Notability CLI unavailable: the question is still meaningful without the count
@@ -320,7 +322,7 @@ class Studio:
                   "an older note with the same title is moved to the trash.",
                   params(folder={"type": "string"}), confirm=True, describe=_pub_detail)
         def publish(folder: Optional[str] = None) -> Any:
-            out = doc.export_ntb(self.dir / "export" / f"{_safe(doc.title)}.ntb")
+            out = doc.export_ntb(self.dir / "export" / f"{safe_name(doc.title)}.ntb")
             return nbw("publish", out["ntb"], "--title", doc.title, "--folder", folder or DEFAULT_FOLDER)
 
         @reg.tool("Remember a durable fact about the user (preference, correction).",
@@ -336,7 +338,6 @@ class Studio:
         return reg
 
     def _read_upload(self, file: str, pages: Optional[List[int]]) -> Dict[str, Any]:
-        import fitz
 
         path = self.dir / "uploads" / Path(file).name
         if not path.exists():
@@ -377,7 +378,7 @@ class Studio:
         return {"file": file, "pages": kept}
 
 
-def _safe(title: str) -> str:
+def safe_name(title: str) -> str:
     return "".join(c if c.isalnum() or c in "-_ " else "_" for c in title).strip() or "note"
 
 

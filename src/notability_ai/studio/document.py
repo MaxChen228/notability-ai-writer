@@ -1,7 +1,7 @@
 """The live paper: pages (blank, or from an uploaded PDF / image), handwriting blocks on them, persistence, export.
 
 A block is one `write` by the agent: LaTeX lines laid out top-down in a region of one page by the same engine as
-`nbw build` (flow._Builder), with the rendered strokes stored, so reloading never re-randomises the handwriting.
+`nbw build` (flow.Builder), with the rendered strokes stored, so reloading never re-randomises the handwriting.
 Coordinates are PDF points, page 612x792, y down. Everything lives in one session folder:
 
   <dir>/doc.json            pages, blocks (with strokes), uploads
@@ -18,6 +18,13 @@ import uuid
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import fitz
+
+from ..flow import Builder, draw_grid
+from ..ntb_codec import write_ntb
+from ..pdf_layout import detect_pdf_writable_regions
+from ..strokes import ink_bbox, shift_stroke_xy
 
 W, H = 612.0, 792.0
 MARGIN = (62.0, 58.0, W - 50.0, H - 48.0)  # writable area of a blank page
@@ -159,7 +166,6 @@ class Document:
 
     def add_upload(self, name: str, data: bytes) -> Dict[str, Any]:
         """Store a file; PDFs and images become pages (replacing a still-empty first blank page)."""
-        import fitz
 
         safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in Path(name).name).strip() or "upload"
         stem, suf = Path(safe).stem, Path(safe).suffix.lower()
@@ -189,7 +195,6 @@ class Document:
 
     def background_png(self, i: int) -> Optional[Path]:
         """Rendered background of page i (None for blank pages)."""
-        import fitz
 
         p = self.pages[i]
         if p.kind == "blank":
@@ -203,7 +208,6 @@ class Document:
 
     def _place(self, doc, p: Page) -> None:
         """Append page p's background to a PDF: uploaded PDF page as is, image placed at the top, blank empty."""
-        import fitz
 
         if p.kind == "pdf":
             doc.insert_pdf(fitz.open(str(self.root / "uploads" / p.source)), from_page=p.src_page, to_page=p.src_page)
@@ -219,9 +223,7 @@ class Document:
 
     def page_pdf_doc(self):
         """All pages as one PDF (backgrounds for export): blank pages blank, images placed at the top."""
-        import fitz
 
-        from ..flow import draw_grid
 
         doc = fitz.open()
         for p in self.pages:
@@ -233,9 +235,7 @@ class Document:
     # ------------------------------------------------------------------ reading
     def describe(self) -> Dict[str, Any]:
         """What the agent sees: pages (text excerpt + writable zones for PDF pages), blocks, uploads."""
-        import fitz
 
-        from ..pdf_layout import detect_pdf_writable_regions
 
         pages = []
         zones_cache: Dict[str, list] = {}
@@ -272,9 +272,9 @@ class Document:
     # ------------------------------------------------------------------ writing
     def _get_builder(self):
         if self._builder is None:
-            from ..flow import _Builder
+            
 
-            self._builder = _Builder({"fontsize": self._cfg["fontsize"], "seed": self._cfg["seed"],
+            self._builder = Builder({"fontsize": self._cfg["fontsize"], "seed": self._cfg["seed"],
                                       "layout": self._cfg["layout"]})
         return self._builder
 
@@ -300,7 +300,6 @@ class Document:
             written = len(lines) - len(rem)
             if not strokes:
                 raise ValueError("nothing fits in that region: use a lower region, another page, or add_page")
-            from ..layout_apply import bbox as ink_bbox
 
             for s in strokes:
                 s["page"] = page
@@ -329,7 +328,6 @@ class Document:
 
     def move(self, block_id: str, dx: float, dy: float, page: Optional[int] = None) -> Block:
         """Shift a block by (dx, dy) pt, optionally onto another page (same coordinates there)."""
-        from ..pdf_layout import shift_stroke_xy
 
         with self.lock:
             i = next((k for k, b in enumerate(self.blocks) if b.id == block_id), None)
@@ -361,9 +359,7 @@ class Document:
                    max_px: int = 1500) -> bytes:
         """Page i as the user sees it (background + ink), optionally cropped to region (pt). labels: each block's
         id in small gray at its top-right corner, so a viewer can refer to blocks."""
-        import fitz
 
-        from ..flow import draw_grid
 
         with self.lock:
             p = self.pages[i]
@@ -398,7 +394,6 @@ class Document:
 
     # ------------------------------------------------------------------ export
     def export_ntb(self, out: Path, title: Optional[str] = None) -> Dict[str, Any]:
-        from ..ntb_codec import write_ntb
 
         with self.lock:
             out.parent.mkdir(parents=True, exist_ok=True)

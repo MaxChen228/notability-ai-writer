@@ -15,157 +15,21 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-
-ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔΠΘδβθλ∂∇∀∃†□")
-SHORT_ASCENDERS = set("it")
-DESCENDERS = set("gjpqyρψηζχξμφγ℘")
-FULL_SPAN_DESCENDERS = set("jφψ")
-TALL_OPS = set("∫∑∏∬∮")
-BRACKETS = set("()[]{}|‖")
-MATH_OPS = set("=+-<>≤≥≠±→⇒⇔·*×≈≡∝∈∉⊂⊆∪∩⊥∥~⊗⊕≪≫≻≺⪰⪯∖∴∵≅≃∅∘⋆∧⌣⋮")
-PUNCT_LOW = set(".,;:")
-PUNCT_HIGH = set("'°")
-X_HEIGHT_CHARS = set("acemnorsuvwxzαεικνοπστυω")
-
-
-ROUND_BOTTOM_CHARS = set("aceosuCGOQSU0689")
-
-
-def _classify_symbol(key: str) -> str:
-    """Classify any single symbol or multi-char ligature into its typographic zone class."""
-    if key in TALL_OPS:
-        return "tall_op"
-    if key in BRACKETS:
-        return "bracket"
-    if key in MATH_OPS:
-        return "math_op"
-    if key in PUNCT_HIGH:
-        return "punct_high"
-    if key in PUNCT_LOW:
-        return "punct_low"
-    if len(key) >= 2:
-        has_desc = any(c in DESCENDERS for c in key)
-        full_asc_set = set("bdfhkl0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-        has_full_asc = any(c in full_asc_set for c in key)
-        has_short_asc = any(c in SHORT_ASCENDERS for c in key)
-        if has_desc and (has_full_asc or has_short_asc):
-            return "full_descender"
-        if has_desc:
-            return "descender"
-        if has_full_asc:
-            return "ascender"
-        if has_short_asc:
-            return "short_ascender"
-        return "x_height"
-    if key in FULL_SPAN_DESCENDERS:
-        return "full_descender"
-    if key in DESCENDERS:
-        return "descender"
-    if key in SHORT_ASCENDERS:
-        return "short_ascender"
-    if key.isdigit():
-        return "digit"
-    if key.isupper() or key in set("ΩΣΦΨΓΛΔΠΘ∀∃□"):
-        return "cap"
-    if key in ASCENDERS:
-        return "ascender"
-    if key == "∞":
-        return "x_height"
-    return "x_height"
-
-
-# Ideal visual height relative to x-height (1.00 = lowercase x-height)
-IDEAL_HEIGHT_RATIO = {
-    "x_height": 1.00,
-    "short_ascender": 1.32,
-    "ascender": 1.54,
-    "digit": 1.46,
-    "cap": 1.56,
-    "descender": 1.58,
-    "full_descender": 1.88,
-    "tall_op": 2.45,
-    "bracket": 1.92,
-    "math_op": 0.96,
-    "punct_low": 0.36,
-    "punct_high": 0.42,
-}
-
-def _tex_char(key: str) -> str:
-    """TeX command name -> its Unicode character (\\angle -> ∠, \\% -> %); other keys unchanged."""
-    if not key.startswith("\\"):
-        return key
-    from matplotlib._mathtext_data import tex2uni
-
-    name = key[1:]
-    return chr(tex2uni[name]) if name in tex2uni else (name if len(name) == 1 else key)
-
-
-SYMBOL_NAME_MAP = {
-    "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
-    "parenleft": "(", "parenright": ")", "bracketleft": "[", "bracketright": "]",
-    "braceleft": "{", "braceright": "}", "prime": "'", "int": "∫", "infty": "∞",
-    "sum": "∑", "Rightarrow": "⇒", "rightarrow": "→", "cdot": "·", "bar": "|",
-    "less": "<", "greater": ">", "leq": "≤", "geq": "≥", "neq": "≠", "pm": "±",
-    "uni2112": "ℒ", "uniE238": "ℒ", "\ue238": "ℒ", "uni2212": "-", "uni222B": "∫",
-    "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
-    "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
-    "′": "'", "−": "-", "∗": "*",
-    # Extended STEM Unicode mappings (reuse real personal strokes!)
-    "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ", "∼": "~",
-}
-
-COMPOUND_STEM_GLYPHS = {"‖", "∬", "∮", "ħ", "\u20d7"}  # norm, double-int, contour-int, hbar, combining vec arrow
-
-
-def _sample_bezier_stroke_arclen(st: Dict[str, Any], n_samples: int = 16) -> Optional[List[Tuple[float, float, float]]]:
-    """Sample a raw_bezier stroke into `n_samples` uniform arc-length (x, y, w) points."""
-    ox, oy = float(st["ox"]), float(st["oy"])
-    dense: List[Tuple[float, float, float]] = []
-    cx, cy, cw = ox, oy, 1.0
-    for seg in st.get("segs", []):
-        op = seg[0]
-        if op == "M":
-            cx, cy, cw = ox + seg[1], oy + seg[2], float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.1
-            dense.append((cx, cy, cw))
-        elif op == "C":
-            x1, y1 = ox + seg[1], oy + seg[2]
-            x2, y2 = ox + seg[3], oy + seg[4]
-            x3, y3 = ox + seg[5], oy + seg[6]
-            w3 = float(seg[7]) if 0.2 < float(seg[7]) < 5.0 else 1.1
-            for k in range(1, 7):
-                t = k / 6.0
-                u = 1.0 - t
-                px = u*u*u*cx + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
-                py = u*u*u*cy + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
-                pw = cw + (w3 - cw) * t
-                dense.append((px, py, pw))
-            cx, cy, cw = x3, y3, w3
-        elif op == "L":
-            x1, y1 = ox + seg[1], oy + seg[2]
-            w1 = float(seg[3]) if 0.2 < float(seg[3]) < 5.0 else 1.1
-            for k in range(1, 4):
-                t = k / 3.0
-                dense.append((cx + (x1 - cx) * t, cy + (y1 - cy) * t, cw + (w1 - cw) * t))
-            cx, cy, cw = x1, y1, w1
-    if len(dense) < 2:
-        return None
-    cum = [0.0]
-    for i in range(1, len(dense)):
-        cum.append(cum[-1] + math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]))
-    total = cum[-1]
-    if total < 1e-4:
-        return [dense[0]] * n_samples
-    out = []
-    j = 0
-    for k in range(n_samples):
-        target = total * (k / (n_samples - 1))
-        while j < len(cum) - 2 and cum[j + 1] < target:
-            j += 1
-        span = max(1e-6, cum[j + 1] - cum[j])
-        a = (target - cum[j]) / span
-        p0, p1 = dense[j], dense[j + 1]
-        out.append((p0[0] + (p1[0] - p0[0]) * a, p0[1] + (p1[1] - p0[1]) * a, p0[2] + (p1[2] - p0[2]) * a))
-    return out
+from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
+from .symbols import (
+    ASCENDERS,
+    BRACKETS,
+    DESCENDERS,
+    IDEAL_HEIGHT_RATIO,
+    MATH_OPS,
+    PUNCT_HIGH,
+    PUNCT_LOW,
+    ROUND_BOTTOM_CHARS,
+    SYMBOL_NAME_MAP,
+    TALL_OPS,
+    classify_symbol,
+    tex_char,
+)
 
 
 def _pts_to_catmull_bezier_stroke(pts: List[Tuple[float, float, float]], dur_ms: int = 160) -> Dict[str, Any]:
@@ -300,7 +164,7 @@ class LosslessPersonalBank:
         ys: List[float] = []
         ps: List[float] = []
         for st in v.get("strokes", []):
-            pts = _sample_bezier_stroke_arclen(st, n_samples=16)
+            pts = sample_bezier_stroke_arclen(st, n_samples=16)
             if pts:
                 for x, y, w in pts:
                     xs.append(x)
@@ -353,7 +217,7 @@ class LosslessPersonalBank:
                 if sym in ("l", "h", "b", "1", "|") and m["ink_h"] > 10.0:
                     # Estimate stroke slant (positive = leans right, i.e. top x > bottom x)
                     st0 = v["strokes"][0]
-                    pts0 = _sample_bezier_stroke_arclen(st0, n_samples=12)
+                    pts0 = sample_bezier_stroke_arclen(st0, n_samples=12)
                     if pts0 and abs(pts0[-1][1] - pts0[0][1]) > 8.0:
                         top_p = min(pts0, key=lambda p: p[1])
                         bot_p = max(pts0, key=lambda p: p[1])
@@ -390,7 +254,7 @@ class LosslessPersonalBank:
 
         # Compute per-symbol consensus statistics & per-variant calibrated anchor_y
         for sym, variants in self.bank.items():
-            cls = _classify_symbol(sym)
+            cls = classify_symbol(sym)
             hs = sorted(v["_ink"]["ink_h"] for v in variants)
             ws = sorted(v["_ink"]["ink_w"] for v in variants)
             med_h = hs[len(hs) // 2]
@@ -522,7 +386,7 @@ class LosslessPersonalBank:
             sc_n = ref_h / ph
             p_st_pts = []
             for st in pv["strokes"]:
-                pts = _sample_bezier_stroke_arclen(st, n_samples=16)
+                pts = sample_bezier_stroke_arclen(st, n_samples=16)
                 if pts is None:
                     return None
                 p_st_pts.append([(ref_mx + (x - pmx) * sc_n, ref_yb + (y - pyb) * sc_n, w) for x, y, w in pts])
@@ -806,7 +670,6 @@ class LosslessPersonalBank:
                         s_bar, b_bar = _placer("-", gx, bar_y + 0.34 * fs * 0.78, fs * 0.78, adv, ymax, ymin, line_slope)
                         # Center bar horizontally under base_op
                         dx_b = 0.5 * (b_op[0] + b_op[2]) - 0.5 * (b_bar[0] + b_bar[2])
-                        from .pdf_layout import shift_stroke_xy
                         s_bar = [shift_stroke_xy(st, dx_b, 0.0) for st in s_bar]
                         return s_op + s_bar, (min(b_op[0], b_bar[0] + dx_b), b_op[1], max(b_op[2], b_bar[2] + dx_b), max(b_op[3], b_bar[3]))
                     s_op.append({"page": page_idx, "pts": [(b_op[0], bar_y, 1.15), (b_op[2], bar_y, 1.18)], "width": stroke_w})
@@ -988,8 +851,8 @@ class LosslessPersonalBank:
                     key = key.lower()
                 elif key.upper() in self.bank:
                     key = key.upper()
-                elif _tex_char(key) in self.bank:  # \angle -> ∠ (practice sheets store the written character)
-                    key = _tex_char(key)
+                elif tex_char(key) in self.bank:  # \angle -> ∠ (practice sheets store the written character)
+                    key = tex_char(key)
 
             # Target visual height calibrated to font size `fs` (x-height ≈ 0.56 * fs, cap ≈ 0.84 * fs)
             if key in TALL_OPS:
@@ -1092,7 +955,7 @@ class LosslessPersonalBank:
             src_mx = 0.5 * (m["ink_x0"] + m["ink_x1"])
             src_my = float(chosen.get("_anchor_y", m["p97_y"]))
             stat = self._sym_stats.get(key)
-            cls = stat["cls"] if stat else _classify_symbol(key)
+            cls = stat["cls"] if stat else classify_symbol(key)
             sym_med_h = float(stat["med_h"]) if stat else src_h
             sym_med_w = float(stat["med_w"]) if stat else src_w
             xh_guide = max(4.0, float(chosen.get("x_height_guide", self.x_height_guide)))

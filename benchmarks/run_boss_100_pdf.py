@@ -28,7 +28,8 @@ from notability_ai.paths import CARD, OUTPUTS, ROOT
 sys.path.insert(0, str(ROOT))  # the benchmarks package lives at the repo root
 
 from benchmarks.boss_100_suite import BOSS_100  # noqa: E402
-from notability_ai.route1_bank import LosslessPersonalBank, SYMBOL_NAME_MAP
+from notability_ai.route1_bank import LosslessPersonalBank
+from notability_ai.symbols import SYMBOL_NAME_MAP
 from notability_ai.tex_box_engine import layout_latex_line_texbox
 
 NATIVE_HANDLED = {

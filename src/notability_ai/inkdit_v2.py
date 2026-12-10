@@ -10,10 +10,8 @@ Key upgrades over DiffInk v1:
 import math
 from typing import Optional
 
-import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 def sinusoidal_emb(x: torch.Tensor, dim: int) -> torch.Tensor:

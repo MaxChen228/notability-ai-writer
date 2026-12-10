@@ -22,9 +22,14 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+import fitz
 import numpy as np
 
+from . import layout_fit as F
+from . import naturalness as N
 from .paths import CARD, DATA, LAYOUT_BANK, LAYOUT_FIT, SCRIPTS
+from .symbols import tex_char
+from .tex_box_engine import layout_latex_line_texbox
 
 FITS = LAYOUT_FIT / "fits.jsonl"
 BANK = LAYOUT_BANK
@@ -36,9 +41,7 @@ MAX_PRACTICE = 30  # two template pages
 
 def writable(sym: str) -> str:
     """Engine lookup names -> the character the user writes on a template (same rule the card lookup uses)."""
-    from .route1_bank import _tex_char
-
-    return _tex_char(sym)
+    return tex_char(sym)
 
 
 def _card_symbols() -> Dict[str, list]:
@@ -62,10 +65,6 @@ def _missing_symbols(recs: List[dict]) -> Counter:
             else:
                 redo.append(r)
     if redo:
-        from . import layout_fit as F
-        from . import naturalness as N
-        from .tex_box_engine import layout_latex_line_texbox
-
         F._init_worker()
         bank = F._W["bank"]
         for r in redo:
@@ -132,8 +131,6 @@ def make_practice_sheet(symbols: List[str], name: str, copies: int = FULL_ROW) -
             mt.build_template(pdf, ntb, spec, copies=copies)
     finally:
         mt.SYMBOLS_ORDERED = saved
-    import fitz
-
     doc = fitz.open(str(pdf))
     png = d / "page1.png"
     doc[0].get_pixmap(dpi=80).save(str(png))

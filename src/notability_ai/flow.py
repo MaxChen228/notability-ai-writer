@@ -26,12 +26,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import fitz
+from PIL import Image, ImageDraw
 
+from .layout_stats import BANK, LayoutBank
 from .ntb_codec import write_ntb
-from .pdf_layout import shift_stroke_xy
-from .renderer import render_ntb_page_hq
 from .paths import CARD
+from .renderer import render_ntb_page_hq
 from .route1_bank import LosslessPersonalBank
+from .strokes import shift_stroke_xy
+from .tex_box_engine import layout_latex_line_texbox
 
 W, H = 612.0, 792.0
 BLANK_REGION = [62.0, 58.0, W - 50.0, H - 48.0]
@@ -86,15 +89,13 @@ def _load_layout(spec, base: Path):
     """Plan `layout`: false/None -> engine layout; true -> default bank; str -> bank path. Missing bank = error."""
     if not spec:
         return None
-    from .layout_stats import BANK, LayoutBank
-
     path = BANK if spec is True else Path(_abs(base, spec))
     if not path.exists():
         raise ValueError(f"layout bank not found: {path} (run `nbw fit-layout` then `nbw layout-stats`)")
     return LayoutBank.load(path)
 
 
-class _Builder:
+class Builder:
     def __init__(self, plan: dict, base: Path = Path(".")):
         self.fs0 = float(plan.get("fontsize", 13.0))
         seed = int(plan.get("seed", 20261210))
@@ -119,8 +120,6 @@ class _Builder:
                 self.warn["stripped"].append(f"{label}#{idx}:{name}")
         # The engine splits at top-level \left; a dangling "\ " before it breaks mathtext.
         tex = re.sub(r"(?:\\ )+\s*(?=\\left)", "", tex)
-        from .tex_box_engine import layout_latex_line_texbox
-
         stats: dict = {}
         try:
             sts, bb, _ = layout_latex_line_texbox(
@@ -161,7 +160,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
     base = plan_file.parent
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     out_ntb = Path(_abs(base, out or plan.get("out") or plan_file.with_suffix(".ntb").name))
-    b = _Builder(plan, base)
+    b = Builder(plan, base)
     grid = bool(plan.get("grid_blank", False))
 
     flows = [dict(f) for f in plan["flows"]]
@@ -258,8 +257,6 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
 
 def contact_sheet(pngs: List[Path], out: Path, cols: int = 3, thumb_w: int = 560) -> Path:
     """Tile page previews into one image so a whole document is reviewed in a single read."""
-    from PIL import Image, ImageDraw
-
     ims = [Image.open(p).convert("RGB") for p in pngs]
     th = int(thumb_w * ims[0].height / ims[0].width)
     rows = (len(ims) + cols - 1) // cols

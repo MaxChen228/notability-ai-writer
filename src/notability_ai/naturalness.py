@@ -25,10 +25,13 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.stats import rankdata
 
-from .paths import CARD, DATA, OUTPUTS
-
-SEQ_DIR = DATA / "route2_seq"
+from .paths import CARD, OUTPUTS, ROUTE2_SEQ
+from .route1_bank import LosslessPersonalBank
+from .route2_trajectories import sample_bezier_stroke_dense
+from .strokes import stroke_as_segs
+from .tex_box_engine import layout_latex_line_texbox
 CACHE = OUTPUTS / "_naturalness"
 H, W = 48, 512
 PEN_PX = 2
@@ -71,20 +74,9 @@ def seq6d_polys(seq: np.ndarray, scale_y: float) -> List[Poly]:
     return [p for p in polys if len(p) >= 2]
 
 
-def _stroke_as_segs(st: dict) -> dict:
-    if "pts" in st:
-        p = st["pts"]
-        return {"ox": p[0][0], "oy": p[0][1],
-                "segs": [["M", 0.0, 0.0, 1.0]] + [["L", x - p[0][0], y - p[0][1], 1.0] for x, y, _ in p[1:]]}
-    ox, oy, cmds = st["raw_bezier"]
-    return {"ox": ox, "oy": oy, "segs": [list(c) for c in cmds]}
-
-
 def engine_polys(strokes: List[dict], target_h_pt: float) -> List[Poly]:
     """Engine strokes -> polylines sampled at the step that equals REAL_STEP_PT once scaled to target_h_pt."""
-    from .route2_trajectories import sample_bezier_stroke_dense
-
-    segs = [_stroke_as_segs(st) for st in strokes]
+    segs = [stroke_as_segs(st) for st in strokes]
     fine = [sample_bezier_stroke_dense(s, step_pt=0.5) for s in segs]
     ys = np.concatenate([a[:, 1] for a in fine if len(a)]) if fine else np.zeros(0)
     if len(ys) < 2:
@@ -134,7 +126,7 @@ def _select(r: dict, keys) -> bool:
 def _cache_key(limit: int) -> str:
     h = hashlib.sha1()
     for f in ("trajectories_6d.npz", "lines_labeled.jsonl"):
-        st = (SEQ_DIR / f).stat()
+        st = (ROUTE2_SEQ / f).stat()
         h.update(f"{f}:{st.st_size}:{int(st.st_mtime)}".encode())
     h.update(f"{H},{W},{PEN_PX},{REAL_STEP_PT},{limit}".encode())
     for fn in (rasterize, seq6d_polys, _select):
@@ -149,9 +141,9 @@ def real_lines(limit: int = 4000) -> List[dict]:
         z = np.load(cache, allow_pickle=True)
         return [dict(id=i, label=l, kind=k, h_pt=float(h), aspect=float(a), img=im)
                 for i, l, k, h, a, im in zip(z["ids"], z["labels"], z["kinds"], z["h_pt"], z["aspect"], z["imgs"])]
-    seqs = np.load(SEQ_DIR / "trajectories_6d.npz", allow_pickle=True)
+    seqs = np.load(ROUTE2_SEQ / "trajectories_6d.npz", allow_pickle=True)
     keys = set(seqs.files)
-    rows = [r for r in map(json.loads, open(SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8")) if _select(r, keys)]
+    rows = [r for r in map(json.loads, open(ROUTE2_SEQ / "lines_labeled.jsonl", encoding="utf-8")) if _select(r, keys)]
     random.Random(0).shuffle(rows)
     out = []
     for r in rows:
@@ -173,9 +165,6 @@ def real_lines(limit: int = 4000) -> List[dict]:
 
 def synth_lines(real: List[dict], seed: int = 0, fontsize: float = 13.0) -> List[Tuple[Optional[dict], str]]:
     """Engine rendering of each real line's label -> ({img, aspect} | None, reason)."""
-    from .route1_bank import LosslessPersonalBank
-    from .tex_box_engine import layout_latex_line_texbox
-
     bank = LosslessPersonalBank(str(CARD), seed=seed)
     rng = random.Random(seed)
     out: List[Tuple[Optional[dict], str]] = []
@@ -208,8 +197,6 @@ def _model():
 
 
 def _auc(y: np.ndarray, s: np.ndarray) -> float:
-    from scipy.stats import rankdata
-
     ranks = rankdata(s)
     pos = y == 1
     n1, n0 = pos.sum(), (~pos).sum()

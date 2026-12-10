@@ -28,15 +28,9 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from . import layout_stats as S
+from .strokes import stroke_pts
 
 SKIP_GAP_TAGS = ("|F",)  # inside fractions/radicals: shifting siblings would break centring against the bar
-
-
-def _seg_pts(st: dict) -> np.ndarray:
-    from .naturalness import _stroke_as_segs
-    from .route2_trajectories import sample_bezier_stroke_dense
-
-    return sample_bezier_stroke_dense(_stroke_as_segs(st), step_pt=0.5)[:, :2]
 
 
 def _xform(st: dict, k: float, cx: float, cy: float, dx: float, dy: float) -> dict:
@@ -49,12 +43,7 @@ def _xform(st: dict, k: float, cx: float, cy: float, dx: float, dy: float) -> di
     return {**st, "pts": [(cx + (x - cx) * k + dx, cy + (y - cy) * k + dy, w) for x, y, w in st["pts"]]}
 
 
-def bbox(strokes: List[dict]) -> Tuple[float, float, float, float]:
-    P = np.vstack([_seg_pts(st) for st in strokes])
-    return float(P[:, 0].min()), float(P[:, 1].min()), float(P[:, 0].max()), float(P[:, 1].max())
-
-
-class _Line:
+class Line:
     """Units of one rendered line: stroke indices, ink points, level path, symbol."""
 
     def __init__(self, strokes: List[dict]):
@@ -62,7 +51,7 @@ class _Line:
         self.units: List[dict] = []
         for si, st in enumerate(self.strokes):
             gid, sym = st.get("gid"), st.get("sym")
-            pts = _seg_pts(st)
+            pts = stroke_pts(st)
             if len(pts) < 1:
                 continue
             if gid is not None and self.units and self.units[-1]["gid"] == gid:
@@ -107,7 +96,7 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
     """Return new strokes with the user's layout residuals applied (see module doc)."""
     alpha = float(getattr(bank, "variability", 0.0) or 0.0)
     rng = rng or random.Random(0)
-    line = _Line(strokes)
+    line = Line(strokes)
     U = line.units
     if len(U) < 2:
         return strokes
@@ -170,7 +159,7 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
                     k = float(np.clip((es + r) / es, 0.6, 1.6))
             rdx = est("script_dx", ctx)
             dx = (rdx or 0.0) * xe
-            if S._classify_symbol(p["sym"]) not in ("descender", "full_descender"):
+            if S.classify_symbol(p["sym"]) not in ("descender", "full_descender"):
                 dy = (est("script_dy", ctx) or 0.0) * xe
             line.move(grp, k=k, cx=gb[0], cy=(gb[1] + gb[3]) / 2, dx=dx, dy=dy)
             n_moves["script"] += 1

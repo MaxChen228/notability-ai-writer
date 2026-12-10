@@ -16,18 +16,20 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from . import layout_fit as F
 from . import layout_stats as S
 from . import naturalness as N
+from .layout_apply import Line
 from .paths import OUTPUTS
+from .strokes import stroke_pts
+from .tex_box_engine import layout_latex_line_texbox
 
 OUT = OUTPUTS / "layout_qa"
 
 
 def _render(row: dict, layout) -> Optional[List[dict]]:
-    from .tex_box_engine import layout_latex_line_texbox
-
     bank = F._W["bank"]
     F._reset_bank(bank, row["id"])
     try:
@@ -39,9 +41,7 @@ def _render(row: dict, layout) -> Optional[List[dict]]:
 
 
 def _units(sts: List[dict]) -> List[dict]:
-    from .layout_apply import _Line
-
-    return _Line(sts).units
+    return Line(sts).units
 
 
 def evaluate(limit: Optional[int] = None, variability: float = 0.0, sheet_out: Optional[Path] = None) -> Dict:
@@ -105,9 +105,6 @@ def sweep(alphas=(0.0, 0.35, 0.6, 1.0), limit: Optional[int] = None) -> Dict:
 def sheet(recs: List[dict], layout, n: int = 8, seed: int = 0, out: Path = OUT / "p2c_before_after.png") -> Path:
     """Per held-out line, three rows on one ink-height scale: user (black), engine before (blue), engine with the
     user's layout bank (green)."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    from .layout_apply import _seg_pts
 
     pick = random.Random(seed).sample(recs, min(n, len(recs)))
     seqs = F._W["seqs"]
@@ -120,7 +117,7 @@ def sheet(recs: List[dict], layout, n: int = 8, seed: int = 0, out: Path = OUT /
         rows = [("you", real, (0, 0, 0))]
         for lab, lay, col in (("engine (before)", None, (30, 90, 200)), ("engine + your layout bank", layout, (20, 140, 60))):
             sts = _render(r, lay)
-            rows.append((lab, [_seg_pts(st) for st in sts], col))
+            rows.append((lab, [stroke_pts(st) for st in sts], col))
         H = r["h"]
         img = Image.new("RGB", (Wd, 26 + 3 * RH), "white")
         d = ImageDraw.Draw(img)

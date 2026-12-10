@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from notability_ai.layout_apply import _Line, apply
+from notability_ai.layout_apply import Line, apply
 from notability_ai.paths import CARD
 from notability_ai.route1_bank import LosslessPersonalBank
 from notability_ai.tex_box_engine import layout_latex_line_texbox
@@ -29,9 +29,9 @@ def _render(tex):
 
 def test_sub_sup_siblings_move_once():
     sts = _render("x_i^2 y")
-    before = _Line(sts).units
+    before = Line(sts).units
     rep = {}
-    after = _Line(apply(sts, StubBank(), 13.0, report=rep)).units
+    after = Line(apply(sts, StubBank(), 13.0, report=rep)).units
     xe = rep["xe"]
     left = lambda units, sym: next(u["eng_box"][0] for u in units if u["sym"] == sym)
     for sym in ("i", "2", "y"):
@@ -61,7 +61,7 @@ class GapBank(StubBank):
 def _word_shift(bank):
     sts = _render(r"\text{ab}")
     rep = {}
-    before, after = _Line(sts).units, _Line(apply(sts, bank, 13.0, report=rep, rng=random.Random(0))).units
+    before, after = Line(sts).units, Line(apply(sts, bank, 13.0, report=rep, rng=random.Random(0))).units
     return (after[-1]["eng_box"][0] - before[-1]["eng_box"][0]) / rep["xe"]
 
 
