@@ -5,6 +5,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw try "<latex>" ...               -> render snippets, report missing glyphs (quick check)
   nbw build plan.json                 -> .ntb + p<N>.png + sheet.png + warnings
   nbw publish plan.json               -> import into Notability folder, trash older same-title notes
+  nbw score                           -> naturalness AUC (0.5 = indistinguishable from real)
   nbw glyphs | nbw verify | nbw card-sync [--dry]
 """
 from __future__ import annotations
@@ -181,6 +182,16 @@ def cmd_verify(a) -> None:
     sys.exit(0 if all(v["ok"] for v in res.values()) else 1)
 
 
+def cmd_score(a) -> None:
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        sys.exit("torch missing: run `uv sync --extra ml` in the project")
+    from .naturalness import score
+
+    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed))
+
+
 def cmd_card_sync(a) -> None:
     exp = ROOT / "data" / "penmark_card" / "exports"
     _nb_json("files", "export", MASTER_NOTE, "--to", "ntb", "--out", str(exp))
@@ -225,6 +236,11 @@ def main(argv=None) -> None:
     s.set_defaults(fn=cmd_publish)
     sub.add_parser("glyphs", help="list what the handwriting card can write").set_defaults(fn=cmd_glyphs)
     sub.add_parser("verify", help="tests + Boss-100 + Paper-3 regression").set_defaults(fn=cmd_verify)
+    s = sub.add_parser("score", help="naturalness: real-vs-engine detector AUC (0.5 = indistinguishable; lower is better)")
+    s.add_argument("--limit", type=int, default=4000)
+    s.add_argument("--epochs", type=int, default=8)
+    s.add_argument("--seed", type=int, default=0)
+    s.set_defaults(fn=cmd_score)
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
     s.set_defaults(fn=cmd_card_sync)

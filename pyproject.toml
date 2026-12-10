@@ -15,5 +15,10 @@ dependencies = [
     "matplotlib",
 ]
 
+[project.optional-dependencies]
+ml = [
+    "torch>=2.15.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
