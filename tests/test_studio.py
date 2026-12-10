@@ -60,6 +60,34 @@ def test_document():
             pass
 
 
+def test_editing_and_undo():
+    with tempfile.TemporaryDirectory() as td:
+        doc = Document(Path(td) / "s")
+        b1, _ = doc.write(["a=1"])
+        before = [list(s["raw_bezier"][:2]) if "raw_bezier" in s else s["pts"][0][:2] for s in b1.strokes]
+        b1m = doc.move(b1.id, 10, 20)
+        assert b1m.bbox[0] == b1.bbox[0] + 10 and b1m.bbox[1] == b1.bbox[1] + 20
+        first = b1m.strokes[0]
+        x, y = (first["raw_bezier"][0], first["raw_bezier"][1]) if "raw_bezier" in first else first["pts"][0][:2]
+        assert abs(x - before[0][0] - 10) < 1e-6 and abs(y - before[0][1] - 20) < 1e-6
+        assert b1.bbox != b1m.bbox  # the old object is untouched (undo snapshots rely on it)
+        doc.add_page()
+        b2, _ = doc.write(["b=2"], page=1)
+        doc.set_title("HW")
+        doc.delete_page(0)
+        assert len(doc.pages) == 1 and [b.page for b in doc.blocks] == [0] and doc.blocks[0].id == b2.id
+        assert doc.undo() and len(doc.pages) == 2 and {b.id for b in doc.blocks} == {b1.id, b2.id}
+        assert doc.undo() and doc.title == "Untitled"
+        assert doc.undo() and [b.id for b in doc.blocks] == [b1.id]  # write undone
+        assert doc.undo() and len(doc.pages) == 1  # add_page undone
+        assert doc.undo() and doc.blocks[0].bbox == b1.bbox  # move undone
+        assert Document(Path(td) / "s").blocks[0].bbox == b1.bbox  # undo is saved
+        assert doc.undo() and not doc.blocks  # first write undone
+        assert not doc.undo()  # nothing left
+        doc.delete_page(0)
+        assert len(doc.pages) == 1  # never zero pages
+
+
 def _wait(studio: Studio) -> None:
     for _ in range(600):
         if not studio.busy:
@@ -103,6 +131,13 @@ def test_session():
         v = st.agent.tools.call("view_page", '{"page": 0, "region": [40, 40, 300, 200]}')
         assert v.ok and v.images and v.images[0][1][:8] == b"\x89PNG\r\n\x1a\n"
         assert not st.agent.tools.call("view_page", '{"page": 5}').ok
+        st.edit("move", block=st.doc.blocks[0].id, dx=5, dy=5)
+        st.edit("title", title="Quiz")
+        assert st.edit("undo") == {"ok": True}
+        assert any("the user moved block" in n for n in st._notes) and st.doc.title != "Quiz"
+        st.edit("erase", block=st.doc.blocks[0].id)
+        assert not st.doc.blocks and any("erased" in n for n in st._notes)
+        st.doc.undo()
         st2 = Studio("t", lambda: ScriptedModel([]), root=Path(td), memory_path=Path(td) / "mem.json")
         assert st2.conv.messages[1:] == st.conv.messages[1:] and st2.chat == st.chat  # survives a restart
 

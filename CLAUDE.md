@@ -1,6 +1,6 @@
 # notability-ai-writer — Project Instructions
 
-- Location: `~/project/_local/notability-ai-writer` (personal handwriting data kept strictly local & gitignored; no GitHub remote yet).
+- Location: `~/project/MaxChen228/notability-ai-writer`; GitHub `MaxChen228/notability-ai-writer` (private). Personal handwriting data (`data/`, `models/`, `outputs/`) stays local & gitignored.
 - **Never commit** `data/`, `outputs/`, `models/`, `.ntb`, `.pdf`, `.jsonl`, `.npz`.
 - Always preserve **BOTH** backends:
   - **Route 1**: Lossless native cubic Bézier personal glyph/word bank (zero resampling, direct control-point affine transform, size-matched sampling).

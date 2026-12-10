@@ -82,11 +82,12 @@ class Agent:
                 break
             res.steps = step
             _prune_images(messages, self.keep_images)
+            self._emit("model_call", step=step)
             turn = self.model.chat(messages, specs)
             for k, v in turn.usage.items():
                 res.usage[k] = res.usage.get(k, 0) + v
             messages.append(turn.to_message())
-            self._emit("turn", step=step, content=turn.content, finish=turn.finish_reason,
+            self._emit("turn", step=step, content=turn.content, finish=turn.finish_reason, reasoning=turn.reasoning,
                        calls=[{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls])
             if not turn.tool_calls:
                 cut = turn.finish_reason in ("length", "incomplete", "max_output_tokens", "content_filter")

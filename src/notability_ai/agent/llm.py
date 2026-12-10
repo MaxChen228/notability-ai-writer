@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 SECRETS = Path.home() / ".secrets"
 
@@ -29,6 +29,7 @@ class AssistantTurn:
     tool_calls: List[ToolCall] = field(default_factory=list)
     usage: Dict[str, int] = field(default_factory=dict)
     finish_reason: str = ""
+    reasoning: str = ""  # the model's reasoning summary, when the backend provides one (not sent back as content)
 
     def to_message(self) -> Dict[str, Any]:
         """Back into the OpenAI message shape, for the conversation history."""
@@ -125,6 +126,7 @@ class OpenAIResponsesModel(_OpenAIBase):
     def __init__(self, *a: Any, **kw: Any):
         super().__init__(*a, **kw)
         self._items: Dict[tuple, List[Dict[str, Any]]] = {}
+        self.on_thinking: Optional[Callable[[str], None]] = None  # set -> stream, reasoning text as it arrives
 
     @staticmethod
     def _tool(spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -165,16 +167,30 @@ class OpenAIResponsesModel(_OpenAIBase):
         kw: Dict[str, Any] = {"model": self.name, "input": self._input(messages)}
         if tools:
             kw.update(tools=[self._tool(t) for t in tools], tool_choice="auto")
-        if self.effort:
-            kw["reasoning"] = {"effort": self.effort}
-        r = self._client.responses.create(**kw)
+        kw["reasoning"] = {"summary": "auto", **({"effort": self.effort} if self.effort else {})}
+        r = self._stream(kw) if self.on_thinking else self._client.responses.create(**kw)
+        reasoning = "\n\n".join(s.text for it in r.output if it.type == "reasoning" for s in (it.summary or []))
         calls = [ToolCall(it.call_id, it.name, it.arguments or "{}") for it in r.output if it.type == "function_call"]
         if calls:
             self._items[tuple(c.id for c in calls)] = [it.model_dump(exclude_none=True) for it in r.output]
         u = r.usage
         usage = {"prompt": u.input_tokens, "completion": u.output_tokens} if u else {}
         finish = r.status if r.status != "completed" else ("tool_calls" if calls else "stop")
-        return AssistantTurn(r.output_text or "", calls, usage, finish)
+        return AssistantTurn(r.output_text or "", calls, usage, finish, reasoning)
+
+    def _stream(self, kw: Dict[str, Any]):
+        """Same request, streamed: reasoning-summary text goes to on_thinking as it is produced."""
+        final = None
+        for ev in self._client.responses.create(stream=True, **kw):
+            if ev.type == "response.reasoning_summary_text.delta":
+                self.on_thinking(ev.delta)
+            elif ev.type == "response.reasoning_summary_part.done":
+                self.on_thinking("\n\n")
+            elif ev.type in ("response.completed", "response.incomplete", "response.failed"):
+                final = ev.response
+        if final is None:
+            raise RuntimeError("stream ended without a final response")
+        return final
 
 
 def make_model(provider: str = "openai", model: Optional[str] = None, api: Optional[str] = None,

@@ -172,7 +172,7 @@ def test_trace_written():
         model = ScriptedModel([AssistantTurn("", [_call("add", {"a": 1, "b": 1})]), AssistantTurn("2")])
         Agent(model, _registry([]), "I", trace=Trace(tp)).run("t")
         kinds = [json.loads(l)["kind"] for l in tp.read_text().splitlines()]
-    assert kinds == ["start", "turn", "tool", "turn", "end"]
+    assert kinds == ["start", "model_call", "turn", "tool", "model_call", "turn", "end"]
 
 
 def test_handwriting_tools_offline():

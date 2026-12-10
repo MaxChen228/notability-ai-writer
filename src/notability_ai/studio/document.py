@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -87,6 +87,7 @@ class Document:
         self.title = "Untitled"
         self._cfg = {"layout": layout, "fontsize": fontsize, "seed": seed}
         self._builder = None
+        self._undo: List[Tuple[List[Page], List[Block], str]] = []
         if (self.root / "doc.json").exists():
             self._load()
 
@@ -106,16 +107,55 @@ class Document:
             tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.root / "doc.json")
 
+    # ------------------------------------------------------------------ undo
+    # Every change goes through _checkpoint() first. Snapshots are shallow (list copies): Page and Block objects
+    # are never modified in place after creation - a change replaces the object - so old snapshots stay valid.
+    UNDO_DEPTH = 50
+
+    def _checkpoint(self) -> None:
+        self._undo.append((list(self.pages), list(self.blocks), self.title))
+        del self._undo[:-self.UNDO_DEPTH]
+
+    def undo(self) -> bool:
+        """Revert the last change (by the user or the agent). False if there is nothing to undo."""
+        with self.lock:
+            if not self._undo:
+                return False
+            self.pages, self.blocks, self.title = self._undo.pop()
+            self.save()
+            return True
+
+    def set_title(self, title: str) -> str:
+        with self.lock:
+            title = title.strip()
+            if title and title != self.title:
+                self._checkpoint()
+                self.title = title
+                self.save()
+            return self.title
+
     # ------------------------------------------------------------------ pages & uploads
     def add_page(self, after: Optional[int] = None, grid: bool = False) -> int:
         with self.lock:
+            self._checkpoint()
             i = len(self.pages) if after is None else after + 1
             self.pages.insert(i, Page("blank", grid=grid))
-            for b in self.blocks:
-                if b.page >= i:
-                    b.page += 1
+            self.blocks = [replace(b, page=b.page + 1) if b.page >= i else b for b in self.blocks]
             self.save()
             return i
+
+    def delete_page(self, i: int) -> int:
+        """Remove page i and the writing on it. The paper always keeps at least one page."""
+        with self.lock:
+            if not 0 <= i < len(self.pages):
+                raise ValueError(f"page {i} out of range (0..{len(self.pages) - 1})")
+            self._checkpoint()
+            self.pages.pop(i)
+            self.blocks = [replace(b, page=b.page - 1) if b.page > i else b for b in self.blocks if b.page != i]
+            if not self.pages:
+                self.pages = [Page("blank")]
+            self.save()
+            return len(self.pages)
 
     def add_upload(self, name: str, data: bytes) -> Dict[str, Any]:
         """Store a file; PDFs and images become pages (replacing a still-empty first blank page)."""
@@ -130,6 +170,7 @@ class Document:
         path = self.root / "uploads" / safe
         path.write_bytes(data)
         with self.lock:
+            self._checkpoint()
             self.uploads.append(safe)
             new: List[Page] = []
             if suf == ".pdf":
@@ -264,6 +305,7 @@ class Document:
             for s in strokes:
                 s["page"] = page
             bb = list(ink_bbox(strokes))
+            self._checkpoint()
             blk = Block(uuid.uuid4().hex[:6], page, [float(v) for v in region], list(lines[:written]), bb,
                         [_jsonable(s) for s in strokes])
             self.blocks.append(blk)
@@ -280,12 +322,33 @@ class Document:
             blk = next((b for b in self.blocks if b.id == block_id), None)
             if blk is None:
                 raise KeyError(f"no block {block_id!r}")
-            self.blocks.remove(blk)
+            self._checkpoint()
+            self.blocks = [b for b in self.blocks if b is not blk]
             self.save()
             return blk
 
+    def move(self, block_id: str, dx: float, dy: float, page: Optional[int] = None) -> Block:
+        """Shift a block by (dx, dy) pt, optionally onto another page (same coordinates there)."""
+        from ..pdf_layout import shift_stroke_xy
+
+        with self.lock:
+            i = next((k for k, b in enumerate(self.blocks) if b.id == block_id), None)
+            if i is None:
+                raise KeyError(f"no block {block_id!r}")
+            b = self.blocks[i]
+            page = b.page if page is None else page
+            if not 0 <= page < len(self.pages):
+                raise ValueError(f"page {page} out of range")
+            self._checkpoint()
+            strokes = [_jsonable(shift_stroke_xy(s, dx, dy)) for s in b.strokes]
+            nb = replace(b, page=page, strokes=strokes, bbox=[b.bbox[0] + dx, b.bbox[1] + dy, b.bbox[2] + dx, b.bbox[3] + dy],
+                         region=[b.region[0] + dx, b.region[1] + dy, b.region[2] + dx, b.region[3] + dy])
+            self.blocks = self.blocks[:i] + [nb] + self.blocks[i + 1:]
+            self.save()
+            return nb
+
     def ui_block(self, b: Block) -> Dict[str, Any]:
-        return {"id": b.id, "page": b.page,
+        return {"id": b.id, "page": b.page, "bbox": [round(v, 1) for v in b.bbox],
                 "paths": [[stroke_path(s), round(s.get("width", 0.6), 3), s.get("dur_ms", 150)] for s in b.strokes]}
 
     def ui_state(self) -> Dict[str, Any]:

@@ -46,8 +46,10 @@ a tool did not return.
   and write it again without the glyph (say what was left out). shrunk = line too long: split it.
 - To correct something, erase only the affected block and rewrite it. Do not erase the user's other work.
 - export makes a .ntb file. publish puts the paper into Notability: only when the user asks (they confirm).
-- Do the work instead of describing it. Finish every turn with one short line in the user's language saying
-  what you wrote and where.
+- Think out loud, briefly: with every tool call, say in one short sentence (<= 15 words, the user's language)
+  what you are about to do and why, e.g. "Question 3 gives the legs only in the figure; zooming in." The user
+  watches you work; this line is how they follow your reasoning. Do the work instead of describing it. Finish every turn with one short line in the user's language saying
+  what you wrote and where. Chat text is plain text: no LaTeX, no markdown (write c = 5, sin θ = 3/5).
 
 {LATEX_RULES}
 
@@ -88,6 +90,8 @@ class Studio:
                            max_steps=40, confirm=self._confirm, trace=Trace(self.dir / "trace.jsonl"),
                            on_event=self._on_agent)
         self.conv = self.agent.conversation()
+        if hasattr(self.agent.model, "on_thinking"):  # stream the reasoning summary to the UI as it is produced
+            self.agent.model.on_thinking = lambda d: self.emit({"type": "think", "delta": d})
         saved = self.dir / "conversation.json"
         if saved.exists():  # continue where the last server run stopped (with today's system prompt)
             self.conv.messages[1:] = json.loads(saved.read_text(encoding="utf-8"))[1:]
@@ -125,8 +129,15 @@ class Studio:
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
 
     def _on_agent(self, kind: str, data: Dict[str, Any]) -> None:
-        if kind == "turn" and data.get("content"):
-            self._say("agent", data["content"])
+        if kind == "model_call":
+            self.emit({"type": "agent", "state": "thinking"})
+        elif kind == "turn":
+            if data.get("reasoning"):
+                self._say("thought", data["reasoning"])
+            if data.get("content"):  # with tool calls it is the agent thinking out loud; without, its answer
+                self._say("plan" if data.get("calls") else "agent", data["content"])
+            if data.get("calls"):
+                self.emit({"type": "agent", "state": "acting", "tools": [c["name"] for c in data["calls"]]})
         elif kind == "tool":
             self._say("tool", _summary(data["name"], data.get("arguments"), data.get("result", "")), ok=data["ok"])
 
@@ -152,6 +163,7 @@ class Studio:
             except Exception as e:  # API/network failure: report, keep the session usable
                 self._say("system", f"error: {type(e).__name__}: {str(e)[:300]}")
             finally:
+                self.emit({"type": "agent", "state": "idle"})
                 tmp = self.dir / "conversation.json.tmp"
                 tmp.write_text(json.dumps(self.conv.messages, ensure_ascii=False), encoding="utf-8")
                 tmp.replace(self.dir / "conversation.json")
@@ -179,6 +191,31 @@ class Studio:
         self._notes.append(f"the user added a blank page {i + 1}")
         self.emit({"type": "doc", "doc": self.doc.ui_state()})
         return i
+
+    def edit(self, op: str, **kw: Any) -> Any:
+        """A change the user made on the paper (not through the agent). The agent hears about it with the next
+        message, so its picture of the paper stays right."""
+        d = self.doc
+        if op == "erase":
+            b = d.erase(kw["block"])
+            note = f"the user erased block {b.id} (page {b.page + 1})"
+        elif op == "move":
+            b = d.move(kw["block"], float(kw["dx"]), float(kw["dy"]))
+            note = f"the user moved block {b.id} on page {b.page + 1} to bbox {[round(v) for v in b.bbox]}"
+        elif op == "undo":
+            if not d.undo():
+                return {"undone": False}
+            note = "the user undid the last change on the paper"
+        elif op == "delete_page":
+            d.delete_page(int(kw["page"]))
+            note = f"the user deleted page {int(kw['page']) + 1} (later pages moved up)"
+        elif op == "title":
+            note = f"the user renamed the note to {d.set_title(str(kw['title']))!r}"
+        else:
+            raise ValueError(f"unknown edit {op!r}")
+        self._notes.append(note)
+        self.emit({"type": "doc", "doc": d.ui_state()})
+        return {"ok": True}
 
     # ------------------------------------------------------------------ confirmation (publishing)
     def _confirm(self, name: str, args: Dict[str, Any], detail: str) -> bool:
@@ -216,6 +253,7 @@ class Studio:
             if not 0 <= page < len(doc.pages):
                 raise ValueError(f"page {page} out of range (0..{len(doc.pages) - 1})")
             p = doc.pages[page]
+            self.emit({"type": "look", "page": page, "region": [float(v) for v in region] if region else [0, 0, p.w, p.h]})
             where = f"page {page}" + (f" region {[round(v) for v in region]}" if region else "")
             return Visual({"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where},
                           [(where, doc.render_png(page, region))])
@@ -240,8 +278,17 @@ class Studio:
         @reg.tool("Erase one handwriting block.", params(["block"], block={"type": "string"}))
         def erase(block: str) -> Any:
             b = doc.erase(block)
-            self.emit({"type": "erase", "id": b.id})
+            self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})
             return {"erased": b.id, "page": b.page}
+
+        @reg.tool("Move a handwriting block by (dx, dy) pt, optionally to another page - cheaper than erase + "
+                  "rewrite when only the position is wrong.",
+                  params(["block", "dx", "dy"], block={"type": "string"}, dx={"type": "number"}, dy={"type": "number"},
+                         page={"type": "integer"}))
+        def move(block: str, dx: float, dy: float, page: Optional[int] = None) -> Any:
+            b = doc.move(block, dx, dy, page)
+            self.emit({"type": "doc", "doc": doc.ui_state()})
+            return {"moved": b.id, "page": b.page, "bbox": [round(v) for v in b.bbox]}
 
         @reg.tool("Add a blank page (after `after`, default at the end). Returns its index.",
                   params(after={"type": "integer"}, grid={"type": "boolean"}))
@@ -252,8 +299,7 @@ class Studio:
 
         @reg.tool("Set the note title (used by export/publish).", params(["title"], title={"type": "string"}))
         def set_title(title: str) -> Any:
-            doc.title = title.strip() or doc.title
-            doc.save()
+            doc.set_title(title)
             self.emit({"type": "doc", "doc": doc.ui_state()})
             return {"title": doc.title}
 

@@ -5,6 +5,7 @@
   POST /chat {text}      start a user turn   POST /stop       stop the running turn
   POST /confirm {id,ok}  answer a publish confirmation
   POST /upload?name=...  raw file body       POST /page       add a blank page
+  POST /edit {op, ...}   user edit: erase {block} | move {block,dx,dy} | undo | delete_page {page} | title {title}
 """
 from __future__ import annotations
 
@@ -84,6 +85,9 @@ def make_handler(studio: Studio):
                     return self._json(200, {})
                 if u.path == "/page":
                     return self._json(200, {"page": studio.add_page()})
+                if u.path == "/edit":
+                    op = str(data.pop("op", ""))
+                    return self._json(200, studio.edit(op, **data))
             except Exception as e:
                 return self._json(400, {"error": f"{type(e).__name__}: {e}"})
             self._send(404, b"")
