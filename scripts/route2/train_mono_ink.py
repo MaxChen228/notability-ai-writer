@@ -93,7 +93,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=["personal", "pretrain", "finetune"], default="personal")
     ap.add_argument("--init", type=str, default="", help="Pretrained checkpoint path for --stage finetune")
-    ap.add_argument("--out", default=str(MODELS / "mono_ink"))
+    ap.add_argument("--out", default="", help="default: models/mono_ink_pretrain for --stage pretrain, else models/mono_ink")
     ap.add_argument("--max-len", type=int, default=550)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -103,7 +103,7 @@ def main():
     ap.add_argument("--preview-every", type=int, default=800)
     args = ap.parse_args()
 
-    out = Path(args.out)
+    out = Path(args.out or MODELS / ("mono_ink_pretrain" if args.stage == "pretrain" else "mono_ink"))
     out.mkdir(parents=True, exist_ok=True)
     dev = pick_device()
     print(f"stage={args.stage} device={dev}", flush=True)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -215,9 +216,10 @@ def cmd_verify(a) -> dict:
         "layout_apply": "tests/test_layout_apply.py",
         "studio": "tests/test_studio.py",
         "golden": "tests/test_golden.py",
+        "route2": "tests/test_route2.py",
     }
     for k, f in tests.items():
-        r, lines = _run_job(["-m", "pytest", "-q", "-p", "no:cacheprovider", f])
+        r, lines = _run_job(["-m", "pytest", f])  # -q and no:cacheprovider come from pyproject addopts
         key = next((ln for ln in reversed(lines) if re.search(r"\b\d+ (passed|failed|errors?)\b", ln)), lines[-1] if lines else "")
         res[k] = {"ok": r.returncode == 0, "summary": key.strip()[:120]}
     for k, script in {"boss100": "benchmarks/run_boss_100_pdf.py", "paper3": "benchmarks/run_paper_3_pdf.py"}.items():
@@ -344,7 +346,13 @@ def cmd_adapt(a) -> dict:
     }
 
 
+def _agent_cwd() -> None:
+    """Agent tools run nbw in-process; their relative paths are repo-relative (as when nbw ran with cwd=ROOT)."""
+    os.chdir(ROOT)
+
+
 def cmd_agent(a) -> dict:
+    _agent_cwd()
     from .agent.handwriting import make_agent
     from .agent.llm import make_model
 
@@ -369,6 +377,7 @@ def cmd_agent(a) -> dict:
 
 
 def cmd_studio(a) -> None:
+    _agent_cwd()
     import webbrowser
 
     from .agent.llm import make_model
@@ -388,6 +397,7 @@ def cmd_studio(a) -> None:
 
 
 def cmd_agent_eval(a) -> dict:
+    _agent_cwd()
     from .agent.evaluate import load_tasks
     from .agent.evaluate import run as run_evals
     from .agent.llm import make_model
