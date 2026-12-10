@@ -526,6 +526,7 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
 
 def _optical_x_target(
     prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float, mode: str = "math",
+    no_intrude: bool = False,
 ) -> float:
     """
     Silhouette-based optical kerning:
@@ -579,7 +580,9 @@ def _optical_x_target(
     if is_prose:
         min_allowed = prev_box.maxx - min(1.6, cur_box.w * 0.16)
         return max(min_allowed, min(prev_box.maxx + safe_gap + 0.6, target_minx))
-    min_allowed = prev_box.maxx - min(2.4, cur_box.w * 0.22)
+    # Superscripts never cross the host's right edge: a thin leading glyph (e.g. the minus in e^{-x})
+    # would otherwise tuck over the host's shoulder and read as an accent on the host.
+    min_allowed = prev_box.maxx + 0.7 if no_intrude else prev_box.maxx - min(2.4, cur_box.w * 0.22)
     return max(min_allowed, min(prev_box.maxx + safe_gap + 1.0, target_minx))
 
 
@@ -955,7 +958,7 @@ class TeXBoxRenderer:
                 elif prev_sym in (",", ":", ";"):
                     gap = 4.2 * gap_scale
                 if (b.is_script or is_sup or is_sub) and not prev_block and prev_sym != " ":
-                    opt_x = _optical_x_target(out_boxes[-1], b, eff_sy, gap)
+                    opt_x = _optical_x_target(out_boxes[-1], b, eff_sy, gap, no_intrude=is_sup)
                     cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
                 else:
                     cur_x += gap + self.rng.uniform(-0.18, 0.25)
