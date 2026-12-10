@@ -26,9 +26,9 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from . import naturalness as N
+from .paths import CARD, LAYOUT_FIT
 
-ROOT = Path(__file__).resolve().parents[2]
-OUT_DIR = ROOT / "data" / "layout_fit"  # derived from personal data -> gitignored
+OUT_DIR = LAYOUT_FIT  # derived from personal data -> gitignored
 CAP = 0.25            # distance cap, in line-ink heights
 LAMBDA = 0.02         # displacement prior weight (per unit)
 MU = 0.05             # log-scale prior weight (per unit)
@@ -339,7 +339,7 @@ _W: dict = {}
 def _init_worker():
     from .route1_bank import LosslessPersonalBank
 
-    _W["bank"] = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=0)
+    _W["bank"] = LosslessPersonalBank(str(CARD), seed=0)
     _W["seqs"] = np.load(N.SEQ_DIR / "trajectories_6d.npz", allow_pickle=True)
 
 

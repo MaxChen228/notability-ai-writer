@@ -20,10 +20,8 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "third_party" / "DiffInk"))
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import DIFFINK, MODELS
+sys.path.insert(0, str(DIFFINK))
 
 from model.vae import VAE  # noqa: E402
 from model.gmm import get_mixture_coef_max  # noqa: E402
@@ -101,9 +99,9 @@ def save_preview(model, vae, tok, ref_lat, ref_label, mean, std, fpt, dev, out_p
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vae", default=str(ROOT / "models" / "inkvae"))
-    ap.add_argument("--latents", default=str(ROOT / "models" / "inkdit" / "latents.npz"))
-    ap.add_argument("--out", default=str(ROOT / "models" / "inkdit_v2"))
+    ap.add_argument("--vae", default=str(MODELS / "inkvae"))
+    ap.add_argument("--latents", default=str(MODELS / "inkdit" / "latents.npz"))
+    ap.add_argument("--out", default=str(MODELS / "inkdit_v2"))
     ap.add_argument("--dim", type=int, default=384)
     ap.add_argument("--depth", type=int, default=8)
     ap.add_argument("--heads", type=int, default=6)

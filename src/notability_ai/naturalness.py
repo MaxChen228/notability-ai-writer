@@ -26,9 +26,10 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[2]
-SEQ_DIR = ROOT / "data" / "route2_seq"
-CACHE = ROOT / "outputs" / "_naturalness"
+from .paths import CARD, DATA, OUTPUTS
+
+SEQ_DIR = DATA / "route2_seq"
+CACHE = OUTPUTS / "_naturalness"
 H, W = 48, 512
 PEN_PX = 2
 REAL_STEP_PT = 2.0  # data/route2_seq trajectories were resampled at this arc-length step (ingest.py)
@@ -175,7 +176,7 @@ def synth_lines(real: List[dict], seed: int = 0, fontsize: float = 13.0) -> List
     from .route1_bank import LosslessPersonalBank
     from .tex_box_engine import layout_latex_line_texbox
 
-    bank = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=seed)
+    bank = LosslessPersonalBank(str(CARD), seed=seed)
     rng = random.Random(seed)
     out: List[Tuple[Optional[dict], str]] = []
     for r in real:

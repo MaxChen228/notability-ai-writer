@@ -16,12 +16,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "third_party" / "DiffInk"))
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import DIFFINK, MODELS, OUTPUTS
+sys.path.insert(0, str(DIFFINK))
 
 from model.vae import VAE  # noqa: E402
 from model.dit import DiT  # noqa: E402
@@ -30,7 +27,7 @@ from model.gmm import get_mixture_coef_max  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
 from notability_ai.route2_model import CharVocab  # noqa: E402
 from notability_ai.route2_trajectories import sequence_6d_to_notability_strokes  # noqa: E402
-from train_inkvae import pick_device, COMP  # noqa: E402
+from train_inkvae import pick_device  # noqa: E402
 
 
 class InkGenerator:
@@ -108,15 +105,15 @@ def render_strokes_png(strokes, path, pad=12, scale=3.0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vae", default=str(ROOT / "models" / "inkvae"))
-    ap.add_argument("--dit", default=str(ROOT / "models" / "inkdit"))
+    ap.add_argument("--vae", default=str(MODELS / "inkvae"))
+    ap.add_argument("--dit", default=str(MODELS / "inkdit"))
     ap.add_argument("--text", required=True, help="target LaTeX / text")
     ap.add_argument("--ref-id", default="", help="reference line id (defaults to a random val-note line)")
     ap.add_argument("--steps", type=int, default=12)
     ap.add_argument("--cfg", type=float, default=2.0)
     ap.add_argument("--temp", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default=str(ROOT / "outputs" / "route2_sample.npz"))
+    ap.add_argument("--out", default=str(OUTPUTS / "route2_sample.npz"))
     a = ap.parse_args()
 
     g = InkGenerator(a.vae, a.dit)

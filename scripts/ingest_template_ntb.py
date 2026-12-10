@@ -13,12 +13,10 @@ take priority; any unfilled symbol falls back to the auto-curated card so partia
 import argparse
 from collections import defaultdict
 import json
-import sys
 from pathlib import Path
 from typing import Dict, List
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from notability_ai.paths import PENMARK
 
 from notability_ai.ntb_codec import read_ntb
 from notability_ai.renderer import stroke_bbox
@@ -144,9 +142,9 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ntb", help="Path to your filled Personal_Handwriting_Template_10x.ntb")
-    ap.add_argument("--spec", default=str(ROOT / "data" / "penmark_card" / "template_spec.json"))
-    ap.add_argument("--card", default=str(ROOT / "data" / "penmark_card" / "personal_card.json"))
-    ap.add_argument("--sheet", default=str(ROOT / "data" / "penmark_card" / "personal_card_sheet.png"))
+    ap.add_argument("--spec", default=str(PENMARK / "template_spec.json"))
+    ap.add_argument("--card", default=str(PENMARK / "personal_card.json"))
+    ap.add_argument("--sheet", default=str(PENMARK / "personal_card_sheet.png"))
     ap.add_argument("--merge", choices=["replace", "auto"], default="replace")
     ap.add_argument("--id-prefix", default="tpl", help="variant id prefix; distinct per template so ids never collide")
     args = ap.parse_args()

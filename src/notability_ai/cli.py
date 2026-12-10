@@ -16,16 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, List
 
-ROOT = Path(__file__).resolve().parents[2]
-PY = str(ROOT / ".venv" / "bin" / "python")
-MASTER_NOTE = "4c12ba7a-4427-422b-911c-75fd00df9805"
-DEFAULT_FOLDER = "Handwriting AI"
+from .paths import (CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS,
+                    notability_bin)
 
 
 def _emit(obj: Any) -> None:
@@ -33,8 +32,8 @@ def _emit(obj: Any) -> None:
 
 
 def _nb() -> str:
-    exe = shutil.which("notability") or str(Path.home() / ".cargo" / "bin" / "notability")
-    if not Path(exe).exists():
+    exe = notability_bin()
+    if exe is None:
         sys.exit("notability CLI not found (expected ~/.cargo/bin/notability)")
     return exe
 
@@ -63,7 +62,7 @@ def cmd_inspect(a) -> None:
     from .pdf_layout import detect_pdf_writable_regions
 
     name = Path(a.src).stem if Path(a.src).expanduser().exists() else a.src
-    out = Path(a.out or (ROOT / "outputs" / "_inspect" / name.replace("/", "_"))).resolve()
+    out = Path(a.out or (OUTPUTS / "_inspect" / name.replace("/", "_"))).resolve()
     out.mkdir(parents=True, exist_ok=True)
     res: dict = {"dir": str(out), "note_paths": "pngs/assets are relative to dir"}
     src = Path(a.src).expanduser()
@@ -118,7 +117,7 @@ def cmd_build(a) -> None:
 def cmd_try(a) -> None:
     from .flow import build
 
-    d = ROOT / "outputs" / "_try"
+    d = OUTPUTS / "_try"
     d.mkdir(parents=True, exist_ok=True)
     plan = {"title": "try", "out": "try.ntb", "compose": [{"images": []}], "fontsize": a.fs, "seed": a.seed,
             "layout": bool(a.layout),
@@ -170,19 +169,27 @@ def cmd_publish(a) -> None:
 
 # ---------------------------------------------------------------- misc
 def cmd_glyphs(a) -> None:
-    card = json.loads((ROOT / "data" / "penmark_card" / "personal_card.json").read_text(encoding="utf-8"))["symbols"]
+    card = json.loads(CARD.read_text(encoding="utf-8"))["symbols"]
     singles = sorted(k for k in card if len(k) == 1)
     _emit({"symbols": len(card), "chars": "".join(singles), "ligatures": sorted(k for k in card if len(k) > 1),
            "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)"})
 
 
+def _run_job(args: List[str]) -> tuple:
+    r = subprocess.run([PY, "-W", "ignore", *args], cwd=ROOT, capture_output=True, text=True)
+    return r, [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
+
+
 def cmd_verify(a) -> None:
-    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "layout_apply": ["tests/test_layout_apply.py"], "studio": ["tests/test_studio.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
-            "paper3": ["benchmarks/run_paper_3_pdf.py"]}
     res = {}
-    for k, cmd in jobs.items():
-        r = subprocess.run([PY, "-W", "ignore", *cmd], cwd=ROOT, capture_output=True, text=True)
-        lines = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
+    tests = {"tests": "tests/test_pipeline.py", "agent": "tests/test_agent.py", "layout_apply": "tests/test_layout_apply.py",
+             "studio": "tests/test_studio.py", "golden": "tests/test_golden.py"}
+    for k, f in tests.items():
+        r, lines = _run_job(["-m", "pytest", "-q", "-p", "no:cacheprovider", f])
+        key = next((ln for ln in reversed(lines) if re.search(r"\b\d+ (passed|failed|errors?)\b", ln)), lines[-1] if lines else "")
+        res[k] = {"ok": r.returncode == 0, "summary": key.strip()[:120]}
+    for k, script in {"boss100": "benchmarks/run_boss_100_pdf.py", "paper3": "benchmarks/run_paper_3_pdf.py"}.items():
+        r, lines = _run_job([script])
         key = next((ln for pat in ("SCOREBOARD", "PASSED", "DONE") for ln in lines if pat in ln), lines[-1] if lines else "")
         ok = r.returncode == 0 and ("SCOREBOARD" not in key or ("FALLBACK=0" in key and "ERROR=0" in key))
         res[k] = {"ok": ok, "summary": key.strip()[:120]}
@@ -224,25 +231,25 @@ def cmd_card_sync(a) -> None:
     Non-dry runs back the card up first (data/penmark_card/backups/)."""
     import time
 
-    exp = ROOT / "data" / "penmark_card" / "exports" / (a.note or MASTER_NOTE).replace("/", "_")
+    exp = PENMARK / "exports" / (a.note or MASTER_NOTE).replace("/", "_")
     exp.mkdir(parents=True, exist_ok=True)
     _nb_json("files", "export", a.note or MASTER_NOTE, "--to", "ntb", "--out", str(exp))
     ntb = max(exp.glob("*.ntb"), key=lambda p: p.stat().st_mtime)
-    card = ROOT / "data" / "penmark_card" / "personal_card.json"
-    sheet = ROOT / "data" / "penmark_card" / "personal_card_sheet.png"
+    card = CARD
+    sheet = CARD_SHEET
     backup = None
     if a.dry:
-        d = ROOT / "outputs" / "_card_dry"
+        d = OUTPUTS / "_card_dry"
         d.mkdir(parents=True, exist_ok=True)
         shutil.copy(card, d / "personal_card.json")
         card, sheet = d / "personal_card.json", d / "personal_card_sheet.png"
     else:
-        bdir = ROOT / "data" / "penmark_card" / "backups"
+        bdir = PENMARK / "backups"
         bdir.mkdir(parents=True, exist_ok=True)
         backup = bdir / f"personal_card.{time.strftime('%Y%m%d-%H%M%S')}.json"
         shutil.copy(card, backup)
-    spec = a.spec or str(ROOT / "data" / "penmark_card" / "master_spec.json")
-    r = subprocess.run([PY, "-W", "ignore", "scripts/ingest_template_ntb.py", str(ntb), "--spec", spec,
+    spec = a.spec or str(PENMARK / "master_spec.json")
+    r = subprocess.run([PY, "-W", "ignore", str(SCRIPTS / "ingest_template_ntb.py"), str(ntb), "--spec", spec,
                         "--card", str(card), "--sheet", str(sheet), "--merge", a.merge,
                         "--id-prefix", "tpl" if not a.note else "prac_" + "".join(c if c.isalnum() else "_" for c in a.note)],
                        cwd=ROOT, capture_output=True, text=True)

@@ -30,10 +30,9 @@ import fitz
 from .ntb_codec import write_ntb
 from .pdf_layout import shift_stroke_xy
 from .renderer import render_ntb_page_hq
+from .paths import CARD
 from .route1_bank import LosslessPersonalBank
 
-ROOT = Path(__file__).resolve().parents[2]
-CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
 W, H = 612.0, 792.0
 BLANK_REGION = [62.0, 58.0, W - 50.0, H - 48.0]
 SHRINK_WARN = 0.92

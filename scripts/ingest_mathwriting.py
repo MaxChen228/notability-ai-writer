@@ -17,7 +17,7 @@ from typing import List, Tuple
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
+from notability_ai.paths import DATA
 
 
 def resample_stroke(pts: np.ndarray, step_norm: float = 0.18) -> np.ndarray:
@@ -93,8 +93,8 @@ def parse_inkml_bytes(raw: bytes, step_norm: float = 0.18) -> Tuple[str, np.ndar
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tgz", default=str(ROOT / "data" / "pretrain" / "mathwriting-2024.tgz"))
-    ap.add_argument("--out-dir", default=str(ROOT / "data" / "pretrain"))
+    ap.add_argument("--tgz", default=str(DATA / "pretrain" / "mathwriting-2024.tgz"))
+    ap.add_argument("--out-dir", default=str(DATA / "pretrain"))
     ap.add_argument("--max-samples", type=int, default=80000, help="Max human-written samples to store")
     ap.add_argument("--max-len", type=int, default=550)
     ap.add_argument("--delete-tgz", action="store_true", help="Remove .tgz after successful conversion to save 3.1GB")

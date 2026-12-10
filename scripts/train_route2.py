@@ -8,15 +8,13 @@ writes models/route2/{ckpt.pt,vocab.json,log.jsonl}. Re-run to resume from ckpt.
 import argparse
 import json
 import random
-import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from notability_ai.paths import DATA, MODELS
 from notability_ai.route2_model import (CharVocab, InkTransformer, LineDataset, collate, loss_fn)  # noqa: E402
 
 
@@ -53,7 +51,7 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--max-len", type=int, default=900)
     ap.add_argument("--d", type=int, default=256)
-    ap.add_argument("--out", type=str, default=str(ROOT / "models" / "route2"))
+    ap.add_argument("--out", type=str, default=str(MODELS / "route2"))
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--time-budget-min", type=float, default=0, help="stop after N minutes (0 = no limit)")
     args = ap.parse_args()
@@ -63,8 +61,8 @@ def main():
     dev = pick_device()
     print("device", dev, flush=True)
 
-    rows = load_rows(ROOT / "data/route2_seq/lines_labeled.jsonl")
-    npz = np.load(ROOT / "data/route2_seq/trajectories_6d.npz")
+    rows = load_rows(DATA / "route2_seq" / "lines_labeled.jsonl")
+    npz = np.load(DATA / "route2_seq" / "trajectories_6d.npz")
     notes = sorted({r["note"] for r in rows})
     rng = random.Random(7)
     rng.shuffle(notes)

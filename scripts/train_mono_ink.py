@@ -10,7 +10,6 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import argparse
 import json
 import random
-import sys
 import time
 import zlib
 from pathlib import Path
@@ -19,9 +18,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import DATA, MODELS
 
 from notability_ai.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
 from notability_ai.mono_ink import MonoInkMDN  # noqa: E402
@@ -95,7 +92,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=["personal", "pretrain", "finetune"], default="personal")
     ap.add_argument("--init", type=str, default="", help="Pretrained checkpoint path for --stage finetune")
-    ap.add_argument("--out", default=str(ROOT / "models" / "mono_ink"))
+    ap.add_argument("--out", default=str(MODELS / "mono_ink"))
     ap.add_argument("--max-len", type=int, default=550)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -111,10 +108,10 @@ def main():
     print(f"stage={args.stage} device={dev}", flush=True)
 
     # Always load personal En+Math corpus (for tokenizer coverage, val, and fine-tuning)
-    npz_me = np.load(ROOT / "data/route2_seq/trajectories_6d.npz")
+    npz_me = np.load(DATA / "route2_seq" / "trajectories_6d.npz")
     keys_me = set(npz_me.keys())
     me_rows = {}
-    for line in open(ROOT / "data/route2_seq/lines_labeled.jsonl", encoding="utf-8"):
+    for line in open(DATA / "route2_seq" / "lines_labeled.jsonl", encoding="utf-8"):
         if not line.strip():
             continue
         r = json.loads(line)
@@ -127,8 +124,8 @@ def main():
     data = {r["id"]: clip_seq6(npz_me[r["id"]]) for r in me_list}
 
     if args.stage == "pretrain":
-        mw_man = ROOT / "data/pretrain/mathwriting_human.jsonl"
-        mw_npz = np.load(ROOT / "data/pretrain/mathwriting_human.npz")
+        mw_man = DATA / "pretrain" / "mathwriting_human.jsonl"
+        mw_npz = np.load(DATA / "pretrain" / "mathwriting_human.npz")
         mw_tr = []
         for line in open(mw_man, encoding="utf-8"):
             r = json.loads(line)

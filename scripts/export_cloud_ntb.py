@@ -17,12 +17,12 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-NB_BIN = "/Users/chenliangyu/.cargo/bin/notability"
+from notability_ai.paths import DATA, ROOT, notability_bin
+
 EXCLUDE_SUBSTRINGS = ("Lossless Bezier", "Auto-Solved PoC", "Personal Handwriting", "Roundtrip Test")
 
 
-def export_one(yr: int, note: dict, out_root: Path, delay: float) -> dict:
+def export_one(nb_bin: str, yr: int, note: dict, out_root: Path, delay: float) -> dict:
     nid = note["id"]
     title = note.get("title", "")
     folder = note.get("folder") or "Unfiled"
@@ -35,7 +35,7 @@ def export_one(yr: int, note: dict, out_root: Path, delay: float) -> dict:
     t0 = time.time()
     try:
         proc = subprocess.run(
-            [NB_BIN, "files", "export", nid, "--to", "ntb", "--out", str(note_dir)],
+            [nb_bin, "files", "export", nid, "--to", "ntb", "--out", str(note_dir)],
             capture_output=True, text=True, timeout=120,
         )
         ntbs = list(note_dir.glob("*.ntb"))
@@ -69,11 +69,15 @@ def main():
     ap.add_argument("--auto-ingest", action="store_true", help="Run unified Route 1 & Route 2 ingestion after export")
     args = ap.parse_args()
 
-    master_dir = ROOT / "data" / "master"
+    nb_bin = notability_bin()
+    if nb_bin is None:
+        sys.exit("notability CLI not found: install Zpankz/notability-cli (cargo) or put it on PATH")
+
+    master_dir = DATA / "master"
     master_dir.mkdir(parents=True, exist_ok=True)
     catalog_path = master_dir / "cloud_notes.json"
     if args.refresh_catalog or not catalog_path.exists():
-        raw = subprocess.check_output([NB_BIN, "notes", "list", "--limit", "0", "--format", "json"])
+        raw = subprocess.check_output([nb_bin, "notes", "list", "--limit", "0", "--format", "json"])
         catalog_path.write_bytes(raw)
 
     notes = json.loads(catalog_path.read_text(encoding="utf-8")).get("items", [])
@@ -98,7 +102,7 @@ def main():
     if args.max_notes > 0:
         selected = selected[: args.max_notes]
 
-    out_root = ROOT / "data" / "cloud_ntb"
+    out_root = DATA / "cloud_ntb"
     out_root.mkdir(parents=True, exist_ok=True)
     log_path = master_dir / "cloud_export_log.jsonl"
 
@@ -108,7 +112,7 @@ def main():
 
     with open(log_path, "a", encoding="utf-8") as logf:
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-            futs = [ex.submit(export_one, yr, n, out_root, args.delay) for _, yr, n in selected]
+            futs = [ex.submit(export_one, nb_bin, yr, n, out_root, args.delay) for _, yr, n in selected]
             for fut in as_completed(futs):
                 rec = fut.result()
                 with lock:
@@ -130,10 +134,9 @@ def main():
     print(f"EXPORT COMPLETE: ok={ok}, skipped={skipped}, failed={failed}", flush=True)
 
     if args.auto_ingest:
-        sys.path.insert(0, str(ROOT / "src"))
         from notability_ai.ingest import ingest_ntb_directory
         print("Running unified Route 1 + Route 2 ingestion on data/cloud_ntb ...", flush=True)
-        summary = ingest_ntb_directory(str(out_root), str(ROOT / "data"), render_sample_line_crops=200)
+        summary = ingest_ntb_directory(str(out_root), str(DATA), render_sample_line_crops=200)
         print("INGEST SUMMARY:", json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 

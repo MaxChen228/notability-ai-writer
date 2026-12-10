@@ -1,12 +1,10 @@
 """layout_apply geometry: script siblings must not push each other (review finding), tail moves once per cluster."""
 import random
-import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+import pytest
 
 from notability_ai.layout_apply import _Line, apply
+from notability_ai.paths import CARD
 from notability_ai.route1_bank import LosslessPersonalBank
 from notability_ai.tex_box_engine import layout_latex_line_texbox
 
@@ -22,7 +20,9 @@ class StubBank:
 
 
 def _render(tex):
-    bank = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=0)
+    if not CARD.exists():
+        pytest.skip(f"personal card missing: {CARD}")
+    bank = LosslessPersonalBank(str(CARD), seed=0)
     sts, _, _ = layout_latex_line_texbox(tex, 0.0, 0.0, bank, random.Random(3), fontsize=13.0, max_width=1e9)
     return sts
 
@@ -73,10 +73,3 @@ def test_join_rate_scales_word_gaps():
 def test_variability_mixes_in_samples():
     assert abs(_word_shift(GapBank(sample=3.0, variability=0.5)) - 2.0) < 0.02  # 1 + 0.5 * (3 - 1)
     assert abs(_word_shift(GapBank(sample=3.0, variability=0.0)) - 1.0) < 0.02
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ALL LAYOUT_APPLY TESTS PASSED!")

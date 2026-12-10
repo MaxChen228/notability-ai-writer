@@ -12,13 +12,11 @@ Covers 106 core symbols (a-z, A-Z, 0-9, math operators, Greek) + 14 high-frequen
 """
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import fitz  # PyMuPDF
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from notability_ai.paths import OUTPUTS, PENMARK
 
 from notability_ai.ntb_codec import write_ntb
 
@@ -215,9 +213,9 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--copies", type=int, default=10)
-    ap.add_argument("--out-pdf", default=str(ROOT / "outputs" / "Personal_Handwriting_Template_10x.pdf"))
-    ap.add_argument("--out-ntb", default=str(ROOT / "outputs" / "Personal_Handwriting_Template_10x.ntb"))
-    ap.add_argument("--out-spec", default=str(ROOT / "data" / "penmark_card" / "template_spec.json"))
+    ap.add_argument("--out-pdf", default=str(OUTPUTS / "Personal_Handwriting_Template_10x.pdf"))
+    ap.add_argument("--out-ntb", default=str(OUTPUTS / "Personal_Handwriting_Template_10x.ntb"))
+    ap.add_argument("--out-spec", default=str(PENMARK / "template_spec.json"))
     args = ap.parse_args()
     build_template(Path(args.out_pdf), Path(args.out_ntb), Path(args.out_spec), copies=args.copies)
 

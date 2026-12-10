@@ -1,22 +1,19 @@
 """End-to-end verification tests for notability-ai-writer (Codec, Layout, Route 1, Route 2)."""
 import math
-import os
-import sys
-import tempfile
-from pathlib import Path
 
-import numpy as np
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+import pytest
 
 from notability_ai.ntb_codec import fit_schneider_bezier, read_ntb, write_ntb
+from notability_ai.paths import DATA, FIXTURES
 from notability_ai.pdf_layout import detect_pdf_writable_regions
 from notability_ai.route2_trajectories import (
     sequence_6d_to_notability_strokes,
     strokes_to_6d_sequence,
     to_diffink_5d,
 )
+
+RAW_NTB = DATA / "raw_ntb"
+LAPLACE_PDF = FIXTURES / "laplace_worksheet.pdf"
 
 
 def test_schneider_bezier_fidelity():
@@ -27,47 +24,44 @@ def test_schneider_bezier_fidelity():
     assert 2 <= len(cmds) <= 14, f"Expected compact Bezier count, got {len(cmds)}"
 
 
-def test_ntb_roundtrip_and_route2_6d_fidelity():
-    sample_ntbs = list((ROOT / "data" / "raw_ntb").rglob("*.ntb"))
-    assert sample_ntbs, "No .ntb files found in data/raw_ntb"
-    # Pick a real note with strokes
-    real_strokes = []
-    for p in sample_ntbs:
-        r = read_ntb(str(p))
-        if len(r["live_strokes"]) >= 15:
-            real_strokes = r["live_strokes"][:15]
-            break
-    assert len(real_strokes) >= 10
+def _real_strokes():
+    ntbs = sorted(RAW_NTB.rglob("*.ntb")) if RAW_NTB.is_dir() else []
+    if not ntbs:
+        pytest.skip(f"no .ntb corpus under {RAW_NTB}")
+    for p in ntbs:
+        strokes = read_ntb(str(p))["live_strokes"]
+        if len(strokes) >= 15:
+            return strokes[:15]
+    raise AssertionError("no .ntb under data/raw_ntb has >= 15 strokes")
 
-    # Round-trip through Route 2 6D trajectory -> Savitzky-Golay -> Schneider Bezier -> .ntb!
+
+def _route2_rebuilt():
+    # Route 2 round trip: 6D trajectory -> 5D (DiffInk) -> back to Notability strokes.
+    real_strokes = _real_strokes()
     seq_6d, meta = strokes_to_6d_sequence(real_strokes, step_pt=2.0)
     assert seq_6d.ndim == 2 and seq_6d.shape[1] == 6 and len(seq_6d) > 20
-    seq_5d = to_diffink_5d(seq_6d)
-    assert seq_5d.shape == (len(seq_6d), 5)
-
-    rebuilt = sequence_6d_to_notability_strokes(
+    assert to_diffink_5d(seq_6d).shape == (len(seq_6d), 5)
+    return sequence_6d_to_notability_strokes(
         seq_6d, meta["origin_x"], meta["origin_y"], meta["scale_y"], page_idx=0
     )
-    assert len(rebuilt) >= 8
-
-    # Write a valid spec-compliant .ntb with a real PDF and read back!
-    pdf_path = "/Users/chenliangyu/Downloads/2-3A Laplace transform.pdf"
-    if os.path.exists(pdf_path):
-        with tempfile.TemporaryDirectory() as td:
-            out_ntb = os.path.join(td, "test_route2.ntb")
-            info = write_ntb(out_ntb, pdf_path, "Route2 Roundtrip Test", rebuilt)
-            rb = read_ntb(out_ntb)
-            assert set(["version", "noteBundle", "manifest.json", "thumbnail.png"]).issubset(set(rb["zip_entries"]))
-            assert rb["assets"] == [info["pdf_sha512"]]
-            assert len(rb["live_strokes"]) == info["num_strokes"]
-
-        regions = detect_pdf_writable_regions(pdf_path)
-        assert len(regions) == 4
-        assert set(["Name", "ID", "Department"]).issubset(set(regions[0]["inline_blanks"].keys()))
-        assert len(regions[0]["zones"]) == 2
 
 
-if __name__ == "__main__":
-    test_schneider_bezier_fidelity()
-    test_ntb_roundtrip_and_route2_6d_fidelity()
-    print("ALL PIPELINE TESTS PASSED!")
+def test_route2_6d_fidelity():
+    assert len(_route2_rebuilt()) >= 8
+
+
+def test_ntb_write_read_and_worksheet_regions(tmp_path):
+    if not LAPLACE_PDF.exists():
+        pytest.skip(f"fixture missing (gitignored): {LAPLACE_PDF}")
+    rebuilt = _route2_rebuilt()
+    out_ntb = tmp_path / "test_route2.ntb"
+    info = write_ntb(str(out_ntb), str(LAPLACE_PDF), "Route2 Roundtrip Test", rebuilt)
+    rb = read_ntb(str(out_ntb))
+    assert set(["version", "noteBundle", "manifest.json", "thumbnail.png"]).issubset(set(rb["zip_entries"]))
+    assert rb["assets"] == [info["pdf_sha512"]]
+    assert len(rb["live_strokes"]) == info["num_strokes"]
+
+    regions = detect_pdf_writable_regions(str(LAPLACE_PDF))
+    assert len(regions) == 4
+    assert set(["Name", "ID", "Department"]).issubset(set(regions[0]["inline_blanks"].keys()))
+    assert len(regions[0]["zones"]) == 2

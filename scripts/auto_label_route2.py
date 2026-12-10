@@ -28,7 +28,7 @@ from typing import List, Tuple
 import numpy as np
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
+from notability_ai.paths import DATA
 
 
 def load_env_key(env_file: str, key_names: Tuple[str, ...]) -> str:
@@ -247,7 +247,7 @@ def main():
         client = genai.Client(api_key=load_gemini_key())
     elif args.backend == "openai":
         openai_key = load_openai_key()
-    seq_dir = ROOT / "data" / "route2_seq"
+    seq_dir = DATA / "route2_seq"
     manifest_path = seq_dir / "lines_manifest.jsonl"
     npz = np.load(seq_dir / "trajectories_6d.npz")
     out_path = seq_dir / "lines_labeled.jsonl"

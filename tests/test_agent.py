@@ -1,11 +1,5 @@
 """Agent core tests: registry validation/gating, memory persistence, loop control flow (scripted model, no network)."""
 import json
-import sys
-import tempfile
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
 
 from notability_ai.agent import Agent, AssistantTurn, MemoryStore, ScriptedModel, ToolCall, ToolRegistry, params
 from notability_ai.agent.tools import validate
@@ -74,30 +68,28 @@ def test_registry_errors_are_results_not_exceptions():
     assert r.ok and r.data is None  # required null reaches the handler
 
 
-def test_memory_persists_and_renders():
-    with tempfile.TemporaryDirectory() as td:
-        p = Path(td) / "m.json"
-        m = MemoryStore(p)
-        assert m.render() == "(nothing remembered yet)"
-        assert m.remember("default_fontsize", 12, "user said")["replaced"] is False
-        assert m.remember("default_fontsize", 13)["previous"] == 12
-        m.remember("folder", "HW")
-        m2 = MemoryStore(p)
-        assert m2.get("default_fontsize") == 13
-        assert m2.render().splitlines()[0].startswith("- default_fontsize: 13")
-        assert m2.forget("folder")["removed"] and not MemoryStore(p).forget("folder")["removed"]
+def test_memory_persists_and_renders(tmp_path):
+    p = tmp_path / "m.json"
+    m = MemoryStore(p)
+    assert m.render() == "(nothing remembered yet)"
+    assert m.remember("default_fontsize", 12, "user said")["replaced"] is False
+    assert m.remember("default_fontsize", 13)["previous"] == 12
+    m.remember("folder", "HW")
+    m2 = MemoryStore(p)
+    assert m2.get("default_fontsize") == 13
+    assert m2.render().splitlines()[0].startswith("- default_fontsize: 13")
+    assert m2.forget("folder")["removed"] and not MemoryStore(p).forget("folder")["removed"]
 
 
-def test_loop_runs_tools_then_answers():
+def test_loop_runs_tools_then_answers(tmp_path):
     log = []
     model = ScriptedModel([
         AssistantTurn("adding", [_call("add", {"a": 1, "b": 2}, "c1"), _call("explode", {}, "c2")]),
         AssistantTurn("the sum is 3"),
     ])
-    with tempfile.TemporaryDirectory() as td:
-        mem = MemoryStore(Path(td) / "m.json")
-        mem.remember("likes", "boxed answers")
-        res = Agent(model, _registry(log), "INSTR", memory=mem).run("add 1 and 2")
+    mem = MemoryStore(tmp_path / "m.json")
+    mem.remember("likes", "boxed answers")
+    res = Agent(model, _registry(log), "INSTR", memory=mem).run("add 1 and 2")
     assert res.status == "done" and res.answer == "the sum is 3" and res.steps == 2
     assert [(c["name"], c["ok"]) for c in res.calls] == [("add", True), ("explode", False)]
     second = model.seen[1]
@@ -164,49 +156,40 @@ def test_tool_images():
     assert parts[1]["image_url"].startswith("data:image/png")
 
 
-def test_trace_written():
+def test_trace_written(tmp_path):
     from notability_ai.agent.trace import Trace
 
-    with tempfile.TemporaryDirectory() as td:
-        tp = Path(td) / "t.jsonl"
-        model = ScriptedModel([AssistantTurn("", [_call("add", {"a": 1, "b": 1})]), AssistantTurn("2")])
-        Agent(model, _registry([]), "I", trace=Trace(tp)).run("t")
-        kinds = [json.loads(l)["kind"] for l in tp.read_text().splitlines()]
+    tp = tmp_path / "t.jsonl"
+    model = ScriptedModel([AssistantTurn("", [_call("add", {"a": 1, "b": 1})]), AssistantTurn("2")])
+    Agent(model, _registry([]), "I", trace=Trace(tp)).run("t")
+    kinds = [json.loads(l)["kind"] for l in tp.read_text().splitlines()]
     assert kinds == ["start", "model_call", "turn", "tool", "model_call", "turn", "end"]
 
 
-def test_handwriting_tools_offline():
+def test_handwriting_tools_offline(tmp_path):
     """Domain registry builds; workspace-only tools work without the engine or network."""
     from notability_ai.agent.handwriting import build_tools
 
-    with tempfile.TemporaryDirectory() as td:
-        mem = MemoryStore(Path(td) / "m.json")
-        mem.remember("plan.fontsize", 12)
-        reg = build_tools(Path(td) / "ws", mem)
-        assert {"capabilities", "inspect_source", "preview", "save_plan", "build", "publish", "sync_template",
-                "adapt_layout", "style_status", "remember", "forget", "audit_card", "make_practice_sheet",
-                "publish_practice_sheet", "ingest_practice"} <= set(reg.tools)
-        assert reg.tools["sync_template"].needs_confirm({"dry": False}) and not reg.tools["sync_template"].needs_confirm({})
-        assert reg.tools["publish"].confirm and not reg.tools["build"].confirm
-        plan = {"title": "T", "src_pdf": None, "flows": [{"page": 0, "label": None, "region": [62, 40, 562, 760], "lines": ["x=1"]}]}
-        r = reg.call("save_plan", json.dumps({"name": "hw", "plan": plan}))
-        assert r.ok, r.data
-        saved = json.loads((Path(td) / "ws" / "hw.json").read_text())
-        assert saved["fontsize"] == 12 and saved["out"] == "hw.ntb"
-        assert saved["compose"] == [{"images": []}] and "src_pdf" not in saved  # blank page default, nulls dropped
-        assert "label" not in saved["flows"][0]  # nested nulls dropped too
-        ws = Path(td) / "ws"
-        (ws / "hw.ntb").write_bytes(b"x")
-        import os, time as _t
-        os.utime(ws / "hw.ntb", (_t.time() - 60, _t.time() - 60))  # plan newer than the build
-        r = reg.call("publish", '{"name": "hw"}', confirm=lambda *a: True)
-        assert not r.ok and "changed after the last build" in r.data
-        assert not reg.call("save_plan", json.dumps({"name": "../x", "plan": plan})).ok
-        assert not reg.call("build", '{"name": "missing"}').ok
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ALL AGENT TESTS PASSED!")
+    mem = MemoryStore(tmp_path / "m.json")
+    mem.remember("plan.fontsize", 12)
+    reg = build_tools(tmp_path / "ws", mem)
+    assert {"capabilities", "inspect_source", "preview", "save_plan", "build", "publish", "sync_template",
+            "adapt_layout", "style_status", "remember", "forget", "audit_card", "make_practice_sheet",
+            "publish_practice_sheet", "ingest_practice"} <= set(reg.tools)
+    assert reg.tools["sync_template"].needs_confirm({"dry": False}) and not reg.tools["sync_template"].needs_confirm({})
+    assert reg.tools["publish"].confirm and not reg.tools["build"].confirm
+    plan = {"title": "T", "src_pdf": None, "flows": [{"page": 0, "label": None, "region": [62, 40, 562, 760], "lines": ["x=1"]}]}
+    r = reg.call("save_plan", json.dumps({"name": "hw", "plan": plan}))
+    assert r.ok, r.data
+    saved = json.loads((tmp_path / "ws" / "hw.json").read_text())
+    assert saved["fontsize"] == 12 and saved["out"] == "hw.ntb"
+    assert saved["compose"] == [{"images": []}] and "src_pdf" not in saved  # blank page default, nulls dropped
+    assert "label" not in saved["flows"][0]  # nested nulls dropped too
+    ws = tmp_path / "ws"
+    (ws / "hw.ntb").write_bytes(b"x")
+    import os, time as _t
+    os.utime(ws / "hw.ntb", (_t.time() - 60, _t.time() - 60))  # plan newer than the build
+    r = reg.call("publish", '{"name": "hw"}', confirm=lambda *a: True)
+    assert not r.ok and "changed after the last build" in r.data
+    assert not reg.call("save_plan", json.dumps({"name": "../x", "plan": plan})).ok
+    assert not reg.call("build", '{"name": "missing"}').ok

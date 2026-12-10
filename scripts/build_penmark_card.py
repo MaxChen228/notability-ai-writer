@@ -22,7 +22,6 @@ import io
 import json
 import os
 import random
-import re
 import time
 import urllib.request
 from pathlib import Path
@@ -30,7 +29,7 @@ from typing import Dict, List, Tuple
 
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
+from notability_ai.paths import DATA, PENMARK
 
 CORE_SYMBOLS = (
     list("abcdefghijklmnopqrstuvwxyz")
@@ -162,7 +161,7 @@ def targeted_mine_scarce(api_key: str, model: str, bank_path: Path, scarce: List
     print(f"Phase 1: Targeted mining for {len(scarce)} scarce symbols: {scarce}", flush=True)
     # Find (note, page) pairs in lines_labeled.jsonl that contain any scarce symbol!
     target_pages = set()
-    lines_p = ROOT / "data" / "route2_seq" / "lines_labeled.jsonl"
+    lines_p = DATA / "route2_seq" / "lines_labeled.jsonl"
     if lines_p.exists():
         for l in open(lines_p, encoding="utf-8"):
             if not l.strip():
@@ -185,7 +184,7 @@ def targeted_mine_scarce(api_key: str, model: str, bank_path: Path, scarce: List
                 done_ids.add(json.loads(l)["id"])
 
     pool = []
-    cand_path = ROOT / "data" / "route1_bank" / "glyph_candidates.jsonl"
+    cand_path = DATA / "route1_bank" / "glyph_candidates.jsonl"
     with open(cand_path, encoding="utf-8") as f:
         for l in f:
             rec = json.loads(l)
@@ -297,8 +296,8 @@ def main():
     args = ap.parse_args()
 
     api_key = load_openai_key()
-    bank_path = ROOT / "data" / "route1_bank" / "personal_bank_labeled.jsonl"
-    out_dir = ROOT / "data" / "penmark_card"
+    bank_path = DATA / "route1_bank" / "personal_bank_labeled.jsonl"
+    out_dir = PENMARK
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Check current counts

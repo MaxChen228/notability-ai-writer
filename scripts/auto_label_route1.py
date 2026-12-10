@@ -11,20 +11,18 @@ Ready for zero-GPU, pixel-exact, size-matched Route 1 synthesis!
 import argparse
 import io
 import json
-import math
 import os
 import random
 import re
-import sys
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 from PIL import Image, ImageDraw
 from google import genai
 from google.genai import types
 
-ROOT = Path(__file__).resolve().parents[1]
+from notability_ai.paths import DATA
 
 
 def load_gemini_key() -> str:
@@ -177,8 +175,8 @@ def main():
     api_key = load_gemini_key()
     client = genai.Client(api_key=api_key)
 
-    cand_path = ROOT / "data" / "route1_bank" / "glyph_candidates.jsonl"
-    out_path = ROOT / "data" / "route1_bank" / "personal_bank_labeled.jsonl"
+    cand_path = DATA / "route1_bank" / "glyph_candidates.jsonl"
+    out_path = DATA / "route1_bank" / "personal_bank_labeled.jsonl"
 
     # Load already-labeled IDs for resumability
     done_ids = set()

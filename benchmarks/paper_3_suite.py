@@ -7,7 +7,7 @@ Covers 3 distinct disciplines:
   3. Pure Mathematics & Stochastic Analysis: Ito Calculus, Fokker-Planck Duality & Spectral Entropy Decay
 """
 
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 PAPERS: List[Dict[str, object]] = [
     # =========================================================================

@@ -25,10 +25,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from ..paths import EVALS
 from .handwriting import RUNS_DIR, make_agent
 
-ROOT = Path(__file__).resolve().parents[3]
-TASKS = ROOT / "evals" / "tasks.json"
+TASKS = EVALS / "tasks.json"
 
 
 def load_tasks(path: Path = TASKS, only: Optional[List[str]] = None) -> List[dict]:

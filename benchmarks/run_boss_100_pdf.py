@@ -23,12 +23,11 @@ from typing import Any, Dict, List
 
 import fitz
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+from notability_ai.paths import CARD, OUTPUTS, ROOT
 
-from benchmarks.boss_100_suite import BOSS_100
-from notability_ai.pdf_layout import shift_stroke_xy
+sys.path.insert(0, str(ROOT))  # the benchmarks package lives at the repo root
+
+from benchmarks.boss_100_suite import BOSS_100  # noqa: E402
 from notability_ai.route1_bank import LosslessPersonalBank, SYMBOL_NAME_MAP
 from notability_ai.tex_box_engine import layout_latex_line_texbox
 
@@ -212,8 +211,8 @@ def _draw_strokes_vector_pdf(page: fitz.Page, strokes: List[Dict[str, Any]], ink
 
 def main():
     t0 = time.time()
-    out_pdf = ROOT / "outputs" / "Boss_100_Benchmark.pdf"
-    out_json = ROOT / "outputs" / "Boss_100_Diagnostics.json"
+    out_pdf = OUTPUTS / "Boss_100_Benchmark.pdf"
+    out_json = OUTPUTS / "Boss_100_Diagnostics.json"
 
     with tempfile.TemporaryDirectory(prefix="boss100_tex_") as tmpdir:
         print("Compiling 100 standard paper LaTeX references via pdflatex...")
@@ -222,7 +221,7 @@ def main():
         assert len(ref_doc) == len(BOSS_100), f"Expected {len(BOSS_100)} ref pages, got {len(ref_doc)}"
         print(f"  pdflatex compiled {len(ref_doc)} vector pages in {time.time() - t0:.2f}s!")
 
-        bank = InstrumentedBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=20261209)
+        bank = InstrumentedBank(str(CARD), seed=20261209)
         rng = random.Random(20261209)
 
         PAGE_W, PAGE_H = 792.0, 612.0  # Landscape US Letter

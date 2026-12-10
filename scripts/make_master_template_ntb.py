@@ -11,13 +11,9 @@ Consolidates EVERYTHING into ONE editable Notability `.ntb` notebook (14 pages):
     (`th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng ing the and ion for mod`).
 """
 import json
-import sys
-from pathlib import Path
 from typing import Any, Dict, List
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import OUTPUTS, PENMARK
 
 import make_template_ntb as mt
 from make_stem_extension_ntb import EXT_SUBLABELS, EXT_SYMBOLS
@@ -100,15 +96,15 @@ def main():
     mt.SYMBOLS_ORDERED = master_symbols
     mt.SYMBOL_SUBLABELS.update(EXTRA_SUBLABELS)
 
-    out_pdf = ROOT / "outputs" / "Personal_Handwriting_Master_10x.pdf"
-    out_ntb = ROOT / "outputs" / "Personal_Handwriting_Master_10x.ntb"
-    out_spec = ROOT / "data" / "penmark_card" / "master_spec.json"
+    out_pdf = OUTPUTS / "Personal_Handwriting_Master_10x.pdf"
+    out_ntb = OUTPUTS / "Personal_Handwriting_Master_10x.ntb"
+    out_spec = PENMARK / "master_spec.json"
 
     # Build the 14-page blank PDF + master_spec.json
     mt.build_template(out_pdf, out_ntb, out_spec, copies=10)
 
     # Pre-populate Pages 1-10 with the user's existing 1,500 lossless Apple Pencil variants!
-    card = json.loads((ROOT / "data" / "penmark_card" / "personal_card.json").read_text(encoding="utf-8"))
+    card = json.loads((PENMARK / "personal_card.json").read_text(encoding="utf-8"))
     spec = json.loads(out_spec.read_text(encoding="utf-8"))
     prefilled_strokes: List[Dict[str, Any]] = []
     prefilled_cells = 0

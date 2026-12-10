@@ -20,9 +20,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "third_party" / "DiffInk"))
-sys.path.insert(0, str(ROOT / "src"))
+from notability_ai.paths import DATA, DIFFINK, MODELS
+sys.path.insert(0, str(DIFFINK))
 
 from model.vae import VAE  # noqa: E402
 from model.gmm import get_mixture_coef_max, get_loss  # noqa: E402
@@ -51,10 +50,10 @@ def seq5(seq6: np.ndarray) -> np.ndarray:
 
 
 def load_corpus(max_len, min_len):
-    npz = np.load(ROOT / "data/route2_seq/trajectories_6d.npz")
+    npz = np.load(DATA / "route2_seq" / "trajectories_6d.npz")
     keys = set(npz.keys())
     rows = {}
-    for line in open(ROOT / "data/route2_seq/lines_labeled.jsonl", encoding="utf-8"):
+    for line in open(DATA / "route2_seq" / "lines_labeled.jsonl", encoding="utf-8"):
         if line.strip():
             r = json.loads(line)
             if r.get("label") and r.get("kind") != "junk" and r["id"] in keys and min_len <= r["seq_len"] <= max_len:
@@ -104,7 +103,7 @@ def main():
     ap.add_argument("--min-len", type=int, default=48)
     ap.add_argument("--max-steps", type=int, default=0)
     ap.add_argument("--time-budget-min", type=float, default=0)
-    ap.add_argument("--out", type=str, default=str(ROOT / "models" / "inkvae"))
+    ap.add_argument("--out", type=str, default=str(MODELS / "inkvae"))
     ap.add_argument("--w-ctc", type=float, default=1.0)
     ap.add_argument("--w-style", type=float, default=0.1)
     args = ap.parse_args()

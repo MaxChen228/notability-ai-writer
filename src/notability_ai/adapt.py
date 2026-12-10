@@ -15,8 +15,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import importlib.util
 import random
-import sys
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -24,11 +24,11 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[2]
-CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
-FITS = ROOT / "data" / "layout_fit" / "fits.jsonl"
-BANK = ROOT / "data" / "layout_fit" / "layout_bank.json"
-PRACTICE = ROOT / "data" / "practice"
+from .paths import CARD, DATA, LAYOUT_BANK, LAYOUT_FIT, SCRIPTS
+
+FITS = LAYOUT_FIT / "fits.jsonl"
+BANK = LAYOUT_BANK
+PRACTICE = DATA / "practice"
 FULL_ROW = 10
 MIN_OK_UNITS = 15
 MAX_PRACTICE = 30  # two template pages
@@ -119,8 +119,10 @@ def make_practice_sheet(symbols: List[str], name: str, copies: int = FULL_ROW) -
         raise ValueError("name: letters, digits, - and _ only")
     d = PRACTICE / name
     d.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import make_template_ntb as mt  # the master template's cell geometry; spec format the ingester reads
+    # The master template's cell geometry and spec format (the ingester reads it); loaded by path, no sys.path edits.
+    spec_mod = importlib.util.spec_from_file_location("make_template_ntb", SCRIPTS / "make_template_ntb.py")
+    mt = importlib.util.module_from_spec(spec_mod)
+    spec_mod.loader.exec_module(mt)
 
     saved = mt.SYMBOLS_ORDERED
     ntb, pdf, spec = d / f"Practice-{name}.ntb", d / f"Practice-{name}.pdf", d / "spec.json"

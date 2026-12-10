@@ -29,11 +29,11 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
+from .paths import LAYOUT_BANK, LAYOUT_FIT, OUTPUTS
 from .route1_bank import IDEAL_HEIGHT_RATIO, TALL_OPS, _classify_symbol
 
-ROOT = Path(__file__).resolve().parents[2]
-FITS = ROOT / "data" / "layout_fit" / "fits.jsonl"
-BANK = ROOT / "data" / "layout_fit" / "layout_bank.json"
+FITS = LAYOUT_FIT / "fits.jsonl"
+BANK = LAYOUT_BANK
 K = 10.0               # shrinkage strength (pseudo-count of the parent level)
 MAX_SAMPLES = 256
 MIN_XH_UNITS = 3       # letters/digits needed to estimate a line's x-height
@@ -444,7 +444,7 @@ def build_all(fits: Path = FITS) -> Dict:
     path = bank.save()
     n_smp = {q: next((e["n"] for k, e in t.items() if k.endswith("*")), 0)
              for q, t in bank.data.items() if q in QUANTITIES}
-    chart = plot_report(bank, ROOT / "outputs" / "layout_qa" / "engine_vs_user.png")
+    chart = plot_report(bank, OUTPUTS / "layout_qa" / "engine_vs_user.png")
     return {"bank": str(path), "chart": str(chart), "samples": n_smp, "heldout": validate(recs),
             "loso_size": leave_one_symbol_out(recs), "engine_vs_user": discrepancies(bank)}
 

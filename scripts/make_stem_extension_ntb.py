@@ -7,11 +7,8 @@ math/physics/logic/set operators (× ≈ ≡ ∝ ∈ ∉ ⊂ ∪ ∩ ∀ ∃ ⊥
 with the exact same 4-line Example guide column! Filling takes ~4 minutes and merges directly
 into `data/penmark_card/personal_card.json` via `ingest_template_ntb.py --spec data/penmark_card/extension_spec.json`.
 """
-import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import OUTPUTS, PENMARK
 
 import make_template_ntb as mt
 
@@ -35,9 +32,9 @@ EXT_SUBLABELS = {
 def main():
     mt.SYMBOLS_ORDERED = EXT_SYMBOLS
     mt.SYMBOL_SUBLABELS.update(EXT_SUBLABELS)
-    out_pdf = ROOT / "outputs" / "STEM_Extension_Template_10x.pdf"
-    out_ntb = ROOT / "outputs" / "STEM_Extension_Template_10x.ntb"
-    out_spec = ROOT / "data" / "penmark_card" / "extension_spec.json"
+    out_pdf = OUTPUTS / "STEM_Extension_Template_10x.pdf"
+    out_ntb = OUTPUTS / "STEM_Extension_Template_10x.ntb"
+    out_spec = PENMARK / "extension_spec.json"
     mt.build_template(out_pdf, out_ntb, out_spec, copies=10)
 
 

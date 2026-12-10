@@ -21,17 +21,15 @@ from pathlib import Path
 import numpy as np
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "third_party" / "DiffInk"))
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "scripts"))
+from notability_ai.paths import DIFFINK, MODELS
+sys.path.insert(0, str(DIFFINK))
 
 from model.vae import VAE  # noqa: E402
 from model.dit import DiT  # noqa: E402
 from model.diffusion import Diffusion  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
 from notability_ai.route2_model import CharVocab  # noqa: E402
-from train_inkvae import pick_device, load_corpus, COMP, STRIDES  # noqa: E402
+from train_inkvae import pick_device, load_corpus, COMP  # noqa: E402
 
 
 @torch.no_grad()
@@ -60,8 +58,8 @@ def encode_latents(vae_dir: Path, dev, rows, data, bs=32):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vae", type=str, default=str(ROOT / "models" / "inkvae"))
-    ap.add_argument("--out", type=str, default=str(ROOT / "models" / "inkdit"))
+    ap.add_argument("--vae", type=str, default=str(MODELS / "inkvae"))
+    ap.add_argument("--out", type=str, default=str(MODELS / "inkdit"))
     ap.add_argument("--dim", type=int, default=384)
     ap.add_argument("--depth", type=int, default=8)
     ap.add_argument("--heads", type=int, default=6)

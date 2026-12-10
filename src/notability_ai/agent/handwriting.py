@@ -12,21 +12,18 @@ Stages the model drives:
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS, PY, ROOT
 from .loop import Agent
 from .memory import MemoryStore
 from .tools import ToolRegistry, params
 from .trace import Trace
 
-ROOT = Path(__file__).resolve().parents[3]
-AGENT_DIR = ROOT / "data" / "agent"
-RUNS_DIR = ROOT / "outputs" / "agent"
-BANK = ROOT / "data" / "layout_fit" / "layout_bank.json"
+RUNS_DIR = OUTPUTS / "agent"
 
 LATEX_RULES = """\
 LaTeX rules: matplotlib mathtext subset + \\text{}, aligned, cases, pmatrix; no $ signs. Cannot write CJK or
@@ -69,9 +66,8 @@ class NbwError(RuntimeError):
 
 def nbw(*args: str, timeout: float = 600.0) -> Any:
     """Run one nbw command; return its JSON. Non-zero exit -> NbwError with the CLI's own message."""
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-    r = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-W", "ignore", "-m", "notability_ai.cli", *args],
-                       cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run([PY, "-W", "ignore", "-m", "notability_ai.cli", *args],
+                       cwd=ROOT, capture_output=True, text=True, timeout=timeout)
     lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
     data = None
     if lines:
@@ -149,7 +145,7 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
                      layout={"type": "boolean", "description": "apply the learned layout (default true)"},
                      fontsize={"type": "number"}))
     def preview(lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
-        flags = ["--fs", str(fontsize), *(["--layout"] if layout and BANK.exists() else [])]
+        flags = ["--fs", str(fontsize), *(["--layout"] if layout and LAYOUT_BANK.exists() else [])]
         return nbw("try", *flags, "--", *lines)  # "--": lines such as "-2x=4" are not options
 
     @reg.tool("Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
@@ -161,7 +157,7 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
         for key, v in memory.entries.items():  # remembered plan defaults: key "plan.<field>"
             if key.startswith("plan."):
                 plan.setdefault(key[5:], v["value"])
-        plan.setdefault("layout", BANK.exists())
+        plan.setdefault("layout", LAYOUT_BANK.exists())
         if not plan.get("src_pdf") and not plan.get("compose"):
             plan["compose"] = [{"images": []}]
         plan["out"] = f"{name}.ntb"
@@ -225,7 +221,7 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
         return nbw("practice", "--name", name, "--", *symbols, timeout=300)
 
     def practice_files(name: str) -> Dict[str, Path]:
-        d = ROOT / "data" / "practice" / name
+        d = DATA / "practice" / name
         f = {"ntb": d / f"Practice-{name}.ntb", "spec": d / "spec.json"}
         if not f["ntb"].exists():
             raise FileNotFoundError(f"no practice sheet {name!r}; call make_practice_sheet first")
@@ -286,6 +282,6 @@ def make_agent(model, session: Optional[str] = None, confirm=None, on_event=None
     """run_dir: workspace + trace (default outputs/agent/<session>); memory_path: default the user's real memory
     (evaluations pass a throwaway one so they neither read nor change it)."""
     run_dir = run_dir or RUNS_DIR / (session or time.strftime("%Y%m%d-%H%M%S"))
-    memory = MemoryStore(memory_path or AGENT_DIR / "memory.json")
+    memory = MemoryStore(memory_path or AGENT_DATA / "memory.json")
     return Agent(model=model, tools=build_tools(run_dir, memory), instructions=INSTRUCTIONS, memory=memory,
                  max_steps=max_steps, confirm=confirm, trace=Trace(run_dir / "trace.jsonl"), on_event=on_event)

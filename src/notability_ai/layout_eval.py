@@ -20,9 +20,9 @@ import numpy as np
 from . import layout_fit as F
 from . import layout_stats as S
 from . import naturalness as N
+from .paths import OUTPUTS
 
-ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "outputs" / "layout_qa"
+OUT = OUTPUTS / "layout_qa"
 
 
 def _render(row: dict, layout) -> Optional[List[dict]]:

@@ -6,7 +6,7 @@ Inline Math + Complex Display Equations) into a True Variable-Width Apple Pencil
 Outputs:
   - outputs/Paper_3_Prose_Benchmark.pdf
 """
-import math
+import os
 import random
 import sys
 import time
@@ -14,20 +14,20 @@ from pathlib import Path
 
 import fitz
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+from notability_ai.paths import CARD, OUTPUTS, ROOT
 
-from benchmarks.paper_3_suite import PAPERS
-from benchmarks.run_boss_100_pdf import _draw_strokes_vector_pdf
-from notability_ai.prose_engine import paginate_paper_blocks
-from notability_ai.route1_bank import LosslessPersonalBank
+sys.path.insert(0, str(ROOT))  # the benchmarks package lives at the repo root
+
+from benchmarks.paper_3_suite import PAPERS  # noqa: E402
+from benchmarks.run_boss_100_pdf import _draw_strokes_vector_pdf  # noqa: E402
+from notability_ai.prose_engine import paginate_paper_blocks  # noqa: E402
+from notability_ai.route1_bank import LosslessPersonalBank  # noqa: E402
 
 
 def main():
     t0 = time.time()
-    out_pdf = ROOT / "outputs" / "Paper_3_Prose_Benchmark.pdf"
-    bank = LosslessPersonalBank(str(ROOT / "data" / "penmark_card" / "personal_card.json"), seed=20261209)
+    out_pdf = OUTPUTS / "Paper_3_Prose_Benchmark.pdf"
+    bank = LosslessPersonalBank(str(CARD), seed=20261209)
     rng = random.Random(20261209)
 
     PAGE_W, PAGE_H = 612.0, 792.0  # Portrait US Letter (authentic iPad / Notability notebook feel!)
@@ -64,10 +64,11 @@ def main():
 
     doc.save(str(out_pdf), deflate=True, garbage=4)
     n_pages = len(doc)
-    # Render 1 representative page from each of the 3 papers for visual audit!
-    art = Path("/Users/chenliangyu/.gemini/antigravity/brain/2ade23d0-5d0a-4faf-ac46-86437ced61c8")
+    # Optional: set NBW_PREVIEW_DIR to save 1 representative page per paper as PNG.
+    preview_dir = os.environ.get("NBW_PREVIEW_DIR")
     for idx, (stitle, p_start, p_cnt) in enumerate(paper_page_starts):
-        doc[p_start].get_pixmap(dpi=150).save(str(art / f"paper3_p{idx + 1}.png"))
+        if preview_dir:
+            doc[p_start].get_pixmap(dpi=150).save(str(Path(preview_dir) / f"paper3_p{idx + 1}.png"))
         print(f"  {stitle}: {p_cnt} pages (starts at PDF p.{p_start + 1})")
     doc.close()
 

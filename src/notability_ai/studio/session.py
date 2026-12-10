@@ -15,16 +15,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from ..agent.handwriting import AGENT_DIR, LATEX_RULES, LINE_SCHEMA, ROOT, _drop_nulls, nbw
+from ..agent.handwriting import LATEX_RULES, LINE_SCHEMA, _drop_nulls, nbw
 from ..agent.loop import Agent
 from ..agent.memory import MemoryStore
 from ..agent.tools import ToolRegistry, Visual, params
 from ..agent.trace import Trace
+from ..paths import AGENT_DATA, DEFAULT_FOLDER, SCRIPTS, STUDIO_DATA
 from .document import Document
 
-OCR_BIN = ROOT / "scripts" / "vision_ocr"
-STUDIO_DIR = ROOT / "data" / "studio"
-DEFAULT_FOLDER = "Handwriting AI"
+OCR_BIN = SCRIPTS / "vision_ocr"
 
 INSTRUCTIONS = f"""\
 You write on a live sheet of paper in THIS user's own handwriting (their Apple Pencil glyph card, laid out with
@@ -74,11 +73,11 @@ def _ocr(images: List[Path]) -> List[str]:
 
 
 class Studio:
-    def __init__(self, name: str, model_factory: Callable[[], Any], root: Path = STUDIO_DIR,
+    def __init__(self, name: str, model_factory: Callable[[], Any], root: Path = STUDIO_DATA,
                  memory_path: Optional[Path] = None):
         self.dir = root / name
         self.doc = Document(self.dir)
-        self.memory = MemoryStore(memory_path or AGENT_DIR / "memory.json")
+        self.memory = MemoryStore(memory_path or AGENT_DATA / "memory.json")
         self._subs: List[queue.Queue] = []
         self._subs_lock = threading.Lock()
         self.chat: List[Dict[str, Any]] = self._load_chat()
