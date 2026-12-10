@@ -214,6 +214,7 @@ def cmd_verify(a) -> dict:
         "tests": "tests/test_pipeline.py",
         "agent": "tests/test_agent.py",
         "layout_apply": "tests/test_layout_apply.py",
+        "naturalness": "tests/test_naturalness.py",
         "studio": "tests/test_studio.py",
         "golden": "tests/test_golden.py",
         "route2": "tests/test_route2.py",
