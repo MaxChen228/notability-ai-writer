@@ -28,6 +28,12 @@ AGENT_DIR = ROOT / "data" / "agent"
 RUNS_DIR = ROOT / "outputs" / "agent"
 BANK = ROOT / "data" / "layout_fit" / "layout_bank.json"
 
+LATEX_RULES = """\
+LaTeX rules: matplotlib mathtext subset + \\text{}, aligned, cases, pmatrix; no $ signs. Cannot write CJK or
+'#'. Keep lines <= ~70 chars, short student style (\\Rightarrow over prose), box the final answer
+({"t": "...", "box": true}; \\boxed is not supported). Do not put \\sqrt in integral limits (name it: \\int_{t_0}^{a}, then t_0=\\sqrt{2}).\
+"""
+
 INSTRUCTIONS = """\
 You are a handwriting agent. Your single job: produce notes written in THIS user's own handwriting
 (their Apple Pencil glyph card, laid out with their measured spacing habits) and, only when asked, put them
@@ -49,14 +55,12 @@ Adaptation (when the user asks to (re)learn their handwriting, or style data is 
 - audit_card -> make_practice_sheet(suggested symbols) -> publish_practice_sheet -> (user fills it on the iPad)
   -> ingest_practice (dry first, then for real). Choose practice symbols from the audit evidence and say why.
 
-LaTeX rules: matplotlib mathtext subset + \\text{}, aligned, cases, pmatrix; no $ signs. Cannot write CJK or
-'#'. Keep lines <= ~70 chars, short student style (\\Rightarrow over prose), box the final answer
-({"t": "...", "box": true}; \\boxed is not supported). Do not put \\sqrt in integral limits (name it: \\int_{t_0}^{a}, then t_0=\\sqrt{2}).
+{LATEX_RULES}
 
 Memory: remember durable facts (preferences, corrections the user makes, adaptation results); not task content.
 Plan preferences go under 'plan.<field>' keys (plan.grid_blank, plan.fontsize, plan.folder) - they are applied
 to every new plan automatically. Other keys are short snake_case.
-"""
+""".replace("{LATEX_RULES}", LATEX_RULES)
 
 
 class NbwError(RuntimeError):
@@ -92,12 +96,15 @@ def _drop_nulls(v: Any) -> Any:
     return v
 
 
-def _plan_schema() -> Dict[str, Any]:
-    line = {"anyOf": [
+LINE_SCHEMA: Dict[str, Any] = {"anyOf": [
         {"type": "string", "description": "one LaTeX line"},
         {"type": "object", "required": ["t"], "additionalProperties": False, "properties": {
             "t": {"type": "string", "description": "LaTeX"}, "box": {"type": "boolean", "description": "draw a box (final answer)"},
             "indent": {"type": "number"}, "fs": {"type": "number"}}}]}
+
+
+def _plan_schema() -> Dict[str, Any]:
+    line = LINE_SCHEMA
     flow = {"type": "object", "required": ["page", "region", "lines"], "properties": {
         "page": {"type": "integer", "description": "0-based page index"},
         "region": {"description": "[x0,y0,x1,y1] in pt, or \"below\" (under composed images)"},

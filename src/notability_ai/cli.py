@@ -9,6 +9,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw glyphs | nbw verify | nbw card-sync [--dry]
   nbw adapt | nbw audit | nbw practice <syms> --name N   -> learn layout habits, find weak glyphs, practice sheet
   nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI API)
+  nbw studio [--session NAME]         -> local web studio: paper left, chat right, live handwriting
   nbw agent-eval [--k 3]              -> end-to-end agent evaluation on evals/tasks.json
 """
 from __future__ import annotations
@@ -176,7 +177,7 @@ def cmd_glyphs(a) -> None:
 
 
 def cmd_verify(a) -> None:
-    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "layout_apply": ["tests/test_layout_apply.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
+    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "layout_apply": ["tests/test_layout_apply.py"], "studio": ["tests/test_studio.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
             "paper3": ["benchmarks/run_paper_3_pdf.py"]}
     res = {}
     for k, cmd in jobs.items():
@@ -306,6 +307,25 @@ def cmd_agent(a) -> None:
     _emit({**res.summary(), "model": model.name, "trace": str(agent.trace.path)})
 
 
+def cmd_studio(a) -> None:
+    import webbrowser
+
+    from .agent.llm import make_model
+    from .studio.server import serve
+    from .studio.session import Studio
+
+    studio = Studio(a.session, lambda: make_model("openai", a.model, api=a.api, effort=a.effort))
+    srv = serve(studio, a.port)
+    url = f"http://127.0.0.1:{a.port}/"
+    print(json.dumps({"url": url, "session": str(studio.dir)}), flush=True)
+    if not a.no_open:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
 def cmd_agent_eval(a) -> None:
     from .agent.evaluate import load_tasks, run
     from .agent.llm import make_model
@@ -390,6 +410,14 @@ def main(argv=None) -> None:
     s.add_argument("--yes", action="store_true", help="approve side effects (publish) without asking")
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_agent)
+    s = sub.add_parser("studio", help="local web studio: paper + chat, the agent writes live")
+    s.add_argument("--session", default="default", help="data/studio/<session> (paper, uploads, chat)")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--model")
+    s.add_argument("--api", choices=["chat", "responses"])
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
+    s.add_argument("--no-open", action="store_true")
+    s.set_defaults(fn=cmd_studio)
     s = sub.add_parser("agent-eval", help="run the agent on evals/tasks.json, grade final state (never publishes)")
     s.add_argument("--k", type=int, default=1, help="attempts per task (pass^k)")
     s.add_argument("--regrade", help="re-grade a stored eval dir with the current checks (no model calls)")
