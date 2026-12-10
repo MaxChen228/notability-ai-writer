@@ -1,7 +1,7 @@
 """Chat-model boundary: OpenAI chat-completions format, any compatible provider.
 
 The loop only depends on the `ChatModel` protocol; `OpenAIChatModel` is the one real implementation
-(OpenAI, DeepSeek, Gemini's OpenAI endpoint, local servers - anything speaking /chat/completions).
+(OpenAI today; any server speaking /chat/completions would be one more PROVIDERS entry).
 Credentials come from the environment or from `~/.secrets/<provider>.env` (KEY=VALUE lines); they are never
 logged or put into the trace.
 """
@@ -59,11 +59,7 @@ class Provider:
 PROVIDERS: Dict[str, Provider] = {
     # gpt-6-* reject function tools on /chat/completions unless reasoning is off -> Responses API.
     "openai": Provider("openai", None, "OPENAI_API_KEY", "gpt-6-luna", "openai.env", api="responses"),
-    "deepseek": Provider("deepseek", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "deepseek-chat", "deepseek.env",
-                         base_url_env="DEEPSEEK_OPENAI_BASE_URL"),
-    "gemini": Provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY",
-                       "gemini-2.5-flash", "gemini.env"),
-}
+}  # OpenAI only for now; another OpenAI-compatible endpoint is one more entry here.
 
 
 def _read_env_file(path: Path) -> Dict[str, str]:

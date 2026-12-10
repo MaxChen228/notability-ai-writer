@@ -356,14 +356,14 @@ def _work(row: dict, keep_pts: bool = False) -> dict:
     rec = {"id": row["id"], "label": row["label"], "kind": row["kind"], "scale_y": row["scale_y"]}
     bank = _W["bank"]
     _reset_bank(bank, row["id"])
-    before = sum(bank.missing.values())
+    before = dict(bank.missing)
     try:
         sts, _, _ = layout_latex_line_texbox(N.engine_latex(row["label"], row["kind"]), 0.0, 0.0, bank,
                                              random.Random(row["id"]), fontsize=13.0, max_width=1e9)
     except Exception as e:
         return {**rec, "skip": f"render_error:{type(e).__name__}", "err": str(e).splitlines()[0][:80] if str(e) else ""}
-    if sum(bank.missing.values()) > before:
-        return {**rec, "skip": "missing_glyph"}
+    if sum(bank.missing.values()) > sum(before.values()):
+        return {**rec, "skip": "missing_glyph", "missing": sorted(k for k, v in bank.missing.items() if v > before.get(k, 0))}
     polys = [np.asarray(p) for p in N.seq6d_polys(_W["seqs"][row["id"]], float(row["scale_y"]))]
     if not polys:
         return {**rec, "skip": "no_real_ink"}

@@ -7,11 +7,13 @@ Short-term memory is the conversation itself (loop.py); the full record of a run
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 MAX_PROMPT_CHARS = 4000
 
@@ -19,29 +21,44 @@ MAX_PROMPT_CHARS = 4000
 class MemoryStore:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.entries: Dict[str, Dict[str, Any]] = {}
-        if self.path.exists():
-            self.entries = json.loads(self.path.read_text(encoding="utf-8"))
+        self.entries: Dict[str, Dict[str, Any]] = self._read()
 
-    def _save(self) -> None:
+    def _read(self) -> Dict[str, Dict[str, Any]]:
+        if not self.path.exists():
+            return {}
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):  # keep the damaged file for inspection, start clean
+            os.replace(self.path, self.path.with_suffix(f".corrupt-{int(time.time())}.json"))
+            return {}
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Exclusive lock across processes; re-read inside so concurrent sessions merge instead of overwrite."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.entries, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        with open(self.path.with_suffix(".lock"), "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            self.entries = self._read()
+            yield
+            tmp = self.path.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(self.entries, ensure_ascii=False, indent=1, sort_keys=True))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
 
     def remember(self, key: str, value: Any, source: str = "") -> Dict[str, Any]:
         key = key.strip()
         if not key:
             raise ValueError("empty key")
-        prev = self.entries.get(key, {}).get("value")
-        self.entries[key] = {"value": value, "source": source, "updated": time.strftime("%Y-%m-%d %H:%M")}
-        self._save()
+        with self._locked():
+            prev = self.entries.get(key, {}).get("value")
+            self.entries[key] = {"value": value, "source": source, "updated": time.strftime("%Y-%m-%d %H:%M")}
         return {"key": key, "replaced": prev is not None, "previous": prev}
 
     def forget(self, key: str) -> Dict[str, Any]:
-        gone = self.entries.pop(key, None)
-        if gone is not None:
-            self._save()
+        with self._locked():
+            gone = self.entries.pop(key, None)
         return {"key": key, "removed": gone is not None}
 
     def get(self, key: str, default: Optional[Any] = None) -> Any:

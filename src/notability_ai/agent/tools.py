@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 Handler = Callable[..., Any]
-Confirm = Callable[[str, Dict[str, Any]], bool]
+Confirm = Callable[[str, Dict[str, Any], str], bool]  # (tool, args, what will happen) -> approved
 
 MAX_RESULT_CHARS = 6000
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
@@ -26,7 +26,13 @@ class Tool:
     description: str
     parameters: Dict[str, Any]
     handler: Handler
-    confirm: bool = False  # side effect outside the workspace (e.g. publishing to Notability)
+    # Side effect outside the workspace: True, or a predicate on the arguments (e.g. only when dry=False).
+    confirm: Union[bool, Callable[[Dict[str, Any]], bool]] = False
+    # Optional: describe concretely what the call will do (shown to the user when asking); may raise to refuse.
+    describe: Optional[Callable[..., str]] = None
+
+    def needs_confirm(self, args: Dict[str, Any]) -> bool:
+        return self.confirm(args) if callable(self.confirm) else bool(self.confirm)
 
     def spec(self) -> Dict[str, Any]:
         return {"type": "function", "function": {"name": self.name, "description": self.description,
@@ -56,6 +62,9 @@ def params(required: Optional[List[str]] = None, **props: Dict[str, Any]) -> Dic
 def validate(schema: Dict[str, Any], value: Any, path: str = "$") -> List[str]:
     """Errors for the JSON-schema subset used by tool declarations (type/enum/required/properties/items)."""
     errs: List[str] = []
+    if "anyOf" in schema:
+        alts = [validate(s, value, path) for s in schema["anyOf"]]
+        return [] if any(not a for a in alts) else [f"{path}: matches none of the allowed forms ({alts[0][0]})"]
     t = schema.get("type")
     if t:
         py = _TYPES[t]
@@ -90,11 +99,12 @@ class ToolRegistry:
         self.tools[tool.name] = tool
         return tool
 
-    def tool(self, description: str, parameters: Optional[Dict[str, Any]] = None, confirm: bool = False,
+    def tool(self, description: str, parameters: Optional[Dict[str, Any]] = None,
+             confirm: Union[bool, Callable[[Dict[str, Any]], bool]] = False, describe: Optional[Callable[..., str]] = None,
              name: Optional[str] = None) -> Callable[[Handler], Handler]:
         """Decorator form: @reg.tool("...", params([...], ...))."""
         def deco(fn: Handler) -> Handler:
-            self.register(Tool(name or fn.__name__, description, parameters or params(), fn, confirm))
+            self.register(Tool(name or fn.__name__, description, parameters or params(), fn, confirm, describe))
             return fn
         return deco
 
@@ -117,9 +127,15 @@ class ToolRegistry:
         errs = validate(tool.parameters, args) if isinstance(args, dict) else ["$: expected object"]
         if errs:
             return done(False, {"invalid_arguments": errs})
-        args = {k: v for k, v in args.items() if v is not None}  # null optional -> handler default
-        if tool.confirm and not (confirm and confirm(name, args)):
-            return done(False, "declined by the user (confirmation required); do not retry - report instead")
+        req = set(tool.parameters.get("required", []))
+        args = {k: v for k, v in args.items() if v is not None or k in req}  # null optional -> handler default
+        try:
+            if tool.needs_confirm(args):
+                detail = tool.describe(**args) if tool.describe else ""
+                if not (confirm and confirm(name, args, detail)):
+                    return done(False, "declined by the user (confirmation required); do not retry - report instead")
+        except Exception as e:  # describe() refused (e.g. stale build)
+            return done(False, f"{type(e).__name__}: {str(e)[:800]}")
         try:
             return done(True, tool.handler(**args))
         except Exception as e:  # the model sees the failure and can adapt; the loop keeps running

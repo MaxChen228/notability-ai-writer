@@ -7,7 +7,9 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw publish plan.json               -> import into Notability folder, trash older same-title notes
   nbw score                           -> naturalness AUC (0.5 = indistinguishable from real)
   nbw glyphs | nbw verify | nbw card-sync [--dry]
-  nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI-format API)
+  nbw adapt | nbw audit | nbw practice <syms> --name N   -> learn layout habits, find weak glyphs, practice sheet
+  nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI API)
+  nbw agent-eval [--k 3]              -> end-to-end agent evaluation on evals/tasks.jsonl
 """
 from __future__ import annotations
 
@@ -149,6 +151,9 @@ def cmd_publish(a) -> None:
     if not ntb.exists():
         sys.exit(f"{ntb} not found; run `nbw build` first")
     old = [n["id"] for n in _folder_notes(folder) if n["title"] == title]
+    if a.dry:  # what a real publish would do, without doing it
+        _emit({"title": title, "folder": folder, "ntb": str(ntb), "would_trash": [] if a.keep_old else old})
+        return
     info = _nb_json("files", "import", "ntb", str(ntb), "--title", title, "--folder", folder)
     new_id = next((d["id"] for d in _walk(info) if "id" in d), None)
     if not new_id:
@@ -171,7 +176,7 @@ def cmd_glyphs(a) -> None:
 
 
 def cmd_verify(a) -> None:
-    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
+    jobs = {"tests": ["tests/test_pipeline.py"], "agent": ["tests/test_agent.py"], "layout_apply": ["tests/test_layout_apply.py"], "boss100": ["benchmarks/run_boss_100_pdf.py"],
             "paper3": ["benchmarks/run_paper_3_pdf.py"]}
     res = {}
     for k, cmd in jobs.items():
@@ -214,33 +219,80 @@ def cmd_layout_stats(a) -> None:
 
 
 def cmd_card_sync(a) -> None:
-    exp = ROOT / "data" / "penmark_card" / "exports"
-    _nb_json("files", "export", MASTER_NOTE, "--to", "ntb", "--out", str(exp))
+    """Pull a filled template note (default: the master template) and ingest it into the glyph card.
+    Non-dry runs back the card up first (data/penmark_card/backups/)."""
+    import time
+
+    exp = ROOT / "data" / "penmark_card" / "exports" / (a.note or MASTER_NOTE).replace("/", "_")
+    exp.mkdir(parents=True, exist_ok=True)
+    _nb_json("files", "export", a.note or MASTER_NOTE, "--to", "ntb", "--out", str(exp))
     ntb = max(exp.glob("*.ntb"), key=lambda p: p.stat().st_mtime)
     card = ROOT / "data" / "penmark_card" / "personal_card.json"
     sheet = ROOT / "data" / "penmark_card" / "personal_card_sheet.png"
+    backup = None
     if a.dry:
         d = ROOT / "outputs" / "_card_dry"
         d.mkdir(parents=True, exist_ok=True)
         shutil.copy(card, d / "personal_card.json")
         card, sheet = d / "personal_card.json", d / "personal_card_sheet.png"
-    r = subprocess.run([PY, "-W", "ignore", "scripts/ingest_template_ntb.py", str(ntb), "--spec",
-                        str(ROOT / "data" / "penmark_card" / "master_spec.json"), "--card", str(card), "--sheet", str(sheet)],
+    else:
+        bdir = ROOT / "data" / "penmark_card" / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        backup = bdir / f"personal_card.{time.strftime('%Y%m%d-%H%M%S')}.json"
+        shutil.copy(card, backup)
+    spec = a.spec or str(ROOT / "data" / "penmark_card" / "master_spec.json")
+    r = subprocess.run([PY, "-W", "ignore", "scripts/ingest_template_ntb.py", str(ntb), "--spec", spec,
+                        "--card", str(card), "--sheet", str(sheet), "--merge", a.merge,
+                        "--id-prefix", "tpl" if not a.note else "prac_" + "".join(c if c.isalnum() else "_" for c in a.note)],
                        cwd=ROOT, capture_output=True, text=True)
     tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-3:]
-    _emit({"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "log": tail})
+    _emit({"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "backup": str(backup) if backup else None,
+           "log": tail})
+    if r.returncode != 0:
+        sys.exit(1)
+
+
+def cmd_audit(a) -> None:
+    from .adapt import audit
+
+    _emit(audit(top=a.top))
+
+
+def cmd_practice(a) -> None:
+    from .adapt import make_practice_sheet
+
+    try:
+        _emit(make_practice_sheet(a.symbols, a.name))
+    except ValueError as e:
+        _emit({"error": str(e)})
+        sys.exit(1)
+
+
+def cmd_adapt(a) -> None:
+    """Re-learn layout habits from all past notes, then audit the card: fit-layout -> layout-stats -> audit."""
+    from .adapt import audit, profile
+    from .layout_fit import run
+    from .layout_stats import build_all
+
+    fit = run(workers=a.workers)
+    stats = build_all()
+    _emit({"fit": {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units_ok", "symbols_covered")},
+           "bank": stats["bank"], "chart": stats["chart"],
+           "heldout": {q: {k: v for k, v in d.items() if k.startswith("bias")} for q, d in stats["heldout"].items()},
+           "audit": audit(), "profile": profile()})
 
 
 def cmd_agent(a) -> None:
     from .agent.handwriting import make_agent
     from .agent.llm import make_model
 
-    def confirm(name: str, args: dict) -> bool:
+    def confirm(name: str, args: dict, detail: str) -> bool:
         if a.yes:
             return True
         if not sys.stdin.isatty():
             return False
-        return input(f"\n[agent] allow {name} {json.dumps(args, ensure_ascii=False)}? [y/N] ").strip().lower() == "y"
+        what = detail or json.dumps(args, ensure_ascii=False)
+        return input(f"\n[agent] {name}: {what}\nallow? [y/N] ").strip().lower() == "y"
 
     def show(kind: str, d: dict) -> None:
         if kind == "turn" and d["content"]:
@@ -248,10 +300,25 @@ def cmd_agent(a) -> None:
         elif kind == "tool":
             print(f"[{d['step']}] {'ok ' if d['ok'] else 'ERR'} {d['name']} ({d['seconds']}s) {d['result'][:200]}", file=sys.stderr)
 
-    model = make_model(a.provider, a.model, api=a.api, effort=a.effort)
+    model = make_model("openai", a.model, api=a.api, effort=a.effort)
     agent = make_agent(model, session=a.session, confirm=confirm, on_event=None if a.quiet else show, max_steps=a.max_steps)
     res = agent.run(a.task)
     _emit({**res.summary(), "model": model.name, "trace": str(agent.trace.path)})
+
+
+def cmd_agent_eval(a) -> None:
+    from .agent.evaluate import load_tasks, run
+    from .agent.llm import make_model
+
+    tasks = load_tasks(only=a.only)
+    if a.regrade:
+        from .agent.evaluate import regrade
+
+        _emit(regrade(Path(a.regrade), load_tasks()))
+        return
+    log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr))
+    _emit(run(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k,
+              max_steps=a.max_steps, log=log))
 
 
 def main(argv=None) -> None:
@@ -278,6 +345,7 @@ def main(argv=None) -> None:
     s.add_argument("--title")
     s.add_argument("--folder")
     s.add_argument("--keep-old", action="store_true", help="do not trash older notes with the same title")
+    s.add_argument("--dry", action="store_true", help="report title/folder/notes that would be trashed; change nothing")
     s.set_defaults(fn=cmd_publish)
     sub.add_parser("glyphs", help="list what the handwriting card can write").set_defaults(fn=cmd_glyphs)
     sub.add_parser("verify", help="tests + Boss-100 + Paper-3 regression").set_defaults(fn=cmd_verify)
@@ -295,20 +363,43 @@ def main(argv=None) -> None:
     s = sub.add_parser("layout-stats", help="build the user's layout bank from fits.jsonl -> data/layout_fit/layout_bank.json + validation")
     s.add_argument("--full", action="store_true", help="include backoff levels and top-12 gaps")
     s.set_defaults(fn=cmd_layout_stats)
-    s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
+    s = sub.add_parser("card-sync", help="pull a filled template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
+    s.add_argument("--note", help="template note title/id (default: the master template)")
+    s.add_argument("--spec", help="cell spec of that template (default: master_spec.json)")
+    s.add_argument("--merge", choices=["replace", "auto"], default="replace",
+                   help="replace: filled symbols replace their variants; auto: replace only if >= 6 filled, else add")
     s.set_defaults(fn=cmd_card_sync)
+    s = sub.add_parser("audit", help="glyph card weaknesses from the user's notes: missing / few variants / mismatch")
+    s.add_argument("--top", type=int, default=15)
+    s.set_defaults(fn=cmd_audit)
+    s = sub.add_parser("practice", help="make a practice template note for symbols (data/practice/<name>/)")
+    s.add_argument("symbols", nargs="+")
+    s.add_argument("--name", required=True)
+    s.set_defaults(fn=cmd_practice)
+    s = sub.add_parser("adapt", help="re-learn layout habits from all past notes and audit the card (~15 min)")
+    s.add_argument("--workers", type=int, default=8)
+    s.set_defaults(fn=cmd_adapt)
     s = sub.add_parser("agent", help="run the handwriting agent on a task (progress on stderr, summary JSON on stdout)")
     s.add_argument("task")
-    s.add_argument("--provider", default="openai", help="openai | deepseek | gemini (keys from env or ~/.secrets)")
     s.add_argument("--model", help="model id (default per provider, or $NBW_LLM_MODEL)")
-    s.add_argument("--api", choices=["chat", "responses"], help="wire format (default per provider: openai=responses)")
+    s.add_argument("--api", choices=["chat", "responses"], help="wire format (default: responses; gpt-6 needs it for tools + reasoning)")
     s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"], help="reasoning effort (model default if unset)")
     s.add_argument("--session", help="workspace name under outputs/agent/ (default: timestamp)")
     s.add_argument("--max-steps", type=int, default=40)
     s.add_argument("--yes", action="store_true", help="approve side effects (publish) without asking")
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_agent)
+    s = sub.add_parser("agent-eval", help="run the agent on evals/tasks.jsonl, grade final state (never publishes)")
+    s.add_argument("--k", type=int, default=1, help="attempts per task (pass^k)")
+    s.add_argument("--regrade", help="re-grade a stored eval dir with the current checks (no model calls)")
+    s.add_argument("--only", nargs="+", help="task ids")
+    s.add_argument("--model")
+    s.add_argument("--api", choices=["chat", "responses"])
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
+    s.add_argument("--max-steps", type=int, default=30)
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_agent_eval)
     a = ap.parse_args(argv)
     a.fn(a)
 

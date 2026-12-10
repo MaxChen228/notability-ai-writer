@@ -25,7 +25,12 @@ from notability_ai.renderer import stroke_bbox
 from build_penmark_card import render_card_sheet  # noqa: E402
 
 
-def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, sheet_png: Path):
+AUTO_REPLACE_MIN = 6  # a practice fill with at least this many variants replaces the symbol's old variants
+KEEP = 10
+
+
+def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, sheet_png: Path, merge: str = "replace",
+                           id_prefix: str = "tpl"):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     cells_by_page: Dict[int, List[dict]] = defaultdict(list)
     for cell in spec["cells"]:
@@ -76,7 +81,7 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
         if max(gx1 - gx0, gy1 - gy0) < 1.2:
             continue
         rec = {
-            "id": f"tpl_p{cell['page']}_r{cell['row']}_c{cell['col']}",
+            "id": f"{id_prefix}_p{cell['page']}_r{cell['row']}_c{cell['col']}",
             "source": "hand_template",
             "label": cell["symbol"],
             "bb": [round(gx0, 3), round(gy0, 3), round(gx1, 3), round(gy1, 3)],
@@ -106,9 +111,14 @@ def ingest_filled_template(ntb_path: Path, spec_path: Path, card_path: Path, she
         for sym, vlist in old.get("symbols", {}).items():
             merged[sym] = vlist
 
-    # Hand-filled template variants ALWAYS override auto-mined ones!
+    # replace: filled variants override the symbol's old ones (master template).
+    # auto (practice sheets): a substantial fill replaces; a partial fill is added in front of the old variants.
     for sym, vlist in template_symbols.items():
-        merged[sym] = vlist
+        if merge == "auto" and len(vlist) < AUTO_REPLACE_MIN:
+            new_ids = {v["id"] for v in vlist}
+            merged[sym] = (vlist + [v for v in merged.get(sym, []) if v["id"] not in new_ids])[:KEEP]
+        else:
+            merged[sym] = vlist
 
     x_hs = [v["h"] for ch in "acemnorsuvwx" for v in merged.get(ch, [])]
     med_x_h = float(sorted(x_hs)[len(x_hs) // 2]) if x_hs else x_height_guide
@@ -137,8 +147,10 @@ def main():
     ap.add_argument("--spec", default=str(ROOT / "data" / "penmark_card" / "template_spec.json"))
     ap.add_argument("--card", default=str(ROOT / "data" / "penmark_card" / "personal_card.json"))
     ap.add_argument("--sheet", default=str(ROOT / "data" / "penmark_card" / "personal_card_sheet.png"))
+    ap.add_argument("--merge", choices=["replace", "auto"], default="replace")
+    ap.add_argument("--id-prefix", default="tpl", help="variant id prefix; distinct per template so ids never collide")
     args = ap.parse_args()
-    ingest_filled_template(Path(args.ntb), Path(args.spec), Path(args.card), Path(args.sheet))
+    ingest_filled_template(Path(args.ntb), Path(args.spec), Path(args.card), Path(args.sheet), args.merge, args.id_prefix)
 
 
 if __name__ == "__main__":

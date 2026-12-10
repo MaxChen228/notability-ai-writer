@@ -90,6 +90,16 @@ IDEAL_HEIGHT_RATIO = {
     "punct_high": 0.42,
 }
 
+def _tex_char(key: str) -> str:
+    """TeX command name -> its Unicode character (\\angle -> ∠, \\% -> %); other keys unchanged."""
+    if not key.startswith("\\"):
+        return key
+    from matplotlib._mathtext_data import tex2uni
+
+    name = key[1:]
+    return chr(tex2uni[name]) if name in tex2uni else (name if len(name) == 1 else key)
+
+
 SYMBOL_NAME_MAP = {
     "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
     "parenleft": "(", "parenright": ")", "bracketleft": "[", "bracketright": "]",
@@ -978,6 +988,8 @@ class LosslessPersonalBank:
                     key = key.lower()
                 elif key.upper() in self.bank:
                     key = key.upper()
+                elif _tex_char(key) in self.bank:  # \angle -> ∠ (practice sheets store the written character)
+                    key = _tex_char(key)
 
             # Target visual height calibrated to font size `fs` (x-height ≈ 0.56 * fs, cap ≈ 0.84 * fs)
             if key in TALL_OPS:

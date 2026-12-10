@@ -23,10 +23,18 @@ def _registry(log):
     def explode():
         raise RuntimeError("boom")
 
-    @reg.tool("side effect", params(["x"], x={"type": "string"}), confirm=True)
+    @reg.tool("side effect", params(["x"], x={"type": "string"}), confirm=True, describe=lambda x: f"will publish {x}")
     def publish(x):
         log.append(("publish", x))
         return "published"
+
+    @reg.tool("conditional", params([], dry={"type": "boolean"}), confirm=lambda a: a.get("dry", True) is False)
+    def sync(dry=True):
+        return dry
+
+    @reg.tool("required null", params(["value"], value={"description": "any"}))
+    def keep(value):
+        return value
 
     return reg
 
@@ -55,9 +63,15 @@ def test_registry_errors_are_results_not_exceptions():
     r = reg.call("explode", "{}")
     assert not r.ok and "boom" in r.data
     assert not reg.call("publish", '{"x": "n"}').ok  # no confirm callback -> declined
-    assert reg.call("publish", '{"x": "n"}', confirm=lambda n, a: True).ok
+    seen = []
+    assert reg.call("publish", '{"x": "n"}', confirm=lambda n, a, d: seen.append(d) or True).ok
+    assert seen == ["will publish n"]
     assert log == [("add", 2, 3), ("publish", "n")]
-    assert [s["function"]["name"] for s in reg.specs()] == ["add", "explode", "publish"]
+    assert [s["function"]["name"] for s in reg.specs()][:3] == ["add", "explode", "publish"]
+    assert reg.call("sync", "{}").ok and reg.call("sync", '{"dry": null}').data is True  # dry default: no confirm
+    assert not reg.call("sync", '{"dry": false}').ok  # real run needs confirmation
+    r = reg.call("keep", '{"value": null}')
+    assert r.ok and r.data is None  # required null reaches the handler
 
 
 def test_memory_persists_and_renders():
@@ -103,6 +117,26 @@ def test_loop_limits():
     assert res.status == "stuck" and res.steps == 2
 
 
+def test_conversation_and_stop():
+    import threading
+
+    model = ScriptedModel([AssistantTurn("first"), AssistantTurn("", [_call("add", {"a": 1, "b": 1}, "x1"), _call("add", {"a": 2, "b": 2}, "x2")])])
+    conv = Agent(model, _registry([]), "I").conversation()
+    assert conv.send("one").answer == "first"
+    stop = threading.Event()
+    stop.set()
+    assert conv.send("two", stop=stop).status == "stopped"
+    assert [m["role"] for m in conv.messages] == ["system", "user", "assistant", "user"]  # stopped before calling
+    stop2 = threading.Event()
+    reg = _registry([])
+    orig = reg.tools["add"].handler
+    reg.tools["add"] = reg.tools["add"].__class__("add", "add", reg.tools["add"].parameters, lambda a, b: (stop2.set(), orig(a, b))[1])
+    conv2 = Agent(ScriptedModel([AssistantTurn("", [_call("add", {"a": 1, "b": 1}, "y1"), _call("add", {"a": 2, "b": 2}, "y2")])]), reg, "I").conversation()
+    r = conv2.send("go", stop=stop2)
+    tool_ids = [m["tool_call_id"] for m in conv2.messages if m["role"] == "tool"]
+    assert r.status == "stopped" and tool_ids == ["y1", "y2"]  # second call answered as stopped, history valid
+
+
 def test_trace_written():
     from notability_ai.agent.trace import Trace
 
@@ -123,14 +157,23 @@ def test_handwriting_tools_offline():
         mem.remember("plan.fontsize", 12)
         reg = build_tools(Path(td) / "ws", mem)
         assert {"capabilities", "inspect_source", "preview", "save_plan", "build", "publish", "sync_template",
-                "adapt_layout", "style_status", "remember", "forget"} <= set(reg.tools)
+                "adapt_layout", "style_status", "remember", "forget", "audit_card", "make_practice_sheet",
+                "publish_practice_sheet", "ingest_practice"} <= set(reg.tools)
+        assert reg.tools["sync_template"].needs_confirm({"dry": False}) and not reg.tools["sync_template"].needs_confirm({})
         assert reg.tools["publish"].confirm and not reg.tools["build"].confirm
-        plan = {"title": "T", "src_pdf": None, "flows": [{"page": 0, "region": [62, 40, 562, 760], "lines": ["x=1"]}]}
+        plan = {"title": "T", "src_pdf": None, "flows": [{"page": 0, "label": None, "region": [62, 40, 562, 760], "lines": ["x=1"]}]}
         r = reg.call("save_plan", json.dumps({"name": "hw", "plan": plan}))
         assert r.ok, r.data
         saved = json.loads((Path(td) / "ws" / "hw.json").read_text())
         assert saved["fontsize"] == 12 and saved["out"] == "hw.ntb"
         assert saved["compose"] == [{"images": []}] and "src_pdf" not in saved  # blank page default, nulls dropped
+        assert "label" not in saved["flows"][0]  # nested nulls dropped too
+        ws = Path(td) / "ws"
+        (ws / "hw.ntb").write_bytes(b"x")
+        import os, time as _t
+        os.utime(ws / "hw.ntb", (_t.time() - 60, _t.time() - 60))  # plan newer than the build
+        r = reg.call("publish", '{"name": "hw"}', confirm=lambda *a: True)
+        assert not r.ok and "changed after the last build" in r.data
         assert not reg.call("save_plan", json.dumps({"name": "../x", "plan": plan})).ok
         assert not reg.call("build", '{"name": "missing"}').ok
 

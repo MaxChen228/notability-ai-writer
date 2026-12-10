@@ -8,7 +8,8 @@ and each measured quantity is moved by the bank's residual (user - engine) for i
   script_size script groups scaled about their own left/centre
   script_dx   script group (and everything after it) shifted horizontally
   script_dy   script group shifted vertically
-  gap         next unit (and everything after it) shifted horizontally  — base level, text runs and scripts;
+  gap         next unit (and everything after it) shifted horizontally  — base level, word gaps and scripts
+              (inside a text word scaled by 1 - join rate: see the |T note in apply);
               gaps inside fractions/radicals (|F) and stacked limits are left to the engine (not modelled)
 
 Residuals are the shrinkage estimates (bias correction), not raw resamples: the fitted samples include fit noise
@@ -115,9 +116,12 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
         v, _ = bank.estimate(q + "_res", ctx)
         return v
 
-    # 1. base glyph sizes: scale about (left, baseline); everything after shifts by the width change
+    # 1. base glyph sizes. Letters/digits scale about (left, baseline); other glyphs (brackets, operators,
+    #    punctuation) about (left, vertical centre) so they stay on the math axis. Big operators and structs are
+    #    left alone (their limits/parts are placed relative to them). Later units shift by the width change.
     for u in U:
-        if not S._is_base(u) or S.subclass(u["sym"]) in ("word", "struct", "accent") or u["sym"] == "_struct":
+        sub = S.subclass(u["sym"])
+        if not S._is_base(u) or sub in ("word", "struct", "accent", "bigop") or u["sym"] == "_struct":
             continue
         r = est("size", S.chain((u["sym"],)))
         if r is None or abs(r) < 1e-3:
@@ -125,50 +129,68 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
         k = float(np.exp(np.clip(r, -0.4, 0.4)))
         b = u["eng_box"]
         old_w = b[2] - b[0]
-        line.move([u["i"]], k=k, cx=b[0], cy=0.0)
-        later = list(range(u["i"] + 1, len(U)))
-        if later:
-            line.move(later, dx=old_w * (k - 1.0))
+        line.move([u["i"]], k=k, cx=b[0], cy=0.0 if sub in S.LETTER_SUBS else (b[1] + b[3]) / 2)
+        if u["i"] + 1 < len(U):
+            line.move(list(range(u["i"] + 1, len(U))), dx=old_w * (k - 1.0))
         n_moves["size"] += 1
 
-    # 2. relations in reading order, each measured on the CURRENT geometry
-    for j in range(1, len(U)):
-        rels = [r for r in S._relations(U) if r[2]["i"] == j]
-        if not rels:
-            continue
-        rel, p, u, rr, _ = rels[0]
-        pb, ub = p["eng_box"], u["eng_box"]
-        if rel == "hz":
-            tag = S._level_tag(u["lvl"])
-            if tag in SKIP_GAP_TAGS:
-                continue
-            space = u.get("spb") or (("t" in p["lvl"] or "t" in u["lvl"]) and (ub[0] - rr) / xe > S.SPACE_XH)
-            r = est("gap", S.chain((p["sym"], u["sym"]), tag + ("|sp" if space else "")))
-            if r is not None:
-                line.move(list(range(j, len(U))), dx=r * xe)
-                n_moves["gap"] += 1
-        elif rel in ("sup", "sub"):
+    rels = list(S._relations(U))  # structural: depends on level paths only, so computed once
+
+    # 2. scripts, per base: every script group is placed relative to its base on its own (siblings such as the
+    #    sub and sup of x_i^2 do not push each other); the rest of the line then shifts ONCE by the change of the
+    #    base's script-cluster right edge. Innermost bases first, so nested scripts are settled before their group.
+    by_base: Dict[int, List[Tuple[str, int]]] = {}
+    for rel, p, u, _, _ in rels:
+        if rel in ("sup", "sub"):
+            by_base.setdefault(p["i"], []).append((rel, u["i"]))
+    for bi in sorted(by_base, key=lambda i: -len(S._eff(U[i]["lvl"]))):
+        p = U[bi]
+        groups = [(rel, j, _group(U, j)) for rel, j in by_base[bi]]
+        cluster = sorted({g for _, _, grp in groups for g in grp})
+        old_right = max(U[g]["eng_box"][2] for g in cluster)
+        for rel, j, grp in groups:
+            u = U[j]
             ctx = [f"{rel}|{c}" for c in S.chain((p["sym"], u["sym"]))]
-            grp = _group(U, j)
+            gb = [min(U[g]["eng_box"][0] for g in grp), min(U[g]["eng_box"][1] for g in grp),
+                  max(U[g]["eng_box"][2] for g in grp), max(U[g]["eng_box"][3] for g in grp)]
+            k, dx, dy = 1.0, 0.0, 0.0
             if u["sym"] not in flat and S.subclass(u["sym"]) in S.LETTER_SUBS:
                 r = est("script_size", ctx)
-                es = S._h(ub) / S._ratio(u["sym"]) / xe
+                es = S._h(u["eng_box"]) / S._ratio(u["sym"]) / xe
                 if r is not None and es > 0:
                     k = float(np.clip((es + r) / es, 0.6, 1.6))
-                    gb = [min(U[g]["eng_box"][0] for g in grp), min(U[g]["eng_box"][1] for g in grp),
-                          max(U[g]["eng_box"][2] for g in grp), max(U[g]["eng_box"][3] for g in grp)]
-                    line.move(grp, k=k, cx=gb[0], cy=(gb[1] + gb[3]) / 2)
-                    later = [g for g in range(grp[-1] + 1, len(U))]
-                    if later:
-                        line.move(later, dx=(gb[2] - gb[0]) * (k - 1.0))
             rdx = est("script_dx", ctx)
-            if rdx is not None:
-                line.move(list(range(j, len(U))), dx=rdx * xe)
+            dx = (rdx or 0.0) * xe
             if S._classify_symbol(p["sym"]) not in ("descender", "full_descender"):
-                rdy = est("script_dy", ctx)
-                if rdy is not None:
-                    line.move(grp, dy=rdy * xe)
+                dy = (est("script_dy", ctx) or 0.0) * xe
+            line.move(grp, k=k, cx=gb[0], cy=(gb[1] + gb[3]) / 2, dx=dx, dy=dy)
             n_moves["script"] += 1
+        new_right = max(U[g]["eng_box"][2] for g in cluster)
+        if cluster[-1] + 1 < len(U):
+            line.move(list(range(cluster[-1] + 1, len(U))), dx=new_right - old_right)
+
+    # 3. same-level gaps, in reading order. Each shift moves the unit and everything after it, so a pair's
+    #    current distance is unaffected by earlier shifts. Skipped: fraction/radical parts (centred on the bar)
+    #    and stacked limits (centred under/over their operator).
+    for rel, p, u, _, _ in rels:
+        if rel != "hz":
+            continue
+        tag = S._level_tag(u["lvl"])
+        if tag in SKIP_GAP_TAGS or any(c in S._eff(u["lvl"]) for c in "ou"):
+            continue
+        j = u["i"]
+        group_right = max([U[g]["eng_box"][2] for g in range(p["i"], j)])
+        space = u.get("spb") or (("t" in p["lvl"] or "t" in u["lvl"]) and (u["eng_box"][0] - group_right) / xe > S.SPACE_XH)
+        ctx = S.chain((p["sym"], u["sym"]), tag + ("|sp" if space else ""))
+        r = est("gap", ctx)
+        if r is not None and tag == "|T" and not space:
+            # Inside a word the bank's gap is measured on the pairs the user did NOT join; joined pairs (rate
+            # `join`) have ~no gap and the engine cannot join, so apply the expected value over both cases.
+            jr = est("join", S.chain((p["sym"], u["sym"]), tag))
+            r *= 1.0 - (jr or 0.0)
+        if r is not None:
+            line.move(list(range(j, len(U))), dx=r * xe)
+            n_moves["gap"] += 1
     if report is not None:
         report.update(n_moves, xe=round(xe, 3))
     return line.strokes

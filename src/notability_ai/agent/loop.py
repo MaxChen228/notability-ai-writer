@@ -12,6 +12,7 @@ written to the trace; `on_event` lets a UI show progress.
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -25,7 +26,7 @@ OnEvent = Callable[[str, Dict[str, Any]], None]
 
 @dataclass
 class RunResult:
-    status: str  # done | max_steps | stuck
+    status: str  # done | incomplete | max_steps | stuck | stopped
     answer: str
     steps: int
     calls: List[Dict[str, Any]] = field(default_factory=list)
@@ -58,14 +59,25 @@ class Agent:
         if self.on_event:
             self.on_event(kind, data)
 
-    def run(self, task: str) -> RunResult:
-        messages: List[Dict[str, Any]] = [{"role": "system", "content": self.system_prompt()},
-                                          {"role": "user", "content": task}]
+    def conversation(self) -> "Conversation":
+        return Conversation(self)
+
+    def run(self, task: str, messages: Optional[List[Dict[str, Any]]] = None,
+            stop: Optional[threading.Event] = None) -> RunResult:
+        """One user turn. `messages`: an ongoing conversation (system message first) to continue in place;
+        `stop`: set it to end the turn at the next safe point (between model calls / tool calls)."""
+        if messages is None:
+            messages = [{"role": "system", "content": self.system_prompt()}]
+        messages.append({"role": "user", "content": task})
         specs = self.tools.specs()
         res = RunResult("max_steps", "", 0)
         errors = 0
+        stopped = lambda: stop is not None and stop.is_set()  # noqa: E731
         self._emit("start", model=self.model.name, task=task, tools=[s["function"]["name"] for s in specs])
         for step in range(1, self.max_steps + 1):
+            if stopped():
+                res.status = "stopped"
+                break
             res.steps = step
             turn = self.model.chat(messages, specs)
             for k, v in turn.usage.items():
@@ -74,9 +86,14 @@ class Agent:
             self._emit("turn", step=step, content=turn.content, finish=turn.finish_reason,
                        calls=[{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls])
             if not turn.tool_calls:
-                res.status, res.answer = "done", turn.content
+                cut = turn.finish_reason in ("length", "incomplete", "max_output_tokens", "content_filter")
+                res.status, res.answer = ("incomplete" if cut else "done"), turn.content
                 break
             for call in turn.tool_calls:
+                if stopped():  # every tool call still needs a result message, or the history is invalid
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "content": '{"ok": false, "error": "stopped by the user"}'})
+                    continue
                 r = self.tools.call(call.name, call.arguments, self.confirm)
                 content = r.to_content()
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
@@ -90,6 +107,17 @@ class Agent:
                 break
         self._emit("end", **res.summary())
         return res
+
+
+class Conversation:
+    """Multi-turn chat with one agent: the history (and the system prompt, fixed at the start) persists."""
+
+    def __init__(self, agent: Agent):
+        self.agent = agent
+        self.messages: List[Dict[str, Any]] = [{"role": "system", "content": agent.system_prompt()}]
+
+    def send(self, text: str, stop: Optional[threading.Event] = None) -> RunResult:
+        return self.agent.run(text, messages=self.messages, stop=stop)
 
 
 def _loads(s: str) -> Any:

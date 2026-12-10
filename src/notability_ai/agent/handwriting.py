@@ -5,7 +5,7 @@ timeouts stay out of the agent process; the CLI's one-line JSON is the contract)
 workspace. Publishing to Notability is the only effect outside the project and always needs confirmation.
 
 Stages the model drives:
-  adapt  sync_template -> adapt_layout -> style_status   (learn the user's glyphs and layout habits)
+  adapt  style_status, adapt_layout, sync_template, audit_card -> make/publish_practice_sheet -> ingest_practice
   write  capabilities / inspect_source -> preview -> save_plan -> build -> (fix warnings) -> publish
   memory remember / forget                               (preferences and lessons, kept across sessions)
 """
@@ -43,9 +43,11 @@ Workflow
 4. publish only if the user asked to put it into Notability (it asks the user to confirm).
 5. Final answer: what was written, where the files are (build dir / sheet.png), remaining warnings.
 
-Adaptation (when the user asks to (re)learn their handwriting or style data is missing):
-sync_template pulls their template note and rebuilds the glyph card (run dry first); adapt_layout measures
-their spacing/size/script habits from past notes (slow, minutes); style_status reports what is learned.
+Adaptation (when the user asks to (re)learn their handwriting, or style data is missing/stale):
+- style_status: what is learned. adapt_layout: measure spacing/size/script habits from past notes (slow).
+- sync_template: rebuild the glyph card from their master template note (dry first, then for real).
+- audit_card -> make_practice_sheet(suggested symbols) -> publish_practice_sheet -> (user fills it on the iPad)
+  -> ingest_practice (dry first, then for real). Choose practice symbols from the audit evidence and say why.
 
 LaTeX rules: matplotlib mathtext subset + \\text{}, aligned, cases, pmatrix; no $ signs. Cannot write CJK or
 '#'. Keep lines <= ~70 chars, short student style (\\Rightarrow over prose), box the final answer
@@ -81,8 +83,21 @@ def nbw(*args: str, timeout: float = 600.0) -> Any:
     return data
 
 
+def _drop_nulls(v: Any) -> Any:
+    """Models send null for "not given" at any depth; the plan file should not carry them."""
+    if isinstance(v, dict):
+        return {k: _drop_nulls(x) for k, x in v.items() if x is not None}
+    if isinstance(v, list):
+        return [_drop_nulls(x) for x in v if x is not None]
+    return v
+
+
 def _plan_schema() -> Dict[str, Any]:
-    line = {"description": "LaTeX string, or {t, box?, indent?, fs?}"}
+    line = {"anyOf": [
+        {"type": "string", "description": "one LaTeX line"},
+        {"type": "object", "required": ["t"], "additionalProperties": False, "properties": {
+            "t": {"type": "string", "description": "LaTeX"}, "box": {"type": "boolean", "description": "draw a box (final answer)"},
+            "indent": {"type": "number"}, "fs": {"type": "number"}}}]}
     flow = {"type": "object", "required": ["page", "region", "lines"], "properties": {
         "page": {"type": "integer", "description": "0-based page index"},
         "region": {"description": "[x0,y0,x1,y1] in pt, or \"below\" (under composed images)"},
@@ -127,17 +142,15 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
                      layout={"type": "boolean", "description": "apply the learned layout (default true)"},
                      fontsize={"type": "number"}))
     def preview(lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
-        args = ["try", *lines, "--fs", str(fontsize)]
-        if layout and BANK.exists():
-            args.append("--layout")
-        return nbw(*args)
+        flags = ["--fs", str(fontsize), *(["--layout"] if layout and BANK.exists() else [])]
+        return nbw("try", *flags, "--", *lines)  # "--": lines such as "-2x=4" are not options
 
     @reg.tool("Save a page plan into the workspace (overwrites same name). Paths in the plan must be absolute.",
               params(["name", "plan"], name={"type": "string", "description": "file stem, e.g. hw2"},
                      plan=_plan_schema()))
     def save_plan(name: str, plan: Dict[str, Any]) -> Any:
         p = plan_path(name)
-        plan = {k: v for k, v in plan.items() if v is not None}
+        plan = _drop_nulls(plan)
         for key, v in memory.entries.items():  # remembered plan defaults: key "plan.<field>"
             if key.startswith("plan."):
                 plan.setdefault(key[5:], v["value"])
@@ -157,21 +170,77 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
         res = nbw("build", str(p), timeout=900)
         if not res.get("strokes"):
             res["problem"] = "nothing was written (0 strokes): check flow page indices and regions"
+        missing = (res.get("warn") or {}).get("missing")
+        if missing:
+            res["must_fix"] = (f"these were drawn as placeholder dashes: {sorted(missing)}. Rewrite or remove them, "
+                               "build again, and tell the user what was left out (CJK cannot be written).")
         return res
 
-    @reg.tool("Import a built plan into Notability (replaces older notes with the same title in that folder). "
-              "Needs the user's confirmation; use only when the user asked for it.",
-              params(["name"], name={"type": "string"}), confirm=True)
-    def publish(name: str) -> Any:
-        p = plan_path(name)
-        if not (workspace / f"{name}.ntb").exists():
+    def built_ntb(name: str) -> Path:
+        p, ntb = plan_path(name), workspace / f"{name}.ntb"
+        if not ntb.exists():
             raise FileNotFoundError(f"{name}.ntb not built; call build first")
-        return nbw("publish", str(p), timeout=300)
+        if p.stat().st_mtime > ntb.stat().st_mtime:
+            raise RuntimeError(f"plan {name!r} changed after the last build; build again before publishing")
+        return ntb
 
-    @reg.tool("Pull the user's template note from Notability and rebuild the glyph card. dry=true writes to a "
-              "scratch copy (inspect the log first).", params([], dry={"type": "boolean"}))
+    def describe_publish(name: str) -> str:
+        built_ntb(name)
+        d = nbw("publish", str(plan_path(name)), "--dry", timeout=120)
+        trash = f"; moves {len(d['would_trash'])} older note(s) with this title to the trash" if d["would_trash"] else ""
+        return f"import '{d['title']}' into Notability folder '{d['folder']}'{trash}"
+
+    @reg.tool("Import a built plan into Notability (older notes with the same title in that folder go to the "
+              "trash). Needs the user's confirmation; use only when the user asked for it.",
+              params(["name"], name={"type": "string"}), confirm=True, describe=describe_publish)
+    def publish(name: str) -> Any:
+        built_ntb(name)
+        return nbw("publish", str(plan_path(name)), timeout=300)
+
+    @reg.tool("Pull the user's master template note from Notability and rebuild the glyph card. dry=true (default) "
+              "writes a scratch copy - inspect its log first; dry=false replaces the live card (backed up, asks the "
+              "user).", params([], dry={"type": "boolean"}), confirm=lambda a: a.get("dry", True) is False,
+              describe=lambda dry=True: "rebuild the live glyph card from the master template note (a backup is kept)")
     def sync_template(dry: bool = True) -> Any:
         return nbw("card-sync", *(["--dry"] if dry else []), timeout=900)
+
+    @reg.tool("Find where the glyph card is weak, from the user's own notes: symbols their notes need but the card "
+              "lacks, symbols with few variants, and card glyphs that match their real writing worst. Returns a "
+              "suggested practice list.", params([], top={"type": "integer"}))
+    def audit_card(top: int = 15) -> Any:
+        return nbw("audit", "--top", str(top), timeout=900)
+
+    @reg.tool("Make a practice template note for up to 30 symbols (10 boxes each, same guide lines as the master "
+              "template). Returns its files and a page preview; publish it with publish_practice_sheet.",
+              params(["symbols", "name"], symbols={"type": "array", "items": {"type": "string"}},
+                     name={"type": "string", "description": "letters/digits/-/_ only"}))
+    def make_practice_sheet(symbols: List[str], name: str) -> Any:
+        return nbw("practice", "--name", name, "--", *symbols, timeout=300)
+
+    def practice_files(name: str) -> Dict[str, Path]:
+        d = ROOT / "data" / "practice" / name
+        f = {"ntb": d / f"Practice-{name}.ntb", "spec": d / "spec.json"}
+        if not f["ntb"].exists():
+            raise FileNotFoundError(f"no practice sheet {name!r}; call make_practice_sheet first")
+        return f
+
+    @reg.tool("Put a practice sheet into Notability for the user to fill on the iPad (asks the user).",
+              params(["name"], name={"type": "string"}), confirm=True,
+              describe=lambda name: f"import practice sheet 'Practice-{name}' into Notability folder 'Handwriting AI'")
+    def publish_practice_sheet(name: str) -> Any:
+        f = practice_files(name)
+        return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem, timeout=300)
+
+    @reg.tool("Read a filled practice sheet back from Notability into the glyph card. dry=true (default) writes a "
+              "scratch copy; dry=false updates the live card (backed up, asks the user). A symbol filled 6+ times "
+              "replaces its old variants, fewer are added to them.",
+              params(["name"], name={"type": "string"}, dry={"type": "boolean"}),
+              confirm=lambda a: a.get("dry", True) is False,
+              describe=lambda name, dry=True: f"update the live glyph card from the filled 'Practice-{name}' note (backup kept)")
+    def ingest_practice(name: str, dry: bool = True) -> Any:
+        f = practice_files(name)
+        return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto",
+                   *(["--dry"] if dry else []), timeout=900)
 
     @reg.tool("Learn the user's layout habits from their past notes: refit=true re-measures every line "
               "(slow, ~10 min), then rebuilds the layout bank with held-out validation.",
@@ -185,20 +254,11 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
         out["bank"] = {k: stats.get(k) for k in ("bank", "chart", "samples", "heldout", "loso_size")}
         return out
 
-    @reg.tool("What has been learned so far: glyph card and layout bank presence, sizes and dates.")
+    @reg.tool("What has been learned so far: glyph card (symbols, variants) and layout bank (date, settings).")
     def style_status() -> Any:
-        card = ROOT / "data" / "penmark_card" / "personal_card.json"
+        from ..adapt import profile
 
-        def info(p: Path) -> Optional[Dict[str, Any]]:
-            return {"path": str(p), "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))} if p.exists() else None
-
-        res: Dict[str, Any] = {"glyph_card": info(card), "layout_bank": info(BANK)}
-        if res["glyph_card"]:
-            res["glyph_card"]["symbols"] = len(json.loads(card.read_text(encoding="utf-8"))["symbols"])
-        if res["layout_bank"]:
-            meta = json.loads(BANK.read_text(encoding="utf-8")).get("_meta", {})
-            res["layout_bank"]["meta"] = {k: v for k, v in meta.items() if not isinstance(v, (list, dict))}
-        return res
+        return profile()
 
     @reg.tool("Store a durable fact about the user (preference, correction, adaptation result). "
               "Keys 'plan.<field>' (e.g. plan.fontsize, plan.folder, plan.grid_blank) become defaults of every new plan.",
@@ -214,9 +274,11 @@ def build_tools(workspace: Path, memory: MemoryStore) -> ToolRegistry:
     return reg
 
 
-def make_agent(model, session: Optional[str] = None, confirm=None, on_event=None, max_steps: int = 40) -> Agent:
-    session = session or time.strftime("%Y%m%d-%H%M%S")
-    run_dir = RUNS_DIR / session
-    memory = MemoryStore(AGENT_DIR / "memory.json")
+def make_agent(model, session: Optional[str] = None, confirm=None, on_event=None, max_steps: int = 40,
+               run_dir: Optional[Path] = None, memory_path: Optional[Path] = None) -> Agent:
+    """run_dir: workspace + trace (default outputs/agent/<session>); memory_path: default the user's real memory
+    (evaluations pass a throwaway one so they neither read nor change it)."""
+    run_dir = run_dir or RUNS_DIR / (session or time.strftime("%Y%m%d-%H%M%S"))
+    memory = MemoryStore(memory_path or AGENT_DIR / "memory.json")
     return Agent(model=model, tools=build_tools(run_dir, memory), instructions=INSTRUCTIONS, memory=memory,
                  max_steps=max_steps, confirm=confirm, trace=Trace(run_dir / "trace.jsonl"), on_event=on_event)

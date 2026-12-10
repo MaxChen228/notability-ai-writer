@@ -37,7 +37,7 @@ CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
 W, H = 612.0, 792.0
 BLANK_REGION = [62.0, 58.0, W - 50.0, H - 48.0]
 SHRINK_WARN = 0.92
-# Tokens the card cannot write; stripped before layout and reported.
+# Tokens the card cannot write (until the user practises them); stripped before layout and reported.
 _STRIP = [(re.compile(r"(?:\\ )*\\#"), r"\#")]
 
 
@@ -80,25 +80,25 @@ def _compose_pdf(compose: List[dict], grid: bool):
     return doc, bottoms
 
 
-def _load_layout(spec):
+def _load_layout(spec, base: Path):
     """Plan `layout`: false/None -> engine layout; true -> default bank; str -> bank path. Missing bank = error."""
     if not spec:
         return None
     from .layout_stats import BANK, LayoutBank
 
-    path = BANK if spec is True else Path(spec).expanduser()
+    path = BANK if spec is True else Path(_abs(base, spec))
     if not path.exists():
         raise ValueError(f"layout bank not found: {path} (run `nbw fit-layout` then `nbw layout-stats`)")
     return LayoutBank.load(path)
 
 
 class _Builder:
-    def __init__(self, plan: dict):
+    def __init__(self, plan: dict, base: Path = Path(".")):
         self.fs0 = float(plan.get("fontsize", 13.0))
         seed = int(plan.get("seed", 20261210))
         self.rng = random.Random(seed)
         self.bank = LosslessPersonalBank(str(CARD), seed=seed)
-        self.layout = _load_layout(plan.get("layout", False))
+        self.layout = _load_layout(plan.get("layout", False), base)
         self.warn: Dict[str, Any] = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
 
     def line(self, spec, label: str, idx: int, x0, x1, base_y, page_idx) -> Tuple[list, tuple, float]:
@@ -108,6 +108,8 @@ class _Builder:
         indent = float(spec.get("indent", 0.0))
         tex = spec["t"]
         for rx, name in _STRIP:
+            if name.lstrip("\\") in self.bank.bank:  # the user has practised it: write it, do not strip
+                continue
             if rx.search(tex):
                 tex = rx.sub("", tex)
                 self.warn["stripped"].append(f"{label}#{idx}:{name}")
@@ -155,7 +157,7 @@ def build(plan_path: str, out: Optional[str] = None, previews: bool = True) -> D
     base = plan_file.parent
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     out_ntb = Path(_abs(base, out or plan.get("out") or plan_file.with_suffix(".ntb").name))
-    b = _Builder(plan)
+    b = _Builder(plan, base)
     grid = bool(plan.get("grid_blank", False))
 
     flows = [dict(f) for f in plan["flows"]]
