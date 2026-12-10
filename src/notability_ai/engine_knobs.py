@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from typing import Any
 
 ENV = "NBW_KNOBS"
+SIZE_MATCH_MODES = ("off", "units", "uniform")
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,23 @@ class Knobs:
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
     damp_gain: float = 0.25
     damp_clip: float = 0.05
+    # route1_bank pick_size_matched variant preference. "off": legacy (page-pt target height vs card-unit variant
+    # height, so in practice always the 6 smallest variants); "units": target converted to card units
+    # (target_h / sc_global); "uniform": no size preference (any variant outside the LRU window).
+    size_match_fix: str = "off"
+    # route1_bank per-glyph rigid jitter, iid per bank glyph, truncated at jit_trunc SDs (0 = off):
+    # log-scale SD, rotation SD (rad, about the glyph anchor), vertical offset SD (em = font size).
+    # Horizontal offsets are not jittered here: tex_box_engine re-anchors every glyph box at its ink minx.
+    jit_ls: float = 0.0
+    jit_rot: float = 0.0
+    jit_dy: float = 0.0
+    jit_trunc: float = 2.5
+
+    def __post_init__(self) -> None:
+        if self.size_match_fix not in SIZE_MATCH_MODES:
+            raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")
+        if self.jit_trunc <= 0.0:
+            raise ValueError(f"knob jit_trunc must be > 0, got {self.jit_trunc!r}")
 
 
 DEFAULT = Knobs()
