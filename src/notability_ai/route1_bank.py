@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import engine_knobs
+from . import engine_knobs, glyph_ratios
 from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
 from .symbols import (
     ASCENDERS,
@@ -65,14 +65,18 @@ def transform_raw_bezier_stroke(
     page_idx: int = 0,
     shear_x: float = 0.0,
     aspect_x: float = 1.0,
+    below_stretch: float = 1.0,
 ) -> tuple[dict[str, Any] | None, tuple[float, float, float, float]]:
-    """Exact mathematically lossless affine + elastic micro-warp on native Notability cubic Bezier segments."""
+    """Exact mathematically lossless affine + elastic micro-warp on native Notability cubic Bezier segments.
+    below_stretch != 1 additionally stretches control points below the anchor line (piecewise-linear, continuous)."""
     cr, sr = math.cos(rot), math.sin(rot)
     ox, oy = float(st["ox"]), float(st["oy"])
 
     def xform(x_abs: float, y_abs: float):
         rx = x_abs - src_mx
         ry = y_abs - src_my
+        if ry > 0.0 and below_stretch != 1.0:
+            ry *= below_stretch
         dx = (rx * aspect_x + ry * shear_x) * sc
         dy = ry * sc
         return dst_mx + dx * cr - dy * sr, dst_my + dx * sr + dy * cr
@@ -132,6 +136,38 @@ def _estimate_slant(v: dict[str, Any]) -> float | None:
         return None
     sl = (top_p[0] - bot_p[0]) / dy
     return sl if -0.35 <= sl <= 0.45 else None
+
+
+def _variant_lean(v: dict[str, Any]) -> float | None:
+    """Lean (tan, + = top right) of a variant's near-vertical ink, length-weighted; None if it has almost none."""
+    num = den = 0.0
+    for st in v.get("strokes", []):
+        pts = sample_bezier_stroke_arclen(st, n_samples=24)
+        for (x0, y0, *_), (x1, y1, *_) in zip(pts, pts[1:]):
+            dx, dy = x1 - x0, y1 - y0
+            if abs(dy) > 1.5 * abs(dx):
+                if dy > 0:  # orient upward (y grows downward)
+                    dx, dy = -dx, -dy
+                seg = math.hypot(dx, dy)
+                num += seg * math.atan2(dx, -dy)
+                den += seg
+    return math.tan(num / den) if den > 0 else None
+
+
+_SPECIAL_IDEAL_RATIO = {"∞": 0.90, "∂": 1.44, "∇": 1.44, "1": 1.44, "f": 1.66}
+
+
+def _ideal_ratio(key: str, cls: str, table: str) -> float:
+    """Target height / x-height for a letter-like glyph: built-in ideals, or a fitted glyph_ratios table.
+    The table applies to letters (and letter ligatures) only: real notes write digits near x-height, which would make
+    1 vs l and 0 vs o differ by shape alone, so digits keep the built-in ideals."""
+    if table and key.isalpha():
+        sym_r, cls_r = glyph_ratios.load(table)
+        if key in sym_r:
+            return sym_r[key]
+        if key not in _SPECIAL_IDEAL_RATIO and cls in cls_r:
+            return cls_r[cls]
+    return _SPECIAL_IDEAL_RATIO.get(key, IDEAL_HEIGHT_RATIO.get(cls, 1.00))
 
 
 def _is_closed_glyph(v: dict[str, Any]) -> bool:
@@ -299,6 +335,7 @@ class LosslessPersonalBank:
         self.global_med_pressure: float = 1.32
         self.natural_slant: float = 0.05
         self._sym_stats: dict[str, dict[str, float]] = {}
+        self._sym_lean: dict[str, float] = {}  # lazy per-symbol median card lean (tan), for the deslant knob
         # Symbols that had no card glyph and were drawn as a placeholder dash (reset per build).
         self.missing: Counter = Counter()
         # Biomechanical AR(1) wrist-inertia state (low-frequency smooth drift across consecutive glyphs!)
@@ -747,9 +784,9 @@ class LosslessPersonalBank:
         sym_med_h = float(stat["med_h"]) if stat else src_h
         sym_med_w = float(stat["med_w"]) if stat else src_w
         xh_guide = max(4.0, float(chosen.get("x_height_guide", self.x_height_guide)))
-        x_h_target = c.fs * 0.56
-        # Damped intra-symbol variant variation: preserves natural ±5% human nuance, kills 1.5x outliers!
         kn = engine_knobs.current()
+        x_h_target = c.fs * kn.xh_frac
+        # Damped intra-symbol variant variation: preserves natural ±5% human nuance, kills 1.5x outliers!
         damped_var = min(1.0 + kn.damp_clip, max(1.0 - kn.damp_clip, 1.0 + kn.damp_gain * (src_h / max(1.0, sym_med_h) - 1.0)))
         micro_var = self._advance_motor()
         fit = _GlyphFit(
@@ -766,11 +803,15 @@ class LosslessPersonalBank:
             damped_var=damped_var,
         )
         sc, src_my, dst_my = self._scale_for_glyph(key, fit, c, micro_var)
+        # descender knob: lengthen only the part below the baseline anchor (g, y, p, ligatures that dip, f, Q, J)
+        below = kn.desc_stretch if stat and stat["cons_dip"] > 0.05 else 1.0
 
         dst_mx = c.gx + 0.48 * c.adv
         # Biomechanical AR(1) rotation, shear, and aspect (smooth wrist inertia instead of IID noise!)
         rot = c.line_slope + self._motor_rot + self.rng.uniform(-0.004, 0.004)
         shear_x = self._motor_shear + self.rng.uniform(-0.008, 0.008)
+        if kn.deslant:
+            shear_x += kn.deslant * max(0.0, self._symbol_lean(key) - math.tan(math.radians(kn.slant_target_deg)))
         aspect_x = self._motor_aspect * self.rng.uniform(0.99, 1.01)
         # Gently narrow ':' so horizontal dash-like template dots read unmistakably as a colon (not '=')!
         if key == ":":
@@ -779,7 +820,15 @@ class LosslessPersonalBank:
         p_scale = float(chosen.get("_p_scale", 1.0))
         nib_scale = min(1.04, max(0.72, (c.fs / 13.5) ** 0.42))
         stroke_w = c.base_width * nib_scale * p_scale
-        return self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c)
+        return self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c, below)
+
+    def _symbol_lean(self, key: str) -> float:
+        """Median card lean of a symbol (tan, + = top right): length-weighted near-vertical segments of each variant."""
+        if key not in self._sym_lean:
+            leans = [ln for v in self.bank.get(key, []) if (ln := _variant_lean(v)) is not None]
+            leans.sort()
+            self._sym_lean[key] = leans[len(leans) // 2] if leans else 0.0
+        return self._sym_lean[key]
 
     def _advance_motor(self) -> float:
         """Advance the AR(1) wrist-inertia state one glyph; returns this glyph's micro scale variation."""
@@ -802,6 +851,7 @@ class LosslessPersonalBank:
         aspect_x: float,
         stroke_w: float,
         c: _GlyphCell,
+        below_stretch: float = 1.0,
     ):
         out_sts = []
         minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
@@ -818,6 +868,7 @@ class LosslessPersonalBank:
                 page_idx=c.page_idx,
                 shear_x=shear_x,
                 aspect_x=aspect_x,
+                below_stretch=below_stretch,
             )
             if nst is not None:
                 out_sts.append(nst)
@@ -897,28 +948,19 @@ class LosslessPersonalBank:
         """Golden-spot normalization for letters and ligatures, anchored to the card's global x-height scale."""
         clamp = c.scale_clamp
         src_h = fit.src_h
-        ideal_ratio = IDEAL_HEIGHT_RATIO.get(fit.cls, 1.00)
-        if key == "∞":
-            ideal_ratio = 0.90
-        elif key in ("∂", "∇"):
-            ideal_ratio = 1.44
-        elif key == "1":
-            ideal_ratio = 1.44
-        elif key == "f":
-            ideal_ratio = 1.66
+        kn = engine_knobs.current()
+        ideal_ratio = _ideal_ratio(key, fit.cls, kn.ratio_table)
 
         raw_ratio = fit.sym_med_h / fit.xh_guide
         # Gentle spring (0.48) preserves natural personal scale while taming extreme outliers!
-        spring = 0.48
-        clamped_raw = min(ideal_ratio * 1.28, max(ideal_ratio * 0.78, raw_ratio))
+        spring = kn.letter_spring
+        clamped_raw = min(ideal_ratio * kn.letter_clamp[1], max(ideal_ratio * kn.letter_clamp[0], raw_ratio))
         eff_ratio = (1.0 - spring) * clamped_raw + spring * ideal_ratio
         sc_raw = (fit.x_h_target * eff_ratio * fit.damped_var * micro_var) / src_h
 
         # Safety band around sc_global so ligatures (es, ing) never shrink 40% & a/e never bloat 1.4x!
-        if len(key) >= 2:
-            sc_lo, sc_hi = fit.sc_global * 0.86, fit.sc_global * 1.14
-        else:
-            sc_lo, sc_hi = fit.sc_global * 0.76, fit.sc_global * 1.24
+        band = kn.lig_band if len(key) >= 2 else kn.letter_band
+        sc_lo, sc_hi = fit.sc_global * band[0], fit.sc_global * band[1]
         sc = _clamp_scale(min(max(sc_raw, sc_lo), sc_hi), clamp)
 
         # Typographic optical overshoot (+2.5% x-height) for round-bottom letters so curved bottoms

@@ -28,6 +28,31 @@ class Knobs:
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
     damp_gain: float = 0.25
     damp_clip: float = 0.05
+    # route1_bank._letter_scale (E5 vertical proportions): letter height ratio (to the x-height) =
+    # (1 - letter_spring) * clip(card ratio, letter_clamp * ideal) + letter_spring * ideal, then the scale is kept
+    # within letter_band (single glyphs) / lig_band (ligatures) times the card's global scale.
+    letter_spring: float = 0.48
+    letter_clamp: tuple[float, float] = (0.78, 1.28)
+    letter_band: tuple[float, float] = (0.76, 1.24)
+    lig_band: tuple[float, float] = (0.86, 1.14)
+    # ideal ratios: "" = symbols.IDEAL_HEIGHT_RATIO; else a glyph_ratios table (per-symbol, then per-class medians)
+    ratio_table: str = ""
+    # stretch of the ink below the baseline for glyphs that dip under it (descenders); 1 = card shape
+    desc_stretch: float = 1.0
+    # engine x-height as a fraction of the font size
+    xh_frac: float = 0.56
+    # deslant (E5): add deslant * max(0, tan(symbol's median card lean) - tan(slant_target_deg)) to the glyph shear
+    deslant: float = 0.0
+    slant_target_deg: float = 5.0
+    # tex_box_engine horizontal spacing (E7)
+    # \text letters: with probability prose_gap_p, keep >= prose_gap_xh * x-height (* lognormal(prose_gap_sigma))
+    # of clear ink between consecutive glyphs; 0 = optical kerning only
+    prose_gap_xh: float = 0.0
+    prose_gap_p: float = 1.0
+    prose_gap_sigma: float = 0.0
+    word_gap_scale: float = 1.0  # \text inter-word gap
+    op_gap_scale: float = 1.0  # math gap around = + - etc. (WIDE_OPS / MED_OPS)
+    gap_jitter: float = 1.0  # half-width scale of the math hlist gap jitter
 
 
 DEFAULT = Knobs()

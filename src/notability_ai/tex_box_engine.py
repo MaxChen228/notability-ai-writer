@@ -33,6 +33,7 @@ from matplotlib._mathtext import (
 from matplotlib.font_manager import FontProperties
 from matplotlib.ft2font import LoadFlags
 
+from . import engine_knobs
 from .layout_apply import apply as _apply_layout
 from .strokes import (
     ink_bbox,
@@ -910,9 +911,9 @@ def _hlist_gap(b: Box, prev_sym: str, prev_block: bool, scripted: bool, gap_scal
     if scripted:
         gap = 1.05 * gap_scale
     elif b.sym in WIDE_OPS or prev_sym in WIDE_OPS:
-        gap = 5.0 * gap_scale
+        gap = 5.0 * gap_scale * engine_knobs.current().op_gap_scale
     elif b.sym in MED_OPS or prev_sym in MED_OPS:
-        gap = 3.3 * gap_scale
+        gap = 3.3 * gap_scale * engine_knobs.current().op_gap_scale
     elif b.is_block or prev_block:
         gap = 3.8 * gap_scale
     elif prev_sym in (",", ":", ";"):
@@ -1310,11 +1311,12 @@ class TeXBoxRenderer:
             if out_boxes:
                 scripted = b.is_script or is_sup or is_sub
                 gap = _hlist_gap(b, prev_sym, prev_block, scripted, gap_scale)
+                jit = engine_knobs.current().gap_jitter
                 if scripted and not prev_block and prev_sym != " ":
                     opt_x = optical_x_target(out_boxes[-1], b, eff_sy, gap, no_intrude=is_sup)
-                    cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
+                    cur_x = opt_x + self.rng.uniform(-0.15 * jit, 0.20 * jit)
                 else:
-                    cur_x += gap + self.rng.uniform(-0.18, 0.25)
+                    cur_x += gap + self.rng.uniform(-0.18 * jit, 0.25 * jit)
             bs = b.shifted(cur_x - b.minx, eff_sy)
             if is_sup or is_sub:
                 bs.strokes = self._role(bs.strokes, "^" if is_sup else "_")
@@ -1614,9 +1616,9 @@ class TeXBoxRenderer:
                 cur_s = p.sym
                 eff_gap = gaps[i - 1] if gaps is not None else gap
                 if prev_s in WIDE_OPS or cur_s in WIDE_OPS:
-                    eff_gap = max(eff_gap, 5.0)
+                    eff_gap = max(eff_gap, 5.0 * engine_knobs.current().op_gap_scale)
                 elif prev_s in MED_OPS or cur_s in MED_OPS:
-                    eff_gap = max(eff_gap, 3.6)
+                    eff_gap = max(eff_gap, 3.6 * engine_knobs.current().op_gap_scale)
                 elif prev_s in ("∫", "∬", "∮", "∑", "∏"):
                     eff_gap = max(eff_gap, 4.2)
                 cur_x += eff_gap
@@ -1846,7 +1848,8 @@ class TeXBoxRenderer:
         lead_sp = text.startswith(" ")
         trail_sp = text.endswith(" ")
         words = text.strip().split()
-        word_gap = max(5.2, fs * 0.52)
+        kn = engine_knobs.current()
+        word_gap = max(5.2, fs * 0.52) * kn.word_gap_scale
         cur_x = word_gap * 0.6 if lead_sp else 0.0
         out_boxes: list[Box] = []
 
@@ -1878,6 +1881,7 @@ class TeXBoxRenderer:
                     else:
                         base_gap = 0.68 if first_ch in ".,;:!?)']\"" else 0.90
                         cur_x = optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
+                        cur_x = max(cur_x, out_boxes[-1].maxx + self._prose_min_gap(kn, fs))
                 bs = cb.shifted(cur_x - cb.minx, word_dy)
                 out_boxes.append(bs)
                 cur_x = max(cur_x, bs.maxx)
@@ -1896,6 +1900,13 @@ class TeXBoxRenderer:
             max(cur_x, max(b.maxx for b in out_boxes)),
             max(b.maxy for b in out_boxes),
         )
+
+    def _prose_min_gap(self, kn: engine_knobs.Knobs, fs: float) -> float:
+        """Sampled minimum clear ink gap between consecutive \\text glyphs (-inf = kerning only; draws no rng then)."""
+        if kn.prose_gap_xh <= 0 or (kn.prose_gap_p < 1.0 and self.rng.random() >= kn.prose_gap_p):
+            return -math.inf
+        g = kn.prose_gap_xh * fs * kn.xh_frac
+        return g * math.exp(self.rng.gauss(0.0, kn.prose_gap_sigma)) if kn.prose_gap_sigma > 0 else g
 
     def _render_underbrace(self, expr_tex: str, sub_tex: str, fs: float) -> Box:
         eb = self.render_latex_fragment(expr_tex, fs)
