@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import engine_knobs
 from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy
 from .symbols import (
     ASCENDERS,
@@ -748,7 +749,8 @@ class LosslessPersonalBank:
         xh_guide = max(4.0, float(chosen.get("x_height_guide", self.x_height_guide)))
         x_h_target = c.fs * 0.56
         # Damped intra-symbol variant variation: preserves natural ±5% human nuance, kills 1.5x outliers!
-        damped_var = min(1.05, max(0.95, 1.0 + 0.25 * (src_h / max(1.0, sym_med_h) - 1.0)))
+        kn = engine_knobs.current()
+        damped_var = min(1.0 + kn.damp_clip, max(1.0 - kn.damp_clip, 1.0 + kn.damp_gain * (src_h / max(1.0, sym_med_h) - 1.0)))
         micro_var = self._advance_motor()
         fit = _GlyphFit(
             ink=m,

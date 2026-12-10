@@ -237,9 +237,28 @@ def cmd_score(a) -> dict:
         import torch  # noqa: F401
     except ImportError as e:
         raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
-    from .naturalness import score
+    from . import engine_knobs
+    from .naturalness import score, score_v2
 
-    return score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats)  # seed: engine rng + split; real subset is fixed
+    try:
+        knobs = engine_knobs.from_json(a.knobs, base=engine_knobs.current()) if a.knobs else engine_knobs.current()
+    except ValueError as e:
+        raise CliError(str(e)) from e
+    with engine_knobs.use(knobs):
+        v2 = any(x is not None for x in (a.seeds, a.note_split, a.pairs_file, a.layout)) or a.diag_feats or a.no_label_fix or a.no_augment
+        if not v2:  # legacy protocol; seed: engine rng + split; real subset is fixed
+            return {**score(limit=a.limit or 4000, epochs=a.epochs, seed=a.seed, repeats=a.repeats), **({"knobs": engine_knobs.overrides()} if a.knobs else {})}
+        return score_v2(
+            split=a.note_split or "all",
+            seeds=a.seeds or 5,
+            seed=a.seed,
+            epochs=a.epochs,
+            pairs_file=a.pairs_file,
+            label_fix=not a.no_label_fix,
+            augment=not a.no_augment,
+            layout=a.layout,
+            diag_feats=a.diag_feats,
+        )
 
 
 def cmd_fit_layout(a) -> dict:
@@ -440,10 +459,19 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("glyphs", help="list what the handwriting card can write").set_defaults(fn=cmd_glyphs)
     sub.add_parser("verify", help="tests + Boss-100 + Paper-3 regression").set_defaults(fn=cmd_verify)
     s = sub.add_parser("score", help="naturalness: real-vs-engine detector AUC (0.5 = indistinguishable; lower is better)")
-    s.add_argument("--limit", type=int, default=4000)
+    s.add_argument("--limit", type=int, help="v1: real lines used (default 4000)")
     s.add_argument("--epochs", type=int, default=8)
-    s.add_argument("--seed", type=int, default=0)
-    s.add_argument("--repeats", type=int, default=3, help="detectors trained per run (AUC averaged)")
+    s.add_argument("--seed", type=int, default=0, help="v1: engine + split seed; v2: first CRN seed")
+    s.add_argument("--repeats", type=int, default=3, help="v1: detectors trained per run (AUC averaged)")
+    s.add_argument("--knobs", help="engine knobs JSON on top of env NBW_KNOBS, e.g. '{\"damp_gain\": 0.5}'")
+    v2 = s.add_argument_group("v2 protocol (any of these selects it: fixed pairs, CRN seeds, sliced/pessimistic AUC)")
+    v2.add_argument("--seeds", type=int, help="CRN seeds seed..seed+N-1 (default 5)")
+    v2.add_argument("--note-split", choices=["opt", "audit", "harvest", "all"], help="tune on opt, report on audit")
+    v2.add_argument("--pairs-file", help="restrict the universe to these line ids (one per line or a JSON list)")
+    v2.add_argument("--layout", type=float, metavar="VARIABILITY", help="render with the production layout bank (flow default 0.35)")
+    v2.add_argument("--diag-feats", action="store_true", help="add interpretable feature KS / single-feature AUC report")
+    v2.add_argument("--no-label-fix", action="store_true", help="raw OCR labels (old baseline)")
+    v2.add_argument("--no-augment", action="store_true", help="no pen-width/blur training augmentation")
     s.set_defaults(fn=cmd_score)
     s = sub.add_parser("fit-layout", help="fit engine layout onto every real line -> data/layout_fit/fits.jsonl + qa.png")
     s.add_argument("--limit", type=int)

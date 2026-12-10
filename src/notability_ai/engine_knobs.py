@@ -1,0 +1,92 @@
+"""Process-global engine knobs: tunable constants that experiments / `nbw score --knobs` override.
+
+Every field's default reproduces the shipped engine exactly (tests/test_golden.py pins that), so a knob
+only changes output when someone sets it. Engine code reads `current()` at call time, never caches it.
+
+Sources, in increasing precedence:
+  1. defaults (the dataclass)
+  2. env NBW_KNOBS='{"damp_gain": 0.5}' (read once at import; inherited by worker processes)
+  3. `set_knobs(...)` / `with use(...)` (e.g. `nbw score --knobs '<json>'`)
+Unknown keys are an error (a typo must not silently evaluate the baseline).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields, replace
+from typing import Any
+
+ENV = "NBW_KNOBS"
+
+
+@dataclass(frozen=True)
+class Knobs:
+    # route1_bank: intra-symbol variant height variation kept around the symbol median
+    # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
+    damp_gain: float = 0.25
+    damp_clip: float = 0.05
+
+
+DEFAULT = Knobs()
+
+
+def from_mapping(d: Mapping[str, Any] | None, base: Knobs = DEFAULT) -> Knobs:
+    d = dict(d or {})
+    known = {f.name: f for f in fields(Knobs)}
+    bad = sorted(set(d) - set(known))
+    if bad:
+        raise ValueError(f"unknown engine knob(s) {bad}; known: {sorted(known)}")
+    return replace(base, **{k: _coerce(k, getattr(base, k), v) for k, v in d.items()})
+
+
+def _coerce(name: str, cur: Any, v: Any) -> Any:
+    """JSON -> field type: lists become tuples, ints become floats; anything else must already match."""
+    if isinstance(cur, tuple) and isinstance(v, list | tuple):
+        return tuple(v)
+    if isinstance(cur, float) and isinstance(v, int) and not isinstance(v, bool):
+        return float(v)
+    if not isinstance(v, type(cur)) or (isinstance(v, bool) != isinstance(cur, bool)):
+        raise ValueError(f"knob {name}: expected {type(cur).__name__}, got {v!r}")
+    return v
+
+
+def from_json(s: str | None, base: Knobs = DEFAULT) -> Knobs:
+    if not s or not s.strip():
+        return base
+    d = json.loads(s)
+    if not isinstance(d, dict):
+        raise ValueError(f"{ENV} / --knobs must be a JSON object, got {type(d).__name__}")
+    return from_mapping(d, base)
+
+
+_current: Knobs = from_json(os.environ.get(ENV))
+
+
+def current() -> Knobs:
+    return _current
+
+
+def set_knobs(k: Knobs | Mapping[str, Any] | None) -> Knobs:
+    """Replace the process-global knobs (a mapping is applied on top of the defaults); returns the previous ones."""
+    global _current
+    prev = _current
+    _current = k if isinstance(k, Knobs) else from_mapping(k)
+    return prev
+
+
+@contextmanager
+def use(k: Knobs | Mapping[str, Any] | None) -> Iterator[Knobs]:
+    prev = set_knobs(k)
+    try:
+        yield _current
+    finally:
+        set_knobs(prev)
+
+
+def overrides(k: Knobs | None = None) -> dict[str, Any]:
+    """Only the fields that differ from the defaults (what to log next to a score)."""
+    k = k or _current
+    return {n: v for n, v in asdict(k).items() if v != getattr(DEFAULT, n)}
