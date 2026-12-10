@@ -635,6 +635,12 @@ class TeXBoxRenderer:
         self._gid += 1
         return [{**st, "gid": self._gid, "sym": sym} for st in sts]
 
+    @staticmethod
+    def _role(sts: List[dict], r: str) -> List[dict]:
+        """Prepend a structural role to each stroke's `lvl` path (outer -> inner): ^ sup, _ sub, n numerator,
+        d denominator, r radicand, t text run. Analysis-only metadata; never read by rendering."""
+        return [{**st, "lvl": r + st.get("lvl", "")} for st in sts]
+
     def _render_radical(self, radicand_node) -> Box:
         inner = self.render_node(radicand_node)
         if inner is None or not inner.strokes:
@@ -676,7 +682,7 @@ class TeXBoxRenderer:
             "width": 0.56,
         }
         return Box(
-            self._tag([st_down, st_up, st_bar], "√") + inner_s.strokes,
+            self._tag([st_down, st_up, st_bar], "√") + self._role(inner_s.strokes, "r"),
             0.0, rad_top - 1.5, rad_right, rad_bot,
             sym="√", is_block=True,
         )
@@ -717,7 +723,7 @@ class TeXBoxRenderer:
                     "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng)],
                     "width": 0.58,
                 }
-                sts = num_s.strokes + [bar_st] + den_s.strokes
+                sts = self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d")
                 return Box(
                     sts,
                     min(0.0, num_s.minx, den_s.minx),
@@ -768,7 +774,7 @@ class TeXBoxRenderer:
             # _render_hlist will re-spread up_b and lo_b to the integral's top and bottom hooks!
             up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
             lo_s = lo_b.shifted(-lo_b.minx, (-self.base_fs * 0.14) - lo_b.miny)
-            sts = up_s.strokes + lo_s.strokes
+            sts = self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_")
             res_box = Box(
                 sts,
                 min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
@@ -905,7 +911,7 @@ class TeXBoxRenderer:
                 # Tuck lower limit slightly left under the slanted bottom of the integral sign!
                 lo_s = lo_raw.shifted(host.maxx - 2.2 - lo_raw.minx, lo_target_y - lo_raw.maxy)
                 bs = Box(
-                    up_s.strokes + lo_s.strokes,
+                    self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_"),
                     min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
                     max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
                     sym="", is_block=False, is_script=True,
@@ -951,6 +957,8 @@ class TeXBoxRenderer:
                 else:
                     cur_x += gap + self.rng.uniform(-0.18, 0.25)
             bs = b.shifted(cur_x - b.minx, eff_sy)
+            if is_sup or is_sub:
+                bs.strokes = self._role(bs.strokes, "^" if is_sup else "_")
             out_boxes.append(bs)
             cur_x = max(cur_x, bs.maxx)
             prev_sym = b.sym
@@ -1307,7 +1315,7 @@ class TeXBoxRenderer:
         den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
         bar_st = {"page": self.page_idx, "pts": synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng), "width": 0.58}
         return Box(
-            num_s.strokes + [bar_st] + den_s.strokes,
+            self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d"),
             min(0.0, num_s.minx, den_s.minx), min(num_s.miny, bar_y - 2.0),
             max(frac_w, num_s.maxx, den_s.maxx), max(den_s.maxy, bar_y + 2.0),
             sym="/", is_block=True,
@@ -1329,7 +1337,7 @@ class TeXBoxRenderer:
         ls = self._tag(ls, "tall" + "(")
         rs, rbb = _draw_tall_delimiter(")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
         rs = self._tag(rs, "tall" + ")")
-        return Box(ts.strokes + bs.strokes + ls + rs, lbb[0], y_top, rbb[2], y_bot, is_block=True)
+        return Box(self._role(ts.strokes, "n") + self._role(bs.strokes, "d") + ls + rs, lbb[0], y_top, rbb[2], y_bot, is_block=True)
 
     def _render_xrightarrow(self, label_tex: str, fs: float) -> Box:
         lb = self.render_latex_fragment(label_tex, fs * 0.72) if label_tex.strip() else None
@@ -1434,7 +1442,7 @@ class TeXBoxRenderer:
             return Box([], 0, -fs * 0.5, cur_x, 0)
         if trail_sp:
             cur_x += word_gap * 0.75
-        sts = [s for b in out_boxes for s in b.strokes]
+        sts = self._role([s for b in out_boxes for s in b.strokes], "t")
         return Box(
             sts,
             min(b.minx for b in out_boxes), min(b.miny for b in out_boxes),

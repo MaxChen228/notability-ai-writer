@@ -207,6 +207,7 @@ def cmd_layout_stats(a) -> None:
     if not a.full:  # compact: headline numbers + top 5 engine-vs-user gaps per quantity
         res["engine_vs_user"] = {q: v[:5] for q, v in res["engine_vs_user"].items()}
         res["heldout"] = {q: {k: v for k, v in d.items() if k != "levels"} for q, d in res["heldout"].items()}
+        res["note"] = "heldout bias_*/mae = [engine, bank(engine+residual)(, coverage)]; lengths in line x-heights"
     _emit(res)
 
 

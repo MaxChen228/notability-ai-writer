@@ -1,21 +1,21 @@
 """Layout bank: the user's real glyph placement statistics, by context, with hierarchical backoff.
 
-Input: data/layout_fit/fits.jsonl (layout_fit: user's ink box `real_box` per glyph unit, `unit_ok` units only).
-Everything is measured in the line's own x-height (robust: median over letters/digits of ink height divided by
-that symbol class's ideal height ratio), so lines written at different zoom levels are comparable.
+Input: data/layout_fit/fits.jsonl (layout_fit: user's ink box `real_box` per glyph unit, `unit_ok` units only, and
+each unit's structural level path `lvl` from the engine: ^ sup, _ sub, n/d fraction, r radicand, t text run).
+Lengths are in the line's own x-height: median over BASE-level letters/digits of ink height / class height ratio.
 
-Quantities (engine twin measured the same way from `eng_box`, for "where and how much" reports):
-  size        glyph ink height / x-height                        context: symbol
-  size_corr   log(user size / engine size) for the same glyph    context: symbol  (generalises to unseen symbols:
-              the card already fixes each symbol's own proportions; the user's correction is shared by its class)
-  gap         ink-to-ink horizontal gap between neighbours       context: (prev, cur)  [+ '|sp' for prose spaces]
-  script_dx   gap from base to super/subscript                   context: (rel, base, script)
-  script_dy   script centre relative to base bottom              context: (rel, base, script)
-  script_size script height / base height                        context: (rel, base, script)
+Per item the user's value and the engine's value are measured the same way (real_box vs eng_box):
+  size        glyph size / x-height (height; width for flat symbols)    ctx: symbol            base level only
+  gap         ink-to-ink gap to the previous same-level group (base + its scripts), no struct in between
+              ctx: (prev, cur) [+ '|sp' when a text run has an engine word space there]
+  script_dx   base right edge -> first script glyph                     ctx: rel | (base, script)
+  script_dy   script centre - base baseline (y down: sup < 0)           ctx: rel | (base, script); no descender bases
+  script_size script glyph size / its class ratio / line x-height       ctx: rel | (base, script)
+Derived residual tables (what generation should use, so the engine's own per-glyph/kerning information is kept):
+  size_res = log(user / engine),  gap_res = user - engine   (others: <q>_res = user - engine)
 
-Context keys back off  exact symbols -> subclasses -> TeX-like atom classes -> '*'.  Estimates shrink toward
-the parent by n/(n+K), so rare contexts borrow strength and unseen symbols inherit their class's habits.
-Samples (<= MAX_SAMPLES per key) are stored so generation can resample the user's real values.
+Context keys back off  exact symbols -> subclasses -> atom classes -> '*'; estimates shrink toward the parent by
+n/(n+K). Samples (<= MAX_SAMPLES per key) are stored so generation can resample the user's real values.
 """
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def subclass(sym: str) -> str:
 
 
 ATOM = {"lower": "ord", "lower_asc": "ord", "lower_desc": "ord", "upper": "ord", "digit": "ord", "greek": "ord",
-        "word": "ord", "bar": "ord", "other": "ord", "rel": "rel", "bin": "bin", "bigop": "op", "open": "open",
+        "word": "word", "bar": "ord", "other": "ord", "rel": "rel", "bin": "bin", "bigop": "op", "open": "open",
         "close": "close", "punct": "punct", "prime": "prime", "struct": "struct", "accent": "accent"}
 
 
@@ -106,44 +106,75 @@ def _w(b) -> float:
     return b[2] - b[0]
 
 
+def _eff(lvl: str) -> str:
+    """Level path without text-run marks: text glyphs sit on the same level as the math around them."""
+    return lvl.replace("t", "")
+
+
+def _is_base(u: dict) -> bool:
+    return not any(c in _eff(u["lvl"]) for c in "^_nd")
+
+
+def _ratio(sym: str) -> float:
+    return IDEAL_HEIGHT_RATIO.get(_classify_symbol(sym), 1.0)
+
+
 def _xh(units: List[dict], box: str) -> Optional[float]:
-    est = []
-    for u in units:
-        if subclass(u["sym"]) in LETTER_SUBS - {"word"} and u[box] is not None:
-            ratio = IDEAL_HEIGHT_RATIO.get(_classify_symbol(u["sym"]), 1.0)
-            est.append(_h(u[box]) / ratio)
+    est = [_h(u[box]) / _ratio(u["sym"]) for u in units
+           if _is_base(u) and subclass(u["sym"]) in LETTER_SUBS and u[box] is not None]
     return float(np.median(est)) if len(est) >= MIN_XH_UNITS else None
 
 
-def _relations(units: List[dict]) -> Iterable[Tuple[str, dict, dict]]:
-    """(relation, prev, cur) from engine geometry: 'hz' neighbours on one level, 'sup'/'sub' scripts."""
+def flat_symbols(recs: Iterable[dict]) -> List[str]:
+    """Symbols whose engine ink is flat (median h/w < FLAT): their size is measured by width (fixed per symbol)."""
+    asp: Dict[str, List[float]] = {}
+    for r in recs:
+        for u in r["units"]:
+            b = u["eng_box"]
+            if _w(b) > 0:
+                asp.setdefault(u["sym"], []).append(_h(b) / _w(b))
+    return sorted(k for k, v in asp.items() if np.median(v) < FLAT)
+
+
+def _relations(units: List[dict]):
+    """('hz', prev, cur, group_right_real, group_right_eng) and ('sup'|'sub', base, script, None, None) from the
+    engine's level paths. Same-level neighbours skip over the previous group's scripts (gap is measured from the
+    group's right edge) and are dropped when a struct (fraction, radical, tall delimiter) or a non-ok glyph of the
+    group lies in between."""
     for j, u in enumerate(units):
         if subclass(u["sym"]) in NO_RELATION:
             continue
-        ue = u["eng_box"]
-        for p in reversed(units[max(0, j - 3):j]):
-            if subclass(p["sym"]) in NO_RELATION:
-                continue
-            pe = p["eng_box"]
-            if (ue[0] + ue[2]) / 2 <= (pe[0] + pe[2]) / 2:
-                continue
-            ov = min(ue[3], pe[3]) - max(ue[1], pe[1])
-            small = min(_h(ue), _h(pe))
-            ucy, pcy = (ue[1] + ue[3]) / 2, (pe[1] + pe[3]) / 2
-            if _h(ue) < 0.8 * _h(pe) and ue[0] - pe[2] < 0.6 * _h(pe):
-                if ucy < pcy - 0.25 * _h(pe):
-                    yield "sup", p, u
-                    break
-                if ucy > pcy + 0.25 * _h(pe):
-                    yield "sub", p, u
-                    break
-            if small > 0 and ov >= 0.5 * small:
-                yield "hz", p, u
+        L = _eff(u["lvl"])
+        is_script = L[-1:] in ("^", "_")
+        if is_script and j > 0 and _eff(units[j - 1]["lvl"]) == L:
+            is_script = False  # not the first glyph of its script group: an ordinary neighbour inside it
+        target = L[:-1] if is_script else L
+        right_r, right_e, ok, k = -np.inf, -np.inf, True, j - 1
+        while k >= 0:
+            v = units[k]
+            lv = _eff(v["lvl"])
+            if lv == target:
                 break
+            if not lv.startswith(target) or lv[len(target)] not in "^_":
+                k = -1  # a fraction/radical part or an outer level: no clean predecessor
+                break
+            if not v["unit_ok"]:
+                ok = False
+            elif not is_script:
+                right_r = max(right_r, v["real_box"][2])
+                right_e = max(right_e, v["eng_box"][2])
+            k -= 1
+        if k < 0 or not ok or subclass(units[k]["sym"]) in NO_RELATION:
+            continue
+        p = units[k]
+        if is_script:
+            yield ("sup" if L[-1] == "^" else "sub"), p, u, None, None
+        else:
+            yield "hz", p, u, max(right_r, p["real_box"][2] if p["real_box"] else -np.inf), max(right_e, p["eng_box"][2])
 
 
-def samples_from_line(rec: dict) -> Dict[str, List[Tuple[List[str], float, float]]]:
-    """quantity -> [(context chain, real value, engine value)] for one fitted line."""
+def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], float, float]]]:
+    """quantity -> [(context chain, user value, engine value)] for one fitted line."""
     out: Dict[str, List[Tuple[List[str], float, float]]] = {}
     units = rec["units"]
     good = [u for u in units if u["unit_ok"]]
@@ -154,27 +185,45 @@ def samples_from_line(rec: dict) -> Dict[str, List[Tuple[List[str], float, float
     def add(q, ctx, rv, ev):
         out.setdefault(q, []).append((ctx, float(rv), float(ev)))
 
+    def size(u, box, xh):
+        return (_w(u[box]) if u["sym"] in flat else _h(u[box])) / xh
+
     for u in good:
-        if subclass(u["sym"]) not in ("word", "struct", "accent"):
-            dim = _h if _h(u["eng_box"]) >= FLAT * _w(u["eng_box"]) else _w  # flat glyphs (−, bars): width
-            rs, es = dim(u["real_box"]) / xr, dim(u["eng_box"]) / xe
-            add("size", chain((u["sym"],)), rs, es)
-            if rs > 0 and es > 0:
-                add("size_corr", chain((u["sym"],)), np.log(rs / es), 0.0)
-    for rel, p, u in _relations(units):
+        if _is_base(u) and subclass(u["sym"]) not in ("word", "struct", "accent"):
+            add("size", chain((u["sym"],)), size(u, "real_box", xr), size(u, "eng_box", xe))
+    for rel, p, u, rr, re_ in _relations(units):
         if not (p["unit_ok"] and u["unit_ok"]):
             continue
         pr, ur, pe, ue = p["real_box"], u["real_box"], p["eng_box"], u["eng_box"]
-        eng_gap = (ue[0] - pe[2]) / xe
         if rel == "hz":
-            tag = "|sp" if rec["kind"] == "en" and eng_gap > SPACE_XH else ""
-            add("gap", chain((p["sym"], u["sym"]), tag), (ur[0] - pr[2]) / xr, eng_gap)
-        else:
-            ctx = [f"{rel}|{k}" for k in chain((p["sym"], u["sym"]))]
-            add("script_dx", ctx, (ur[0] - pr[2]) / xr, eng_gap)
+            eng_gap = (ue[0] - re_) / xe
+            tag = "|sp" if ("t" in p["lvl"] or "t" in u["lvl"]) and eng_gap > SPACE_XH else ""
+            add("gap", chain((p["sym"], u["sym"]), tag), (ur[0] - rr) / xr, eng_gap)
+            continue
+        ctx = [f"{rel}|{k}" for k in chain((p["sym"], u["sym"]))]
+        add("script_dx", ctx, (ur[0] - pr[2]) / xr, (ue[0] - pe[2]) / xe)
+        if _classify_symbol(p["sym"]) not in ("descender", "full_descender"):
             add("script_dy", ctx, ((ur[1] + ur[3]) / 2 - pr[3]) / xr, ((ue[1] + ue[3]) / 2 - pe[3]) / xe)
-            add("script_size", ctx, _h(ur) / max(_h(pr), 1e-3), _h(ue) / max(_h(pe), 1e-3))
+        if u["sym"] not in flat and subclass(u["sym"]) in LETTER_SUBS:
+            add("script_size", ctx, _h(ur) / _ratio(u["sym"]) / xr, _h(ue) / _ratio(u["sym"]) / xe)
     return out
+
+
+def _res(q: str, rv: float, ev: float) -> Optional[float]:
+    if q == "size":
+        return float(np.log(rv / ev)) if rv > 0 and ev > 0 else None
+    return rv - ev
+
+
+QUANTITIES = ("size", "gap", "script_dx", "script_dy", "script_size")
+
+
+def collect(recs: Iterable[dict], flat: set) -> Dict[str, List[Tuple[List[str], float, float]]]:
+    items: Dict[str, List[Tuple[List[str], float, float]]] = {}
+    for rec in recs:
+        for q, it in samples_from_line(rec, flat).items():
+            items.setdefault(q, []).extend(it)
+    return items
 
 
 # ------------------------------------------------------------------ bank
@@ -183,17 +232,21 @@ class LayoutBank:
         self.data = data
 
     @classmethod
-    def build(cls, recs: Iterable[dict], seed: int = 0) -> "LayoutBank":
+    def from_items(cls, items: Dict[str, List[Tuple[List[str], float, float]]], flat: List[str], seed: int = 0
+                   ) -> "LayoutBank":
         acc: Dict[str, Dict[str, List[float]]] = {}
         eng: Dict[str, Dict[str, List[float]]] = {}
-        for rec in recs:
-            for q, items in samples_from_line(rec).items():
-                for ctx, rv, ev in items:
-                    for key in ctx:
-                        acc.setdefault(q, {}).setdefault(key, []).append(rv)
-                        eng.setdefault(q, {}).setdefault(key, []).append(ev)
+        for q, its in items.items():
+            for ctx, rv, ev in its:
+                r = _res(q, rv, ev)
+                for key in ctx:
+                    acc.setdefault(q, {}).setdefault(key, []).append(rv)
+                    eng.setdefault(q, {}).setdefault(key, []).append(ev)
+                    if r is not None:
+                        acc.setdefault(q + "_res", {}).setdefault(key, []).append(r)
+                        eng.setdefault(q + "_res", {}).setdefault(key, []).append(0.0)
         rnd = random.Random(seed)
-        data: Dict[str, Dict[str, dict]] = {}
+        data: Dict[str, Dict[str, dict]] = {"_meta": {"flat": flat, "units": "line x-heights; y down"}}
         for q, keys in acc.items():
             data[q] = {}
             for key, v in keys.items():
@@ -204,8 +257,13 @@ class LayoutBank:
                                 "samples": [round(x, 3) for x in (rnd.sample(v, MAX_SAMPLES) if len(v) > MAX_SAMPLES else v)]}
         return cls(data)
 
+    @classmethod
+    def build(cls, recs: List[dict], seed: int = 0) -> "LayoutBank":
+        flat = flat_symbols(recs)
+        return cls.from_items(collect(recs, set(flat)), flat, seed)
+
     def estimate(self, q: str, ctx: List[str]) -> Tuple[Optional[float], str]:
-        """Shrinkage median along the backoff chain; returns (value, most specific level that had data)."""
+        """Shrinkage median along the backoff chain; returns (value, most specific level with n >= K)."""
         table = self.data.get(q, {})
         est, used = None, "none"
         for key in reversed(ctx):  # general -> specific
@@ -213,7 +271,8 @@ class LayoutBank:
             if e is None:
                 continue
             est = e["med"] if est is None else (e["n"] * e["med"] + K * est) / (e["n"] + K)
-            used = key.split(":")[0] if ":" in key else key
+            if e["n"] >= K or used == "none":
+                used = key.split(":")[0] if ":" in key else key
         return est, used
 
     def sample(self, q: str, ctx: List[str], rng: random.Random) -> Optional[float]:
@@ -241,65 +300,87 @@ def _split(rec_id: str) -> bool:
     return zlib.crc32(rec_id.encode()) % 5 == 0  # deterministic 20% held-out lines
 
 
-def validate(recs: List[dict], min_group: int = 20) -> Dict:
-    """Held-out lines (20%, by id hash). Per quantity:
-    bias_*: n-weighted mean over class-level contexts of |held-out user median - prediction| (what generation needs);
-    mae_*:  per-sample median absolute error (bounded below by the user's own natural variation)."""
-    train = LayoutBank.build(r for r in recs if not _split(r["id"]))
-    res = {}
-    for q in ("size", "size_corr", "gap", "script_dx", "script_dy", "script_size"):
-        groups: Dict[str, List[Tuple[float, float, float]]] = {}
-        levels: Dict[str, int] = {}
-        for r in recs:
-            if not _split(r["id"]):
-                continue
-            for ctx, rv, ev in samples_from_line(r).get(q, []):
-                est, used = train.estimate(q, ctx)
-                if est is None:
-                    continue
-                groups.setdefault(ctx[1], []).append((rv, ev, est))
-                levels[used] = levels.get(used, 0) + 1
-        if not groups:
+def _predict(bank: LayoutBank, q: str, ctx: List[str], ev: float) -> Tuple[Optional[float], str]:
+    """Generation-time prediction: engine value corrected by the residual table."""
+    r, used = bank.estimate(q + "_res", ctx)
+    if r is None:
+        return None, used
+    return (ev * float(np.exp(r)) if q == "size" else ev + r), used
+
+
+def _bias(rows: List[Tuple[str, float, float, float]], min_group: int) -> Tuple[Optional[float], Optional[float], float]:
+    """n-weighted |group median(user) - group median(prediction)| for engine and bank; coverage of the groups."""
+    groups: Dict[str, List[Tuple[float, float, float]]] = {}
+    for key, rv, ev, pv in rows:
+        groups.setdefault(key, []).append((rv, ev, pv))
+    be = bb = tot = 0.0
+    for g in groups.values():
+        if len(g) < min_group:
             continue
-        allv = np.array([v for g in groups.values() for v in g])
-        bias_e = bias_b = tot = 0.0
-        for g in groups.values():
-            if len(g) < min_group:
+        a = np.array(g)
+        m = np.median(a[:, 0])
+        be += len(g) * abs(m - np.median(a[:, 1]))
+        bb += len(g) * abs(m - np.median(a[:, 2]))
+        tot += len(g)
+    if not tot:
+        return None, None, 0.0
+    return round(be / tot, 3), round(bb / tot, 3), round(tot / len(rows), 3)
+
+
+def validate(recs: List[dict]) -> Dict:
+    """Held-out lines (20%, by id hash). Per quantity, engine vs bank (engine + residual):
+    bias at exact-symbol level (groups >= 5) and class level (groups >= 20), with the share of samples covered;
+    mae = per-sample median absolute error (bounded below by the user's own natural variation)."""
+    train_recs = [r for r in recs if not _split(r["id"])]
+    flat = flat_symbols(train_recs)
+    train = LayoutBank.from_items(collect(train_recs, set(flat)), flat)
+    test = collect((r for r in recs if _split(r["id"])), set(flat))
+    res = {}
+    for q in QUANTITIES:
+        rows, levels = [], {}
+        for ctx, rv, ev in test.get(q, []):
+            pv, used = _predict(train, q, ctx, ev)
+            if pv is None:
                 continue
-            a_ = np.array(g)
-            real_med = np.median(a_[:, 0])
-            bias_e += len(g) * abs(real_med - np.median(a_[:, 1]))
-            bias_b += len(g) * abs(real_med - np.median(a_[:, 2]))
-            tot += len(g)
-        res[q] = {"n": len(allv), "bias_engine": round(bias_e / tot, 3) if tot else None,
-                  "bias_bank": round(bias_b / tot, 3) if tot else None,
-                  "mae_engine": round(float(np.median(np.abs(allv[:, 1] - allv[:, 0]))), 3),
-                  "mae_bank": round(float(np.median(np.abs(allv[:, 2] - allv[:, 0]))), 3), "levels": levels}
+            rows.append((ctx, rv, ev, pv))
+            levels[used] = levels.get(used, 0) + 1
+        if not rows:
+            continue
+        a = np.array([r[1:] for r in rows])
+        es, bs, cs = _bias([(c[0], rv, ev, pv) for c, rv, ev, pv in rows], 5)
+        ec, bc, cc = _bias([(c[1], rv, ev, pv) for c, rv, ev, pv in rows], 20)
+        res[q] = {"n": len(rows), "bias_sym": [es, bs, cs], "bias_class": [ec, bc, cc],
+                  "mae": [round(float(np.median(np.abs(a[:, 1] - a[:, 0]))), 3),
+                          round(float(np.median(np.abs(a[:, 2] - a[:, 0]))), 3)], "levels": levels}
     return res
 
 
-def leave_one_symbol_out(recs: List[dict], q: str = "size", min_n: int = 40, top: int = 25) -> Dict:
-    """For frequent symbols: hide the symbol, predict its median from class backoff, compare with its true median."""
-    full = LayoutBank.build(recs)
-    table = full.data.get(q, {})
+def leave_one_symbol_out(recs: List[dict], min_n: int = 40, top: int = 25) -> Dict:
+    """Unseen-symbol test for size_res: rebuild the bank WITHOUT any sample of the symbol, predict its median
+    correction from class backoff, compare with its true median; baseline = predict 0 (no correction)."""
+    flat = flat_symbols(recs)
+    items = collect(recs, set(flat))
+    full = LayoutBank.from_items(items, flat)
+    table = full.data["size_res"]
     syms = sorted(((k[2:], e["n"]) for k, e in table.items() if k.startswith("s:") and e["n"] >= min_n),
                   key=lambda t: -t[1])[:top]
-    errs, rows = [], []
+    rows = []
     for sym, n in syms:
-        held = LayoutBank({q: {k: e for k, e in table.items() if k != "s:" + sym}})
-        pred, _ = held.estimate(q, chain((sym,)))
-        true = table["s:" + sym]["med"]
-        errs.append(abs(pred - true))
-        rows.append((sym, n, round(true, 3), round(pred, 3)))
-    return {"symbols": len(rows), "median_abs_err": round(float(np.median(errs)), 3) if errs else None,
+        held = LayoutBank.from_items({"size": [it for it in items["size"] if it[0][0] != "s:" + sym]}, flat)
+        pred, _ = held.estimate("size_res", chain((sym,)))
+        rows.append((sym, n, table["s:" + sym]["med"], round(pred, 3)))
+    err = [abs(t - p) for _, _, t, p in rows]
+    zero = [abs(t) for _, _, t, _ in rows]
+    return {"symbols": len(rows), "median_abs_err": round(float(np.median(err)), 3),
+            "predict0_err": round(float(np.median(zero)), 3),
             "worst": sorted(rows, key=lambda t: -abs(t[2] - t[3]))[:6]}
 
 
 def discrepancies(bank: LayoutBank, top: int = 12) -> Dict[str, List]:
-    """Where the engine is most unlike the user: class-level contexts ranked by n * |real - engine| (medians)."""
+    """Where the engine is most unlike the user: class-level contexts ranked by n * |user - engine| (medians)."""
     out = {}
-    for q, table in bank.data.items():
-        rows = [(k, e["n"], e["med"], e["eng_med"]) for k, e in table.items()
+    for q in QUANTITIES:
+        rows = [(k, e["n"], e["med"], e["eng_med"]) for k, e in bank.data.get(q, {}).items()
                 if k.startswith(("c:", "sup|c:", "sub|c:")) and e["n"] >= 30]
         rows.sort(key=lambda t: -t[1] * abs(t[2] - t[3]))
         out[q] = [{"ctx": k.replace("\x1f", "→"), "n": n, "user": m, "engine": em} for k, n, m, em in rows[:top]]
@@ -310,8 +391,70 @@ def build_all(fits: Path = FITS) -> Dict:
     recs = [r for r in map(json.loads, open(fits, encoding="utf-8")) if "units" in r]
     bank = LayoutBank.build(recs)
     path = bank.save()
-    n_ctx = {q: sum(1 for k in t if k.startswith(("s:", "sup|s:", "sub|s:"))) for q, t in bank.data.items()}
-    n_smp = {q: t.get("*", t.get("sup|*", {})).get("n", 0) for q, t in bank.data.items()}
-    return {"bank": str(path), "samples": n_smp, "exact_contexts": n_ctx, "heldout": validate(recs),
-            "loso_size_corr": leave_one_symbol_out(recs, "size_corr"),
-            "engine_vs_user": discrepancies(bank)}
+    n_smp = {q: next((e["n"] for k, e in t.items() if k.endswith("*")), 0)
+             for q, t in bank.data.items() if q in QUANTITIES}
+    chart = plot_report(bank, ROOT / "outputs" / "layout_qa" / "engine_vs_user.png")
+    return {"bank": str(path), "chart": str(chart), "samples": n_smp, "heldout": validate(recs),
+            "loso_size": leave_one_symbol_out(recs), "engine_vs_user": discrepancies(bank)}
+
+
+# ------------------------------------------------------------------ visual report
+USER_C, ENGINE_C, INK, INK2, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e6e6e6"
+TITLES = {"gap": "Ink-to-ink gap between neighbours (x-heights)",
+          "size": "Glyph size (x-heights)",
+          "script_dx": "Script horizontal offset from base (x-heights)",
+          "script_dy": "Script vertical centre vs base baseline (x-heights; up < 0)",
+          "script_size": "Script glyph size (line x-heights)"}
+
+
+def plot_report(bank: LayoutBank, out: Path, top: int = 12) -> Path:
+    """Dumbbell per class-level context: user median (blue circle, bar = user IQR) vs engine median (orange diamond),
+    contexts ranked by n * |user - engine|. Values labelled (orange is below 3:1 contrast)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    plt.rcParams["font.family"] = ["Arial Unicode MS", "DejaVu Sans"]
+    qs = [q for q in QUANTITIES if bank.data.get(q)]
+    rows = {q: discrepancies(bank, top)[q] for q in qs}
+    fig, axes = plt.subplots(len(qs), 1, figsize=(11, sum(1.2 + 0.36 * len(rows[q]) for q in qs)),
+                             gridspec_kw={"height_ratios": [1.2 + 0.36 * len(rows[q]) for q in qs]})
+    for ax, q in zip(np.atleast_1d(axes), qs):
+        rs = rows[q][::-1]
+        table = bank.data[q]
+        for y, r in enumerate(rs):
+            key = r["ctx"].replace("→", "\x1f")
+            smp = np.asarray(table[key]["samples"])
+            lo, hi = np.percentile(smp, [25, 75])
+            ax.plot([lo, hi], [y, y], color=USER_C, alpha=0.25, lw=6, solid_capstyle="round", zorder=1)
+            ax.plot([r["user"], r["engine"]], [y, y], color="#b0b0b0", lw=1.5, zorder=2)
+            ax.scatter([r["engine"]], [y], marker="D", s=46, color=ENGINE_C, edgecolor="white", linewidth=1.5, zorder=3)
+            ax.scatter([r["user"]], [y], marker="o", s=60, color=USER_C, edgecolor="white", linewidth=1.5, zorder=4)
+            left, right = sorted([(r["user"], "u"), (r["engine"], "e")])
+            for (v, who), ha, dx in ((left, "right", -0.03), (right, "left", 0.03)):
+                ax.annotate(f"{v:.2f}", (v, y), xytext=(-6 if ha == "right" else 6, 0), textcoords="offset points",
+                            ha=ha, va="center", fontsize=8, color=INK if who == "u" else INK2)
+        lab = [f"{r['ctx'].split(':', 1)[1].replace('|sp', ' (word space)')}   n={r['n']}" for r in rs]
+        lab = [(r["ctx"].split("|")[0] + " · " if r["ctx"].startswith(("sup|", "sub|")) else "") + l for r, l in zip(rs, lab)]
+        ax.set_yticks(range(len(rs)), lab, fontsize=9, color=INK)
+        ax.set_title(TITLES[q], loc="left", fontsize=11, color=INK, pad=8)
+        ax.grid(axis="x", color=GRID, lw=0.8)
+        ax.set_axisbelow(True)
+        for sp in ("top", "right", "left"):
+            ax.spines[sp].set_visible(False)
+        ax.spines["bottom"].set_color("#bbbbbb")
+        ax.tick_params(axis="x", colors=INK2, labelsize=8)
+        ax.tick_params(axis="y", length=0)
+        ax.margins(x=0.12)
+    from matplotlib.lines import Line2D
+
+    fig.legend(handles=[Line2D([], [], marker="o", ls="", color=USER_C, label="you (median; band = middle 50%)", ms=8),
+                        Line2D([], [], marker="D", ls="", color=ENGINE_C, label="engine (median)", ms=7)],
+               loc="upper right", frameon=False, fontsize=9, ncol=2)
+    fig.suptitle("Where the engine's layout differs most from your handwriting", x=0.01, ha="left", fontsize=13, color=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=130, facecolor="white")
+    plt.close(fig)
+    return out
