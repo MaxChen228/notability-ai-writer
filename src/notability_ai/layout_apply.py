@@ -12,14 +12,17 @@ and each measured quantity is moved by the bank's residual (user - engine) for i
               (inside a text word scaled by 1 - join rate: see the |T note in apply);
               gaps inside fractions/radicals (|F) and stacked limits are left to the engine (not modelled)
 
-Residuals are the shrinkage estimates (bias correction), not raw resamples: the fitted samples include fit noise
-(per-sample MAE ~2x the class bias), so resampling them would add jitter that is not the user's. The engine's own
-small random jitter stays. All lengths are converted with the line's engine x-height, defined exactly as in
+Residuals are the shrinkage estimates (bias correction) plus, optionally, a share of the user's own spread:
+value = estimate + variability * (one of the user's samples for that context - estimate). The fitted samples
+include fit noise (per-sample MAE ~2x the class bias), so variability=1 (full resampling) overshoots the user's
+true spread; variability is set on the bank (`bank.variability`, default 0 = medians only) and tuned on held-out
+lines (layout_eval.sweep). The engine's own small random jitter stays. All lengths are converted with the line's engine x-height, defined exactly as in
 layout_stats (`_xh` over base-level letters/digits), falling back to bank `_meta.xe_per_fs` * fontsize.
 Coordinates are local to the rendered fragment: baseline y = 0, y down.
 """
 from __future__ import annotations
 
+import random
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -99,8 +102,11 @@ def _group(units: List[dict], j: int) -> List[int]:
     return out
 
 
-def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Optional[dict] = None) -> List[dict]:
+def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Optional[dict] = None,
+          rng: Optional[random.Random] = None) -> List[dict]:
     """Return new strokes with the user's layout residuals applied (see module doc)."""
+    alpha = float(getattr(bank, "variability", 0.0) or 0.0)
+    rng = rng or random.Random(0)
     line = _Line(strokes)
     U = line.units
     if len(U) < 2:
@@ -114,7 +120,10 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
 
     def est(q: str, ctx: List[str]) -> Optional[float]:
         v, _ = bank.estimate(q + "_res", ctx)
-        return v
+        if v is None or alpha <= 0:
+            return v
+        s = bank.sample(q + "_res", ctx, rng)
+        return v if s is None else v + alpha * (s - v)
 
     # 1. base glyph sizes. Letters/digits scale about (left, baseline); other glyphs (brackets, operators,
     #    punctuation) about (left, vertical centre) so they stay on the math axis. Big operators and structs are
@@ -186,7 +195,7 @@ def apply(strokes: List[dict], bank: "S.LayoutBank", fontsize: float, report: Op
         if r is not None and tag == "|T" and not space:
             # Inside a word the bank's gap is measured on the pairs the user did NOT join; joined pairs (rate
             # `join`) have ~no gap and the engine cannot join, so apply the expected value over both cases.
-            jr = est("join", S.chain((p["sym"], u["sym"]), tag))
+            jr, _ = bank.estimate("join", S.chain((p["sym"], u["sym"]), tag))  # a rate: no "_res", no sampling
             r *= 1.0 - (jr or 0.0)
         if r is not None:
             line.move(list(range(j, len(U))), dx=r * xe)

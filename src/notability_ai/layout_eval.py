@@ -44,9 +44,11 @@ def _units(sts: List[dict]) -> List[dict]:
     return _Line(sts).units
 
 
-def evaluate(limit: Optional[int] = None) -> Dict:
+def evaluate(limit: Optional[int] = None, variability: float = 0.0, sheet_out: Optional[Path] = None) -> Dict:
+    """Held-out before/after: bias of the group medians and spread (IQR) relative to the user's, per quantity."""
     recs = [r for r in map(json.loads, open(S.FITS, encoding="utf-8")) if "units" in r]
     train = S.LayoutBank.build([r for r in recs if not S._split(r["id"])])
+    train.variability = variability
     test = [r for r in recs if S._split(r["id"])][:limit]
     F._init_worker()
     flat = set(train.data["_meta"]["flat"])
@@ -89,8 +91,15 @@ def evaluate(limit: Optional[int] = None) -> Dict:
             res["quantities"][q] = {"n": int(tot), "bias_before": round(bo / tot, 3), "bias_after": round(bn / tot, 3),
                                     "iqr_ratio_before": round(float(np.median([a for a, _ in sp])), 2) if sp else None,
                                     "iqr_ratio_after": round(float(np.median([b for _, b in sp])), 2) if sp else None}
-    res["sheet"] = str(sheet([p[0] for p in pairs], train))
+    res["variability"] = variability
+    res["sheet"] = str(sheet([p[0] for p in pairs], train, out=sheet_out or OUT / "p2c_before_after.png"))
     return res
+
+
+def sweep(alphas=(0.0, 0.35, 0.6, 1.0), limit: Optional[int] = None) -> Dict:
+    """Tune layout variability: for each alpha, bias (should not grow) and IQR ratio (towards the user's spread,
+    which itself includes fit noise, so the target is below 1). One before/after sheet per alpha."""
+    return {str(a): evaluate(limit, a, OUT / f"p2c_variability_{a:.2f}.png") for a in alphas}
 
 
 def sheet(recs: List[dict], layout, n: int = 8, seed: int = 0, out: Path = OUT / "p2c_before_after.png") -> Path:

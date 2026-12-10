@@ -1814,7 +1814,8 @@ def layout_latex_line_texbox(
     if layout is not None:
         from .layout_apply import apply as _apply_layout, bbox as _bbox
 
-        sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None)
+        sts = _apply_layout(b.strokes, layout, fontsize, report=stats.setdefault("layout", {}) if stats is not None else None,
+                            rng=rng)
         b = Box(sts, *_bbox(sts))
 
     # Shift to page coordinates (start_x, baseline_y)

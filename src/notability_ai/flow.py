@@ -80,6 +80,9 @@ def _compose_pdf(compose: List[dict], grid: bool):
     return doc, bottoms
 
 
+DEFAULT_VARIABILITY = 0.35  # share of the user's per-instance spread added to the layout medians (layout_eval.sweep)
+
+
 def _load_layout(spec, base: Path):
     """Plan `layout`: false/None -> engine layout; true -> default bank; str -> bank path. Missing bank = error."""
     if not spec:
@@ -99,6 +102,8 @@ class _Builder:
         self.rng = random.Random(seed)
         self.bank = LosslessPersonalBank(str(CARD), seed=seed)
         self.layout = _load_layout(plan.get("layout", False), base)
+        if self.layout is not None:
+            self.layout.variability = float(plan.get("layout_variability", DEFAULT_VARIABILITY))
         self.warn: Dict[str, Any] = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
 
     def line(self, spec, label: str, idx: int, x0, x1, base_y, page_idx) -> Tuple[list, tuple, float]:
