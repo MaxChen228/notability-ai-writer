@@ -106,6 +106,8 @@ class ProseHandwritingEngine:
         n = len(word)
         word_is_mixed = any(c.islower() for c in word)
         prev_last_ch = ""
+        # Smooth AR(1) baseline micro-flow within the word (eliminates high-frequency letter-by-letter bounce!)
+        word_dy = self.rng.uniform(-0.15, 0.15)
 
         while i < n:
             matched_lig = None
@@ -123,12 +125,23 @@ class ProseHandwritingEngine:
                 first_ch = last_ch = ch
                 step = 1
 
-            # Gentle natural within-word baseline micro-flow
-            micro_dy = self.rng.uniform(-0.22, 0.22)
+            # Correlated low-frequency within-word baseline micro-flow
+            word_dy = max(-0.32, min(0.32, 0.68 * word_dy + self.rng.uniform(-0.12, 0.12)))
+            micro_dy = word_dy
             if out_boxes:
-                base_gap = 1.05 if first_ch in ".,;:!?)']\"" else (1.25 if prev_last_ch in "([{\"" else 1.38)
-                opt_x = _optical_x_target(out_boxes[-1], cb, micro_dy, base_gap)
-                cur_x = opt_x + self.rng.uniform(-0.12, 0.16)
+                if first_ch in "-–—" or prev_last_ch in "-–—":
+                    # Never tuck hyphens into neighboring letters (preserves four-dimensional, Stress-Energy!)
+                    cur_x = out_boxes[-1].maxx + 1.55 + self.rng.uniform(-0.10, 0.14)
+                else:
+                    if first_ch in ".,;:!?)']\"":
+                        base_gap = 0.65
+                    elif prev_last_ch in "([{\"":
+                        base_gap = 0.85
+                    else:
+                        # Tight cohesive intra-word optical kerning without colliding letters (e.g. 'ra' in 'rate')!
+                        base_gap = 1.02
+                    opt_x = _optical_x_target(out_boxes[-1], cb, micro_dy, base_gap, mode="prose")
+                    cur_x = opt_x + self.rng.uniform(-0.08, 0.10)
             bs = cb.shifted(cur_x - cb.minx, micro_dy)
 
             # Physical co-articulation hair-stroke bridge between compatible lowercase neighbors (~28% probability)
@@ -167,20 +180,35 @@ class ProseHandwritingEngine:
             max(b.maxx for b in out_boxes), max(b.maxy for b in out_boxes),
         )
 
-    def tokenize_inline(self, text: str) -> List[Tuple[str, str]]:
-        """Split a paragraph into [('word', ...), ('math', ...)] tokens preserving inline $...$ spans."""
-        tokens: List[Tuple[str, str]] = []
+    def tokenize_inline(self, text: str) -> List[Tuple[str, str, bool]]:
+        """
+        Split a paragraph into [('word'|'math', val, attach_prev), ...] tokens preserving inline $...$ spans.
+        When punctuation immediately follows `$...$` with NO whitespace (e.g. `$pos$:`, `$x$,`, `$f(x)$.`),
+        `attach_prev=True` binds it into the same non-breaking wrapping group so punctuation NEVER orphans
+        onto the start of the next line!
+        """
+        tokens: List[Tuple[str, str, bool]] = []
         pos = 0
-        # Match inline $...$ (non-greedy)
         for m in re.finditer(r"(?<!\\)\$(.+?)(?<!\\)\$", text):
             pre = text[pos:m.start()]
+            # Check if `pre` begins with punctuation attached directly to the previous math token!
+            if tokens and tokens[-1][0] == "math" and pre and not pre[0].isspace():
+                m_att = re.match(r"^([^\s]+)(.*)", pre, re.S)
+                if m_att:
+                    tokens.append(("word", m_att.group(1), True))
+                    pre = m_att.group(2)
             for w in pre.split():
-                tokens.append(("word", w))
-            tokens.append(("math", m.group(1).strip()))
+                tokens.append(("word", w, False))
+            tokens.append(("math", m.group(1).strip(), False))
             pos = m.end()
         tail = text[pos:]
+        if tokens and tokens[-1][0] == "math" and tail and not tail[0].isspace():
+            m_att = re.match(r"^([^\s]+)(.*)", tail, re.S)
+            if m_att:
+                tokens.append(("word", m_att.group(1), True))
+                tail = m_att.group(2)
         for w in tail.split():
-            tokens.append(("word", w))
+            tokens.append(("word", w, False))
         return tokens
 
     def layout_paragraph_lines(
@@ -192,13 +220,15 @@ class ProseHandwritingEngine:
     ) -> List[Tuple[List[Dict[str, Any]], Tuple[float, float, float, float]]]:
         """
         Wrap a mixed English + inline `$...$` math paragraph into lines at `max_width`,
-        applying a correlated low-frequency human wrist-drift wave to each line!
+        keeping attached punctuation non-breaking and applying a correlated low-frequency
+        human wrist-drift wave to each line!
         Returns list of `(line_strokes_at_y0, (minx, miny, maxx, maxy))` where y=0 is each line's baseline.
         """
         tokens = self.tokenize_inline(text)
-        word_gap = max(4.2, fs * 0.44)
-        rendered_tokens: List[Tuple[str, Box]] = []
-        for kind, val in tokens:
+        # Clear 4-5:1 word-gap vs intra-word letter-gap SNR for effortless reading rhythm
+        word_gap = max(5.6, fs * 0.56)
+        rendered_tokens: List[Tuple[str, str, Box, bool]] = []
+        for kind, val, attach_prev in tokens:
             if kind == "word":
                 b = self.render_word(val, fs)
             else:
@@ -208,20 +238,35 @@ class ProseHandwritingEngine:
                 except Exception:
                     b = self.render_word(val, fs)
             if b is not None and b.strokes:
-                rendered_tokens.append((kind, b))
+                rendered_tokens.append((kind, val, b, attach_prev))
 
-        # Greedy word-wrapping into visual lines
-        lines_toks: List[List[Tuple[str, Box]]] = []
-        cur_line: List[Tuple[str, Box]] = []
+        # Group non-breaking attached tokens (e.g. `$pos$` + `:`) so punctuation NEVER wraps alone!
+        groups: List[List[Tuple[str, str, Box, bool]]] = []
+        for tok in rendered_tokens:
+            if tok[3] and groups:
+                groups[-1].append(tok)
+            else:
+                groups.append([tok])
+
+        def _group_width(grp: List[Tuple[str, str, Box, bool]]) -> float:
+            w = 0.0
+            for gi, (_, _, gb, _) in enumerate(grp):
+                w += gb.w + (1.3 if gi > 0 else 0.0)
+            return w
+
+        # Greedy word-wrapping by non-breaking groups
+        lines_toks: List[List[Tuple[str, str, Box, bool]]] = []
+        cur_line: List[Tuple[str, str, Box, bool]] = []
         cur_w = 0.0
-        for kind, b in rendered_tokens:
-            add_w = b.w + (word_gap if cur_line else 0.0)
+        for grp in groups:
+            gw = _group_width(grp)
+            add_w = gw + (word_gap if cur_line else 0.0)
             if cur_line and cur_w + add_w > max_width:
                 lines_toks.append(cur_line)
-                cur_line = [(kind, b)]
-                cur_w = b.w
+                cur_line = list(grp)
+                cur_w = gw
             else:
-                cur_line.append((kind, b))
+                cur_line.extend(grp)
                 cur_w += add_w
         if cur_line:
             lines_toks.append(cur_line)
@@ -230,14 +275,17 @@ class ProseHandwritingEngine:
         for l_toks in lines_toks:
             cur_x = start_x + self.rng.uniform(-0.8, 1.0)
             placed: List[Box] = []
-            for ti, (kind, b) in enumerate(l_toks):
+            for ti, (kind, val, b, attach_prev) in enumerate(l_toks):
                 if ti > 0:
-                    # Slight extra breathing room around inline math blocks
-                    g = word_gap * (1.12 if (kind == "math" or l_toks[ti - 1][0] == "math") else 1.0)
-                    # Punctuation immediately after inline math (e.g. `$x$,`) sits tightly!
-                    if kind == "word" and len(b.strokes) <= 2 and b.w < fs * 0.45:
-                        g = 1.4
-                    cur_x += g + self.rng.uniform(-0.35, 0.45)
+                    if attach_prev:
+                        # Tightly attached punctuation directly after inline math (e.g. `$pos$:`, `$x$,`)
+                        g = 1.25
+                    elif kind == "word" and val in {".", ",", ";", ":", "!", "?", ")", "]", "}"}:
+                        # Explicit punctuation check only (NEVER collapses short words like '1', 'a', 'I' in 'Lemma 1'!)
+                        g = 1.35
+                    else:
+                        g = word_gap * (1.12 if (kind == "math" or l_toks[ti - 1][0] == "math") else 1.0)
+                    cur_x += g + self.rng.uniform(-0.30, 0.38)
                 bs = b.shifted(cur_x - b.minx, 0.0)
                 placed.append(bs)
                 cur_x = bs.maxx
@@ -315,7 +363,8 @@ def paginate_paper_blocks(
                     pages[-1].append(shift_stroke_xy(st, 0.0, base_y))
                 if bkind in ("title", "h1"):
                     uy = base_y + max(3.0, bb[3] + 2.5)
-                    pages[-1].append({"page": len(pages) - 1, "pts": synthesize_hand_rule(bb[0], uy, bb[2], uy, rng), "width": 0.55})
+                    u_pts = [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(bb[0], uy, bb[2], uy, rng)]
+                    pages[-1].append({"page": len(pages) - 1, "pts": u_pts, "width": 0.56})
                 cur_y = base_y + max(fs * 0.45, bb[3]) + (8.0 if bkind == "title" else 5.5)
             cur_y += 4.0
 

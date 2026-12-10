@@ -32,6 +32,7 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.ft2font import LoadFlags
 
 from .pdf_layout import shift_stroke_xy, synthesize_answer_box, synthesize_hand_rule
+from .route1_bank import _sample_bezier_stroke_arclen
 
 _mt_parser = Parser()
 _mt_fonts = StixFonts(FontProperties(size=18.0), LoadFlags.NO_HINTING)
@@ -147,7 +148,7 @@ def _organic_segment(
     x0: float, y0: float, x1: float, y1: float, rng: random.Random,
     bow_amp: float = 1.1, wob_amp: float = 0.45, n_pts: int = 9,
 ) -> List[Tuple[float, float, float]]:
-    """Hand-drawn segment with natural wrist arc, gentle 2-harmonic tremor, and organic pen pressure."""
+    """Hand-drawn segment with natural wrist arc, gentle 2-harmonic tremor, and Apple Pencil-matched pressure."""
     dx, dy = x1 - x0, y1 - y0
     L = max(1.0, math.hypot(dx, dy))
     nx, ny = -dy / L, dx / L
@@ -159,25 +160,252 @@ def _organic_segment(
     for i in range(n_pts):
         t = i / max(1, n_pts - 1)
         perp = bow * math.sin(math.pi * t) + wob * math.sin(freq * math.pi * t + phase) * math.sin(math.pi * t)
-        w = 0.68 + 0.48 * math.sin(math.pi * (0.14 + 0.72 * t)) + rng.uniform(-0.04, 0.04)
-        pts.append((x0 + dx * t + nx * perp, y0 + dy * t + ny * perp, max(0.48, w)))
+        # Pressure envelope matched to real Apple Pencil median (~1.25-1.38 in stroke body, tapered tips)
+        w = 0.92 + 0.44 * math.sin(math.pi * (0.12 + 0.76 * t)) + rng.uniform(-0.05, 0.05)
+        pts.append((x0 + dx * t + nx * perp, y0 + dy * t + ny * perp, max(0.68, w)))
     return pts
 
 
-def _draw_tall_delimiter(kind: str, x: float, y_top: float, y_bot: float, page_idx: int, rng: random.Random) -> Tuple[List[dict], Tuple[float, float, float, float]]:
-    """Synthesize an organic hand-drawn tall delimiter: '(', ')', '[', ']', '|', '{'."""
+def _piecewise_map(u: float, src_knots: List[float], dst_knots: List[float]) -> float:
+    """Smooth monotone piecewise-linear mapping between normalized [0,1] knots and target coordinates."""
+    if u <= src_knots[0]:
+        return dst_knots[0]
+    if u >= src_knots[-1]:
+        return dst_knots[-1]
+    for i in range(len(src_knots) - 1):
+        a, b = src_knots[i], src_knots[i + 1]
+        if u <= b:
+            t = (u - a) / max(1e-6, b - a)
+            return dst_knots[i] + t * (dst_knots[i + 1] - dst_knots[i])
+    return dst_knots[-1]
+
+
+def _stretch_real_delimiter(
+    kind: str, x: float, y_top: float, y_bot: float, page_idx: int, rng: random.Random, bank,
+) -> Optional[Tuple[List[dict], Tuple[float, float, float, float]]]:
+    """
+    First-Principles Real-Glyph Stretching for Tall Delimiters ('(', ')', '[', ']', '{', '}', '|'):
+    Uses the user's OWN Apple Pencil strokes from `personal_card.json` (with 5-step LRU + manifold
+    crossover!) and applies zone-preserving anisotropic stretching so corners, lips, hooks, curls,
+    cusps, and Apple Pencil pressure curves look 100% authentically handwritten at ANY height!
+    """
+    if bank is None:
+        return None
+    mirror = False
+    lookup = kind
+    if lookup not in bank.bank:
+        if kind == "}" and "{" in bank.bank:
+            lookup = "{"
+            mirror = True
+        elif kind == "]" and "[" in bank.bank:
+            lookup = "["
+            mirror = True
+        else:
+            return None
+
+    chosen = bank.pick_size_matched(lookup, 24.0)
+    if chosen is None or not chosen.get("strokes"):
+        return None
+
+    # Sample all strokes of the real delimiter glyph
+    n_samp = 44 if kind in ("{", "}") else (36 if kind in ("[", "]") else 32)
+    raw_strokes = []
+    all_x, all_y = [], []
+    for st in chosen["strokes"]:
+        pts = _sample_bezier_stroke_arclen(st, n_samples=n_samp)
+        if pts:
+            raw_strokes.append(pts)
+            for px, py, _ in pts:
+                all_x.append(px); all_y.append(py)
+    if not raw_strokes:
+        return None
+
+    sx0, sx1 = min(all_x), max(all_x)
+    sy0, sy1 = min(all_y), max(all_y)
+    sw = max(1.0, sx1 - sx0)
+    sh = max(4.0, sy1 - sy0)
+    h = max(16.0, y_bot - y_top)
+    ym = 0.5 * (y_top + y_bot)
+
+    # Target horizontal width stays natural (never blows up 5x when stretching height!)
+    if kind == "|":
+        target_w = min(3.4, max(1.4, h * 0.042))
+    elif kind in ("(", ")"):
+        target_w = min(10.5, max(4.6, h * 0.145)) * rng.uniform(0.90, 1.10)
+    elif kind in ("[", "]"):
+        target_w = min(8.2, max(4.8, h * 0.115)) * rng.uniform(0.90, 1.10)
+    else:  # '{', '}'
+        target_w = min(11.5, max(6.8, h * 0.155)) * rng.uniform(0.90, 1.10)
+
+    # Find real cusp y-fraction for '{' / '}' so 5-zone stretch preserves the cusp cleanly!
+    u_cusp = 0.50
+    if kind in ("{", "}"):
+        mid_pts = [(px, (py - sy0) / sh) for st in raw_strokes for px, py, _ in st if 0.28 <= (py - sy0) / sh <= 0.72]
+        if mid_pts:
+            # '{' cusp pokes left (min x); '}' cusp pokes right (max x) before mirror
+            best = min(mid_pts, key=lambda t: t[0]) if lookup == "{" else max(mid_pts, key=lambda t: t[0])
+            u_cusp = min(0.65, max(0.35, best[1]))
+
+    # Subtle organic wrist bow & tremor scaled gently by stretch factor (prevents "zoomed rubber" look)
+    stretch_excess = max(0.0, h / max(12.0, sh) - 1.2)
+    bow_amp = min(2.2, 0.35 * stretch_excess) * rng.uniform(-1.0, 1.0)
+    wob_amp = min(0.55, 0.12 * stretch_excess)
+    wob_freq = rng.uniform(1.8, 3.1)
+    wob_phase = rng.uniform(0.0, 2.0 * math.pi)
+    slant_extra = rng.uniform(-0.8, 0.8) * min(1.4, h / 55.0)
+    p_scale = float(chosen.get("_p_scale", 1.0))
+    w_s = 0.56 * p_scale
+
+    out_strokes = []
+    ox_all, oy_all = [], []
+    for pts in raw_strokes:
+        mapped = []
+        for px, py, pw in pts:
+            u = (py - sy0) / sh
+            vx = (sx1 - px) / sw if mirror else (px - sx0) / sw
+
+            # Zone-preserving vertical mapping
+            if kind in ("[", "]") and h > sh * 1.15:
+                cap_h = min(5.8, h * 0.13)
+                ny = _piecewise_map(u, [0.0, 0.14, 0.86, 1.0], [y_top, y_top + cap_h, y_bot - cap_h, y_bot])
+            elif kind in ("{", "}") and h > sh * 1.15:
+                cap_h = min(7.2, h * 0.14)
+                cusp_h = min(6.2, h * 0.12)
+                c_lo = max(0.18, u_cusp - 0.10)
+                c_hi = min(0.82, u_cusp + 0.10)
+                ny = _piecewise_map(
+                    u,
+                    [0.0, 0.14, c_lo, c_hi, 0.86, 1.0],
+                    [y_top, y_top + cap_h, ym - cusp_h, ym + cusp_h, y_bot - cap_h, y_bot],
+                )
+            else:
+                ny = y_top + u * h
+
+            # Horizontal position centered around x + organic wrist bow & micro-tremor
+            t_v = (ny - y_top) / max(1.0, h)
+            env = math.sin(math.pi * max(0.0, min(1.0, t_v)))
+            trem = bow_amp * env + wob_amp * math.sin(wob_freq * math.pi * t_v + wob_phase) * env
+            nx = x + (vx - 0.5) * target_w + slant_extra * (0.5 - t_v) + trem
+            mapped.append((nx, ny, max(0.55, pw)))
+            ox_all.append(nx); oy_all.append(ny)
+        out_strokes.append({"page": page_idx, "pts": mapped, "width": w_s})
+
+    return out_strokes, (min(ox_all), min(oy_all), max(ox_all), max(oy_all))
+
+
+def _stretch_real_horizontal_brace(
+    bx0: float, bx1: float, by: float, is_over: bool, page_idx: int, rng: random.Random, bank,
+) -> Optional[Tuple[List[dict], Tuple[float, float, float, float], float, float]]:
+    """
+    90°-Rotated 5-Zone Stretched Real User '{' for genuinely handwritten \\underbrace / \\overbrace!
+    Preserves the user's real curls, central cusp, Apple Pencil pressure, and adds a sweeping hand-drawn arc.
+    Returns `(strokes, bbox, cusp_x, cusp_y)`.
+    """
+    if bank is None or "{" not in bank.bank:
+        return None
+    chosen = bank.pick_size_matched("{", 24.0)
+    if chosen is None or not chosen.get("strokes"):
+        return None
+
+    raw_strokes = []
+    all_x, all_y = [], []
+    for st in chosen["strokes"]:
+        pts = _sample_bezier_stroke_arclen(st, n_samples=52)
+        if pts:
+            raw_strokes.append(pts)
+            for px, py, _ in pts:
+                all_x.append(px); all_y.append(py)
+    if not raw_strokes:
+        return None
+
+    sx0, sx1 = min(all_x), max(all_x)
+    sy0, sy1 = min(all_y), max(all_y)
+    sw = max(1.0, sx1 - sx0)
+    sh = max(4.0, sy1 - sy0)
+    span = max(24.0, bx1 - bx0)
+    bm = 0.5 * (bx0 + bx1) + rng.uniform(-2.2, 2.2)
+
+    # Locate the real cusp in '{' (minimum x in middle region)
+    mid_pts = [(px, (py - sy0) / sh) for st in raw_strokes for px, py, _ in st if 0.28 <= (py - sy0) / sh <= 0.72]
+    u_cusp = min(0.65, max(0.35, min(mid_pts, key=lambda t: t[0])[1])) if mid_pts else 0.50
+
+    # Vertical depth of brace (organic hand-drawn height ~7..10.5pt)
+    depth = min(10.5, max(7.2, span * 0.055)) * rng.uniform(0.90, 1.12)
+    cap_w = min(9.5, span * 0.12)
+    cusp_w = min(8.0, span * 0.10)
+    c_lo = max(0.18, u_cusp - 0.09)
+    c_hi = min(0.82, u_cusp + 0.09)
+
+    # Sweeping natural wrist arc & gentle slope across the span (eliminates ruler-straight CAD lines!)
+    slope_y = rng.uniform(-0.012, 0.012)
+    arm_bow_l = rng.uniform(-1.3, 1.5)
+    arm_bow_r = rng.uniform(-1.3, 1.5)
+    wob_p = rng.uniform(0.0, 2.0 * math.pi)
+    p_scale = float(chosen.get("_p_scale", 1.0))
+    w_s = 0.55 * p_scale
+
+    out_strokes = []
+    ox_all, oy_all = [], []
+    cusp_x, cusp_y = bm, by + (-depth if is_over else depth)
+    best_cusp_dist = 1e9
+
+    for pts in raw_strokes:
+        mapped = []
+        for px, py, pw in pts:
+            u = (py - sy0) / sh
+            # In '{', vx=0 is the cusp tip (leftmost), vx=1 is the open ends (rightmost)
+            vx = (px - sx0) / sw
+            nx = _piecewise_map(
+                u,
+                [0.0, 0.14, c_lo, c_hi, 0.86, 1.0],
+                [bx0, bx0 + cap_w, bm - cusp_w, bm + cusp_w, bx1 - cap_w, bx1],
+            )
+            # For overbrace: open ends at y=by, cusp pokes UP (y = by - depth)
+            # For underbrace: open ends at y=by, cusp pokes DOWN (y = by + depth)
+            sgn = -1.0 if is_over else 1.0
+            t_x = (nx - bx0) / span
+            # Smooth sweeping arc on left arm & right arm
+            if nx <= bm:
+                t_arm = (nx - bx0) / max(1.0, bm - bx0)
+                arm_arc = arm_bow_l * math.sin(math.pi * max(0.0, min(1.0, t_arm)))
+            else:
+                t_arm = (nx - bm) / max(1.0, bx1 - bm)
+                arm_arc = arm_bow_r * math.sin(math.pi * max(0.0, min(1.0, t_arm)))
+            wob = 0.42 * math.sin(3.2 * math.pi * t_x + wob_p) * math.sin(math.pi * max(0.0, min(1.0, t_x)))
+            ny = by + sgn * (1.0 - vx) * depth + (nx - bm) * slope_y + arm_arc + wob
+            mapped.append((nx, ny, max(0.55, pw)))
+            ox_all.append(nx); oy_all.append(ny)
+            if abs(u - u_cusp) < best_cusp_dist:
+                best_cusp_dist = abs(u - u_cusp)
+                cusp_x, cusp_y = nx, ny
+        out_strokes.append({"page": page_idx, "pts": mapped, "width": w_s})
+
+    return out_strokes, (min(ox_all), min(oy_all), max(ox_all), max(oy_all)), cusp_x, cusp_y
+
+
+def _draw_tall_delimiter(
+    kind: str, x: float, y_top: float, y_bot: float, page_idx: int, rng: random.Random,
+    natural_slant: float = 0.05, bank=None,
+) -> Tuple[List[dict], Tuple[float, float, float, float]]:
+    """Synthesize a tall delimiter — preferring the user's REAL piecewise-stretched Apple Pencil glyph!"""
+    if bank is not None and kind in ("(", ")", "[", "]", "{", "}", "|"):
+        real = _stretch_real_delimiter(kind, x, y_top, y_bot, page_idx, rng, bank)
+        if real is not None:
+            return real
+    if kind == "‖" and bank is not None:
+        s1, b1 = _draw_tall_delimiter("|", x - 1.8, y_top, y_bot, page_idx, rng, natural_slant=natural_slant, bank=bank)
+        s2, b2 = _draw_tall_delimiter("|", x + 1.8, y_top, y_bot, page_idx, rng, natural_slant=natural_slant, bank=bank)
+        return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
     h = max(16.0, y_bot - y_top)
     ym = 0.5 * (y_top + y_bot)
     w_s = 0.58
-    slant = rng.uniform(-1.6, 1.8) * min(1.5, h / 65.0)
+    slant = natural_slant * min(h, 48.0) + rng.uniform(-1.0, 1.2) * min(1.3, h / 65.0)
     if kind == "|":
         pts = _organic_segment(x + slant * 0.5, y_top + rng.uniform(-0.8, 0.8), x - slant * 0.5, y_bot + rng.uniform(-0.8, 0.8),
                                rng, bow_amp=min(2.0, h * 0.03), wob_amp=0.55, n_pts=max(8, int(h / 7)))
         xs = [p[0] for p in pts]
         return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
     if kind in ("(", ")"):
-        # True elliptical arc: sin(pi*t)**0.55 gives a gentle near-vertical middle and smooth inward-curving tips
-        # (eliminating the pointy `< >` V-kink caused by plain sin(pi*t) having max curvature at t=0.5!).
         bulge = (-min(8.2, h * 0.16) if kind == "(" else min(8.2, h * 0.16)) * rng.uniform(0.88, 1.12)
         asym = rng.uniform(-0.05, 0.05)
         wob_p = rng.uniform(0.0, 2.0 * math.pi)
@@ -189,7 +417,7 @@ def _draw_tall_delimiter(kind: str, x: float, y_top: float, y_bot: float, page_i
             arc = st_val ** 0.55
             px = x + slant * (0.5 - t) + bulge * arc + 0.38 * math.sin(2.4 * math.pi * t + wob_p) * st_val
             py = y_top + h * t
-            pts.append((px, py, 0.72 + 0.38 * st_val + rng.uniform(-0.04, 0.04)))
+            pts.append((px, py, 0.96 + 0.40 * st_val + rng.uniform(-0.05, 0.05)))
         xs = [p[0] for p in pts]
         return [{"page": page_idx, "pts": pts, "width": w_s}], (min(xs), y_top, max(xs), y_bot)
     if kind in ("[", "]"):
@@ -296,37 +524,40 @@ def _sample_box_points(box: Box, dy: float = 0.0) -> List[Tuple[float, float]]:
     return pts
 
 
-def _optical_x_target(prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float) -> float:
+def _optical_x_target(
+    prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: float, mode: str = "math",
+) -> float:
     """
-    Silhouette-based 10-band optical kerning with 2D Euclidean safety envelope:
-    Pads vertical bands by ±1.5pt AND checks minimum 2D point-to-point clearance so superscripts
-    like |E|^2, |H|^2, s^2, Y^u NEVER collide or glue onto their host strokes!
+    Silhouette-based optical kerning:
+      - mode='math': 10-band with ±1.6pt pad & ±1 band dilation so superscripts never collide with host strokes.
+      - mode='prose': 14-band tight contour kerning (no dilation) so English words NEVER split into fragments
+        between ligatures and single glyphs!
     """
-    # Never tuck scripts past thin vertical bars (e.g. |E|^2)
-    if prev_box.sym in ("|", "‖", "]", ")", "}"):
+    is_prose = (mode == "prose")
+    if not is_prose and prev_box.sym in ("|", "‖", "]", ")", "}"):
         return prev_box.maxx + max(desired_gap, 1.55)
 
-    pad_y = 1.6
+    pad_y = 0.45 if is_prose else 1.6
     y_lo = max(prev_box.miny, cur_box.miny + cur_sy) - pad_y
     y_hi = min(prev_box.maxy, cur_box.maxy + cur_sy) + pad_y
-    if y_hi - y_lo < 1.5 or not prev_box.strokes or not cur_box.strokes:
-        return prev_box.maxx + max(desired_gap, 1.35)
+    if y_hi - y_lo < 1.2 or not prev_box.strokes or not cur_box.strokes:
+        return prev_box.maxx + (desired_gap if is_prose else max(desired_gap, 1.35))
 
-    n_bands = 10
+    n_bands = 14 if is_prose else 10
     p_pts = _sample_box_points(prev_box, 0.0)
     c_pts = _sample_box_points(cur_box, cur_sy)
     if not p_pts or not c_pts:
-        return prev_box.maxx + max(desired_gap, 1.35)
+        return prev_box.maxx + (desired_gap if is_prose else max(desired_gap, 1.35))
 
-    safe_gap = max(desired_gap, 1.55)
+    safe_gap = desired_gap if is_prose else max(desired_gap, 1.55)
     inv_h = n_bands / max(1.0, y_hi - y_lo)
     p_right = [-1e9] * n_bands
     c_left = [1e9] * n_bands
     for x, y in p_pts:
         if y_lo <= y <= y_hi:
             bi = min(n_bands - 1, max(0, int((y - y_lo) * inv_h)))
-            # Dilate prev_box ink into immediate adjacent bands (±1) for 2D diagonal clearance!
-            for nb in (max(0, bi - 1), bi, min(n_bands - 1, bi + 1)):
+            bands = (bi,) if is_prose else (max(0, bi - 1), bi, min(n_bands - 1, bi + 1))
+            for nb in bands:
                 if x > p_right[nb]:
                     p_right[nb] = x
     for x, y in c_pts:
@@ -345,7 +576,9 @@ def _optical_x_target(prev_box: Box, cur_box: Box, cur_sy: float, desired_gap: f
     if best_shift < -1e8:
         return prev_box.maxx + safe_gap
     target_minx = cur_box.minx + best_shift
-    # Gentle tuck-in cap (at most 22% of cur_box width or 2.4pt) so letters never collide!
+    if is_prose:
+        min_allowed = prev_box.maxx - min(1.6, cur_box.w * 0.16)
+        return max(min_allowed, min(prev_box.maxx + safe_gap + 0.6, target_minx))
     min_allowed = prev_box.maxx - min(2.4, cur_box.w * 0.22)
     return max(min_allowed, min(prev_box.maxx + safe_gap + 1.0, target_minx))
 
@@ -363,11 +596,33 @@ class TeXBoxRenderer:
         self.english_ligatures = sorted([k for k in bank.bank.keys() if len(k) >= 2 and k.isalpha() and k.islower()], key=len, reverse=True)
 
     def _render_symbol(self, sym: str, fs: float) -> Box:
-        # Keep prime `'` crisp and legible (never double-shrunk to a microscopic 2pt speck!)
+        # Keep prime `'` crisp and legible, and REMOVE the 0.82 double-shrink on scripts!
+        # matplotlib already scales 1st-level scripts to 0.70*base_fs and 2nd-level to 0.50*base_fs;
+        # enforce a natural human physiological floor (>= 0.58*base_fs) so subscripts NEVER blotch!
         if sym == "'":
-            eff_fs = max(fs * 1.18, self.base_fs * 0.85)
+            eff_fs = max(fs * 1.15, self.base_fs * 0.85)
+        elif fs < self.base_fs * 0.85:
+            eff_fs = max(fs, self.base_fs * 0.58)
         else:
-            eff_fs = fs * 0.82 if fs < self.base_fs * 0.85 else fs
+            eff_fs = fs
+        # Plain math capital 'L' (e.g. D_{KL}, ELBO, L_k) renders as an organic non-repeating straight L
+        # (while \mathcal{L} -> 'ℒ' uses the user's real calligraphic ℒ from the card!)
+        if sym == "L":
+            h = eff_fs * self.rng.uniform(0.79, 0.89)
+            w = eff_fs * self.rng.uniform(0.44, 0.56)
+            slant = (getattr(self.bank, "natural_slant", 0.05) + self.rng.uniform(-0.06, 0.08)) * h
+            nib_w = 0.56 * min(1.04, max(0.72, (eff_fs / 13.5) ** 0.42))
+            bx = self.rng.uniform(-0.5, 0.5)
+            by = self.rng.uniform(-0.3, 0.3)
+            v_st = _organic_segment(slant, -h, bx, by, self.rng, bow_amp=0.65, wob_amp=0.26, n_pts=7)
+            h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, by + self.rng.uniform(-0.8, 0.7), self.rng, bow_amp=0.55, wob_amp=0.22, n_pts=6)
+            all_pts = v_st + h_st
+            minx = min(p[0] for p in all_pts)
+            sts = [
+                {"page": self.page_idx, "pts": [(p[0] - minx, p[1], p[2]) for p in v_st], "width": nib_w},
+                {"page": self.page_idx, "pts": [(p[0] - minx, p[1], p[2]) for p in h_st], "width": nib_w},
+            ]
+            return Box(sts, 0.0, min(p[1] for p in all_pts), max(p[0] for p in all_pts) - minx, max(p[1] for p in all_pts), sym="L")
         sts, bb = self.placer(sym, 0.0, 0.0, eff_fs, max(eff_fs * 0.48, 4.0), eff_fs * 0.7, 0.0, 0.0)
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.4, 0.0, sym=sym)
@@ -377,7 +632,7 @@ class TeXBoxRenderer:
         return Box(sts, 0.0, bb[1], bb[2] - bb[0], bb[3], sym=sym)
 
     def _render_ligature(self, lig: str, fs: float) -> Box:
-        eff_fs = fs * 0.82 if fs < self.base_fs * 0.85 else fs
+        eff_fs = max(fs, self.base_fs * 0.58) if fs < self.base_fs * 0.85 else fs
         chosen = self.bank.pick_size_matched(lig, eff_fs * 0.65)
         if chosen is None:
             return self._render_symbol(lig[0], fs)
@@ -412,10 +667,10 @@ class TeXBoxRenderer:
         st_down = {
             "page": self.page_idx,
             "pts": [
-                (hx0, hy_j + self.rng.uniform(0.5, 1.6), 0.75),
-                (hx0 + 0.24 * hook_w, hy_j - self.rng.uniform(0.4, 1.2), 0.98),
-                (0.5 * (hx0 + 0.24 * hook_w + vx_j) + self.rng.uniform(-0.5, 0.5), 0.5 * (hy_j + vb_j), 1.06),
-                (vx_j, vb_j, 1.15),
+                (hx0, hy_j + self.rng.uniform(0.5, 1.6), 0.95),
+                (hx0 + 0.24 * hook_w, hy_j - self.rng.uniform(0.4, 1.2), 1.22),
+                (0.5 * (hx0 + 0.24 * hook_w + vx_j) + self.rng.uniform(-0.5, 0.5), 0.5 * (hy_j + vb_j), 1.32),
+                (vx_j, vb_j, 1.38),
             ],
             "width": 0.58,
         }
@@ -426,7 +681,7 @@ class TeXBoxRenderer:
         }
         st_bar = {
             "page": self.page_idx,
-            "pts": synthesize_hand_rule(rad_left - 0.4, top_j, rad_right + self.rng.uniform(-1.0, 1.6), top_j + self.rng.uniform(-0.8, 0.8), self.rng),
+            "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(rad_left - 0.4, top_j, rad_right + self.rng.uniform(-1.0, 1.6), top_j + self.rng.uniform(-0.8, 0.8), self.rng)],
             "width": 0.56,
         }
         return Box(
@@ -468,7 +723,7 @@ class TeXBoxRenderer:
                 den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
                 bar_st = {
                     "page": self.page_idx,
-                    "pts": synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng),
+                    "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng)],
                     "width": 0.58,
                 }
                 sts = num_s.strokes + [bar_st] + den_s.strokes
@@ -501,9 +756,11 @@ class TeXBoxRenderer:
         acc_sym = _is_accent_box(boxes[0][0])
         if acc_sym is not None and len(boxes) == 2:
             acc_b, base_b = boxes[0][1], boxes[1][1]
-            cx = 0.5 * (base_b.minx + base_b.maxx)
+            # Compensate accent horizontal center for personal handwriting slant!
+            slant_off = 0.42 * base_b.h * getattr(self.bank, "natural_slant", 0.05)
+            cx = 0.5 * (base_b.minx + base_b.maxx) + slant_off
             acx = 0.5 * (acc_b.minx + acc_b.maxx)
-            acc_s = acc_b.shifted(cx - acx, (base_b.miny - 3.0) - acc_b.maxy)
+            acc_s = acc_b.shifted(cx - acx, (base_b.miny - 2.8) - acc_b.maxy)
             return Box(
                 base_b.strokes + acc_s.strokes,
                 min(base_b.minx, acc_s.minx),
@@ -516,16 +773,19 @@ class TeXBoxRenderer:
         # Pattern 3: SUP+SUB LIMIT PAIR (2 compact boxes, e.g. n_i^2, N_D^+, G_{\mu\nu}^a, \int_0^\pi)
         if len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95:
             up_b, lo_b = boxes[0][1], boxes[1][1]
-            # Snug, authentic sup+sub embrace: upper hugs host's upper-right shoulder, lower drops cleanly below baseline!
+            # Store raw pair in a Box with is_script=True; if attached to a tall integral (∫, ∬, ∮),
+            # _render_hlist will re-spread up_b and lo_b to the integral's top and bottom hooks!
             up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
             lo_s = lo_b.shifted(-lo_b.minx, (-self.base_fs * 0.14) - lo_b.miny)
             sts = up_s.strokes + lo_s.strokes
-            return Box(
+            res_box = Box(
                 sts,
                 min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
                 max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
                 sym="", is_block=False, is_script=True,
             )
+            res_box._script_pair = (up_b, lo_b)
+            return res_box
 
         # Pattern 4: STACKED OPERATOR (\sum_{i=1}^n, \lim_{n->inf}, \prod)
         # Find the anchor (tallest/main operator box, usually index 1 if 3 items or index 0 if 2 items)
@@ -625,14 +885,17 @@ class TeXBoxRenderer:
         if not rendered:
             return None
 
-        # Place children left-to-right with exact typographic breathing room & host-aware script anchoring!
+        # Place children left-to-right with fs-proportional typographic breathing room & host-aware script anchoring!
+        # Scale spacing gently with the local Hlist font size so subscript expressions (i=1, k-1) stay crisp!
+        local_fs = next((float(getattr(c, "fontsize", self.base_fs)) for c in ch_list if isinstance(c, Char)), self.base_fs)
+        gap_scale = min(1.05, max(0.66, local_fs / max(6.0, self.base_fs)))
         out_boxes: List[Box] = []
         cur_x = 0.0
         prev_sym = ""
         prev_block = False
         for b, sy in rendered:
             if b.is_space:
-                cur_x += b.space_w
+                cur_x += b.space_w * gap_scale
                 prev_sym = " "
                 prev_block = False
                 continue
@@ -640,31 +903,57 @@ class TeXBoxRenderer:
             is_sup = (not b.is_script) and (sy < -1.2)
             is_sub = (not b.is_script) and (sy > 1.0)
             eff_sy = sy
+            # Special authentic calculus placement for tall integral limits (\int_{-\infty}^{\infty}, \int_0^\beta):
+            # Spread upper limit up beside the top hook and lower limit down beside the bottom hook!
+            if b.is_script and out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮") and hasattr(b, "_script_pair"):
+                host = out_boxes[-1]
+                up_raw, lo_raw = b._script_pair
+                up_target_y = host.miny + 0.14 * host.h
+                lo_target_y = host.maxy - 0.06 * host.h
+                up_s = up_raw.shifted(host.maxx + 1.2 - up_raw.minx, up_target_y - up_raw.miny)
+                # Tuck lower limit slightly left under the slanted bottom of the integral sign!
+                lo_s = lo_raw.shifted(host.maxx - 2.2 - lo_raw.minx, lo_target_y - lo_raw.maxy)
+                bs = Box(
+                    up_s.strokes + lo_s.strokes,
+                    min(up_s.minx, lo_s.minx), min(up_s.miny, lo_s.miny),
+                    max(up_s.maxx, lo_s.maxx), max(up_s.maxy, lo_s.maxy),
+                    sym="", is_block=False, is_script=True,
+                )
+                out_boxes.append(bs)
+                cur_x = max(cur_x, bs.maxx)
+                prev_sym = ""
+                prev_block = False
+                continue
             if is_sup:
-                # Anchor superscript bottom cleanly beside the host's upper-right shoulder!
                 if out_boxes:
                     host = out_boxes[-1]
-                    target_bot = min(-0.42 * self.base_fs, host.miny + 0.38 * host.h)
+                    if host.sym in ("∫", "∬", "∮"):
+                        target_bot = host.miny + 0.28 * host.h
+                    else:
+                        target_bot = min(-0.42 * self.base_fs, host.miny + 0.38 * host.h)
                 else:
                     target_bot = -0.45 * self.base_fs
                 eff_sy = target_bot - b.maxy
             elif is_sub:
-                # Anchor subscript top just above baseline so its body drops unmistakably BELOW baseline!
-                target_top = -0.14 * self.base_fs
-                eff_sy = target_top - b.miny
+                if out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮"):
+                    host = out_boxes[-1]
+                    eff_sy = (host.maxy - 0.06 * host.h) - b.maxy
+                else:
+                    target_top = -0.14 * self.base_fs
+                    eff_sy = target_top - b.miny
 
             if out_boxes:
-                gap = 2.4
+                gap = 2.3 * gap_scale
                 if b.is_script or is_sup or is_sub:
-                    gap = 1.05  # crisp tight attachment via optical kerning!
+                    gap = 1.05 * gap_scale
                 elif b.sym in WIDE_OPS or prev_sym in WIDE_OPS:
-                    gap = 5.2
+                    gap = 5.0 * gap_scale
                 elif b.sym in MED_OPS or prev_sym in MED_OPS:
-                    gap = 3.4
+                    gap = 3.3 * gap_scale
                 elif b.is_block or prev_block:
-                    gap = 4.0
+                    gap = 3.8 * gap_scale
                 elif prev_sym in (",", ":", ";"):
-                    gap = 4.5
+                    gap = 4.2 * gap_scale
                 if (b.is_script or is_sup or is_sub) and not prev_block and prev_sym != " ":
                     opt_x = _optical_x_target(out_boxes[-1], b, eff_sy, gap)
                     cur_x = opt_x + self.rng.uniform(-0.15, 0.20)
@@ -759,11 +1048,11 @@ class TeXBoxRenderer:
         sts = [s for b in placed for s in b.strokes]
         minx, maxx = g_minx, g_maxx
         if ld:
-            ls, lbb = _draw_tall_delimiter(ld, g_minx - 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng)
+            ls, lbb = _draw_tall_delimiter(ld, g_minx - 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
             sts.extend(ls)
             minx = min(minx, lbb[0])
         if rd:
-            rs, rbb = _draw_tall_delimiter(rd, g_maxx + 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng)
+            rs, rbb = _draw_tall_delimiter(rd, g_maxx + 5.5, g_miny - 3.0, g_maxy + 3.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
             sts.extend(rs)
             maxx = max(maxx, rbb[2])
         return Box(sts, minx, g_miny - 3.0, maxx, g_maxy + 3.0, sym=ld or "", is_block=True)
@@ -908,7 +1197,16 @@ class TeXBoxRenderer:
         cur_x = 0.0
         for p in parts:
             if out:
-                cur_x += gap
+                prev_s = out[-1].sym
+                cur_s = p.sym
+                eff_gap = gap
+                if prev_s in WIDE_OPS or cur_s in WIDE_OPS:
+                    eff_gap = max(eff_gap, 5.0)
+                elif prev_s in MED_OPS or cur_s in MED_OPS:
+                    eff_gap = max(eff_gap, 3.6)
+                elif prev_s in ("∫", "∬", "∮", "∑", "∏"):
+                    eff_gap = max(eff_gap, 4.2)
+                cur_x += eff_gap
             ps = p.shifted(cur_x - p.minx, 0.0)
             out.append(ps)
             cur_x = ps.maxx
@@ -916,6 +1214,7 @@ class TeXBoxRenderer:
         return Box(
             sts, min(b.minx for b in out), min(b.miny for b in out),
             max(b.maxx for b in out), max(b.maxy for b in out),
+            sym=out[-1].sym,
             is_block=any(b.is_block for b in out),
         )
 
@@ -939,7 +1238,7 @@ class TeXBoxRenderer:
         for si, sb in enumerate(seg_boxes):
             if si > 0:
                 cur_x += 4.5
-                ms, mbb = _draw_tall_delimiter("|", cur_x, g_miny - 2.0, g_maxy + 2.0, self.page_idx, self.rng)
+                ms, mbb = _draw_tall_delimiter("|", cur_x, g_miny - 2.0, g_maxy + 2.0, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
                 inner_sts.extend(ms)
                 minx = min(minx, mbb[0]); maxx = max(maxx, mbb[2])
                 cur_x = mbb[2] + 4.5
@@ -949,10 +1248,12 @@ class TeXBoxRenderer:
             cur_x = sbs.maxx
 
         y_top, y_bot = g_miny - 2.5, g_maxy + 2.5
+        inner_has_tall = any(sb.is_block for sb in seg_boxes)
+        delim_pad = 5.8 if (tall and inner_has_tall) else 4.2
         out_sts = list(inner_sts)
         if ld:
             if tall:
-                ls, lbb = _draw_tall_delimiter(ld, minx - 4.2, y_top, y_bot, self.page_idx, self.rng)
+                ls, lbb = _draw_tall_delimiter(ld, minx - delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
                 out_sts.extend(ls)
                 minx = min(minx, lbb[0]); g_miny = min(g_miny, lbb[1]); g_maxy = max(g_maxy, lbb[3])
             else:
@@ -962,7 +1263,7 @@ class TeXBoxRenderer:
                 minx = min(minx, lbs.minx); g_miny = min(g_miny, lbs.miny); g_maxy = max(g_maxy, lbs.maxy)
         if rd:
             if tall:
-                rs, rbb = _draw_tall_delimiter(rd, maxx + 4.2, y_top, y_bot, self.page_idx, self.rng)
+                rs, rbb = _draw_tall_delimiter(rd, maxx + delim_pad, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
                 out_sts.extend(rs)
                 maxx = max(maxx, rbb[2]); g_miny = min(g_miny, rbb[1]); g_maxy = max(g_maxy, rbb[3])
             else:
@@ -980,29 +1281,17 @@ class TeXBoxRenderer:
         bx0, bx1 = eb.minx, eb.maxx
         bm = 0.5 * (bx0 + bx1)
         by = eb.miny - 3.5
-        bm_j = bm + self.rng.uniform(-2.0, 2.0)
-        by_l = by + self.rng.uniform(-0.8, 0.8)
-        by_r = by + self.rng.uniform(-0.8, 0.8)
-        cusp_y = by - self.rng.uniform(5.4, 6.8)
-        arm_y_l = by - self.rng.uniform(2.4, 3.4)
-        arm_y_r = by - self.rng.uniform(2.4, 3.4)
-        left_b = [
-            (bx0, by_l, 0.78), (bx0 + 4.5, arm_y_l, 0.98),
-            (0.5 * (bx0 + bm_j), arm_y_l + self.rng.uniform(-0.6, 0.6), 1.02),
-            (bm_j - 4.2, arm_y_l - 0.3, 1.02), (bm_j, cusp_y, 1.12),
-        ]
-        right_b = [
-            (bm_j, cusp_y, 1.12), (bm_j + 4.2, arm_y_r - 0.3, 1.02),
-            (0.5 * (bm_j + bx1), arm_y_r + self.rng.uniform(-0.6, 0.6), 1.02),
-            (bx1 - 4.5, arm_y_r, 0.98), (bx1, by_r, 0.78),
-        ]
-        sts = list(eb.strokes) + [
-            {"page": self.page_idx, "pts": left_b, "width": 0.52},
-            {"page": self.page_idx, "pts": right_b, "width": 0.52},
-        ]
-        minx, miny, maxx, maxy = eb.minx, cusp_y - 1.0, eb.maxx, eb.maxy
+        real_b = _stretch_real_horizontal_brace(bx0, bx1, by, True, self.page_idx, self.rng, self.bank)
+        if real_b is not None:
+            b_sts, b_bb, cusp_x, cusp_y = real_b
+            sts = list(eb.strokes) + b_sts
+            minx, miny, maxx, maxy = min(eb.minx, b_bb[0]), min(eb.miny, b_bb[1]), max(eb.maxx, b_bb[2]), eb.maxy
+        else:
+            cusp_x, cusp_y = bm, by - 6.0
+            sts = list(eb.strokes) + [{"page": self.page_idx, "pts": _organic_segment(bx0, by, bx1, by, self.rng), "width": 0.55}]
+            minx, miny, maxx, maxy = eb.minx, cusp_y - 1.0, eb.maxx, eb.maxy
         if sb and sb.strokes:
-            sb_s = sb.shifted(bm - 0.5 * (sb.minx + sb.maxx), (cusp_y - 3.2) - sb.maxy)
+            sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (miny - 3.2) - sb.maxy)
             sts.extend(sb_s.strokes)
             minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); miny = min(miny, sb_s.miny)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
@@ -1039,8 +1328,8 @@ class TeXBoxRenderer:
         ts = tb.shifted(cx - 0.5 * (tb.minx + tb.maxx), (ym - 2.5) - tb.maxy)
         bs = bb.shifted(cx - 0.5 * (bb.minx + bb.maxx), (ym + 2.5) - bb.miny)
         y_top, y_bot = ts.miny - 2.0, bs.maxy + 2.0
-        ls, lbb = _draw_tall_delimiter("(", min(ts.minx, bs.minx) - 4.2, y_top, y_bot, self.page_idx, self.rng)
-        rs, rbb = _draw_tall_delimiter(")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng)
+        ls, lbb = _draw_tall_delimiter("(", min(ts.minx, bs.minx) - 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
+        rs, rbb = _draw_tall_delimiter(")", max(ts.maxx, bs.maxx) + 4.2, y_top, y_bot, self.page_idx, self.rng, natural_slant=getattr(self.bank, "natural_slant", 0.05), bank=self.bank)
         return Box(ts.strokes + bs.strokes + ls + rs, lbb[0], y_top, rbb[2], y_bot, is_block=True)
 
     def _render_xrightarrow(self, label_tex: str, fs: float) -> Box:
@@ -1094,25 +1383,27 @@ class TeXBoxRenderer:
 
     def _render_text_box(self, text: str, fs: float) -> Box:
         """
-        Dedicated English/prose TextBox renderer for \\text{...}:
-        Preserves authentic word spaces, tight within-word kerning, and uses a clean straight
-        hand-drawn capital 'L' (never calligraphic ℒ!) for plain English words like 'Loss', 'Lemma'.
+        Dedicated English/prose TextBox renderer for \\text{...}, \\operatorname{...}, and multi-letter \\mathrm{...}:
+        Uses tight `mode='prose'` optical kerning, all 30 real English ligatures, smooth AR(1) baseline flow,
+        and crisp hand-drawn straight 'L' so math-mode words (MultiHead, Concat, Attention, s.t., model)
+        match the exact handwriting rhythm of surrounding English prose!
         """
         if not text:
             return Box([], 0, -fs * 0.6, 0, 0)
         lead_sp = text.startswith(" ")
         trail_sp = text.endswith(" ")
         words = text.strip().split()
-        word_gap = max(4.2, fs * 0.42)
+        word_gap = max(5.2, fs * 0.52)
         cur_x = word_gap * 0.6 if lead_sp else 0.0
         out_boxes: List[Box] = []
 
         for wi, word in enumerate(words):
             if wi > 0:
                 cur_x += word_gap + self.rng.uniform(-0.3, 0.4)
+            word_dy = self.rng.uniform(-0.14, 0.14)
+            prev_ch = ""
             i = 0
             while i < len(word):
-                # Greedily fuse the user's real 10x English ligatures (ing, the, and, ion, for, mod, th, he, in, er, ...)
                 matched_lig = None
                 for lig in self.english_ligatures:
                     if word.startswith(lig, i):
@@ -1120,27 +1411,24 @@ class TeXBoxRenderer:
                         break
                 if matched_lig is not None:
                     cb = self._render_ligature(matched_lig, fs)
+                    first_ch, last_ch = matched_lig[0], matched_lig[-1]
                     step = len(matched_lig)
                 else:
                     ch = word[i]
+                    first_ch = last_ch = ch
                     step = 1
-                    # Plain English capital 'L' (avoid calligraphic Laplace ℒ in prose!)
-                    if ch == "L" and len(word) >= 2 and any(c.islower() for c in word):
-                        h = fs * 0.82
-                        w = fs * 0.48
-                        v_st = _organic_segment(0.0, -h, self.rng.uniform(-0.4, 0.4), 0.0, self.rng, bow_amp=0.45, wob_amp=0.18, n_pts=6)
-                        h_st = _organic_segment(v_st[-1][0], v_st[-1][1], w, self.rng.uniform(-0.4, 0.4), self.rng, bow_amp=0.35, wob_amp=0.15, n_pts=5)
-                        cb = Box(
-                            [{"page": self.page_idx, "pts": v_st, "width": 0.54}, {"page": self.page_idx, "pts": h_st, "width": 0.54}],
-                            min(p[0] for p in v_st + h_st), -h, max(p[0] for p in v_st + h_st), max(p[1] for p in v_st + h_st), sym="L",
-                        )
-                    else:
-                        cb = self._render_symbol(ch, fs)
+                    cb = self._render_symbol(ch, fs)
+                word_dy = max(-0.30, min(0.30, 0.68 * word_dy + self.rng.uniform(-0.11, 0.11)))
                 if out_boxes and i > 0:
-                    cur_x += 1.45 + self.rng.uniform(-0.18, 0.22)
-                bs = cb.shifted(cur_x - cb.minx, 0.0)
+                    if first_ch in "-–—" or prev_ch in "-–—":
+                        cur_x = out_boxes[-1].maxx + 1.55 + self.rng.uniform(-0.10, 0.14)
+                    else:
+                        base_gap = 0.68 if first_ch in ".,;:!?)']\"" else 0.90
+                        cur_x = _optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
+                bs = cb.shifted(cur_x - cb.minx, word_dy)
                 out_boxes.append(bs)
-                cur_x = bs.maxx
+                cur_x = max(cur_x, bs.maxx)
+                prev_ch = last_ch
                 i += step
 
         if not out_boxes:
@@ -1161,35 +1449,18 @@ class TeXBoxRenderer:
         sb = self.render_latex_fragment(sub_tex, fs * 0.78) if sub_tex else None
         bx0, bx1 = eb.minx, eb.maxx
         bm = 0.5 * (bx0 + bx1)
-        by = eb.maxy + 3.5
-        # 2-stroke organic hand-drawn horizontal underbrace meeting at a sharp downward cusp!
-        bm_j = bm + self.rng.uniform(-2.0, 2.0)
-        by_l = by + self.rng.uniform(-0.8, 0.8)
-        by_r = by + self.rng.uniform(-0.8, 0.8)
-        cusp_y = by + self.rng.uniform(5.4, 6.8)
-        arm_y_l = by + self.rng.uniform(2.4, 3.4)
-        arm_y_r = by + self.rng.uniform(2.4, 3.4)
-        left_b = [
-            (bx0, by_l, 0.78),
-            (bx0 + 4.5, arm_y_l, 0.98),
-            (0.5 * (bx0 + bm_j), arm_y_l + self.rng.uniform(-0.6, 0.6), 1.02),
-            (bm_j - 4.2, arm_y_l + 0.3, 1.02),
-            (bm_j, cusp_y, 1.12),
-        ]
-        right_b = [
-            (bm_j, cusp_y, 1.12),
-            (bm_j + 4.2, arm_y_r + 0.3, 1.02),
-            (0.5 * (bm_j + bx1), arm_y_r + self.rng.uniform(-0.6, 0.6), 1.02),
-            (bx1 - 4.5, arm_y_r, 0.98),
-            (bx1, by_r, 0.78),
-        ]
-        sts = list(eb.strokes) + [
-            {"page": self.page_idx, "pts": left_b, "width": 0.52},
-            {"page": self.page_idx, "pts": right_b, "width": 0.52},
-        ]
-        minx, miny, maxx, maxy = eb.minx, eb.miny, eb.maxx, by + 6.5
+        by = eb.maxy + 3.2
+        real_b = _stretch_real_horizontal_brace(bx0, bx1, by, False, self.page_idx, self.rng, self.bank)
+        if real_b is not None:
+            b_sts, b_bb, cusp_x, cusp_y = real_b
+            sts = list(eb.strokes) + b_sts
+            minx, miny, maxx, maxy = min(eb.minx, b_bb[0]), eb.miny, max(eb.maxx, b_bb[2]), max(eb.maxy, b_bb[3])
+        else:
+            cusp_x, cusp_y = bm, by + 6.0
+            sts = list(eb.strokes) + [{"page": self.page_idx, "pts": _organic_segment(bx0, by, bx1, by, self.rng), "width": 0.55}]
+            minx, miny, maxx, maxy = eb.minx, eb.miny, eb.maxx, by + 6.5
         if sb and sb.strokes:
-            sb_s = sb.shifted(bm - 0.5 * (sb.minx + sb.maxx), (by + 9.0) - sb.miny)
+            sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (maxy + 2.8) - sb.miny)
             sts.extend(sb_s.strokes)
             minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); maxy = max(maxy, sb_s.maxy)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
@@ -1200,7 +1471,8 @@ class TeXBoxRenderer:
             return None
 
         # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
-        # Normalize amsmath/amssymb commands that matplotlib._mathtext lacks
+        # Preserve \mathcal{L} as 'ℒ' BEFORE matplotlib strips \mathcal so plain L vs calligraphic ℒ stay distinct!
+        latex = re.sub(r"\\mathcal\s*\{\s*L\s*\}", "ℒ", latex)
         latex = re.sub(r"\\operatorname\{([^}]*)\}", r"\\mathrm{\1}", latex)
         latex = re.sub(r"\\pmod\s*\{([^}]*)\}", r"\\,(\\text{mod } \1)", latex)
         latex = re.sub(r"\\pmod\s+([a-zA-Z0-9])", r"\\,(\\text{mod } \1)", latex)
@@ -1212,10 +1484,10 @@ class TeXBoxRenderer:
             (r"\therefore", "∴"),
             (r"\because", "∵"),
             (r"\displaystyle", ""),
-            (r"\bigl", ""), (r"\bigr", ""), (r"\Bigl", ""), (r"\Bigr", ""),
-            (r"\Big", ""), (r"\big", ""), (r"\bigg", ""), (r"\Bigg", ""),
         ):
             latex = latex.replace(src_cmd, dst_cmd)
+        # Word-boundary-safe delimiter-size stripping so \bigotimes / \bigoplus are NEVER mutilated!
+        latex = re.sub(r"\\(?:Bigg|bigg|Big|big)[lr]?(?![a-zA-Z])", "", latex)
 
         # 0. Real multi-row \sum_{\substack{...}} / \prod_{\substack{...}} at brace depth 0!
         m_sub_op = re.search(r"(\\sum|\\prod)\s*_\s*\{\s*\\substack\s*\{", latex)
@@ -1393,23 +1665,38 @@ class TeXBoxRenderer:
                         parts.append(pb)
                 return self._concat_boxes(parts, gap=1.8)
 
-        # 7b. Dedicated English/prose \text{...} at brace depth 0 (preserves real word spaces & straight 'L'!)
-        tx_idx = self._find_top_level(latex, r"\text", is_word_cmd=True)
-        if tx_idx >= 0:
-            p1 = latex.find("{", tx_idx)
-            if p1 >= 0:
-                txt_body, a1 = self._extract_balanced_brace(latex, p1)
-                parts = []
-                if latex[:tx_idx].strip():
-                    pb = self.render_latex_fragment(latex[:tx_idx], fs)
-                    if pb:
-                        parts.append(pb)
-                parts.append(self._render_text_box(txt_body, fs))
-                if latex[a1:].strip():
-                    pb = self.render_latex_fragment(latex[a1:], fs)
-                    if pb:
-                        parts.append(pb)
-                return self._concat_boxes(parts, gap=1.8)
+        # 7b. Dedicated English/prose \text{...}, \operatorname{...}, and multi-letter plain \mathrm{...} at brace depth 0!
+        # Renders words like MultiHead, Concat, Attention, softmax, s.t., where with tight prose optical kerning & English ligatures!
+        for txt_cmd in (r"\text", r"\operatorname", r"\mathrm"):
+            tx_idx = self._find_top_level(latex, txt_cmd, is_word_cmd=True)
+            if tx_idx >= 0:
+                p1 = latex.find("{", tx_idx)
+                if p1 >= 0:
+                    txt_body, a1 = self._extract_balanced_brace(latex, p1)
+                    # For \mathrm/\operatorname, route to tight prose textbox ONLY if it's plain English text (len>=2, no LaTeX macros)
+                    # AND not immediately followed by _ or ^ (which attach scripts to the operator in matplotlib)!
+                    after_s = latex[a1:].lstrip()
+                    has_script = bool(after_s) and after_s[0] in ("_", "^")
+                    is_plain_word = (
+                        txt_cmd == r"\text"
+                        or (
+                            len(txt_body.strip()) >= 2
+                            and not has_script
+                            and re.fullmatch(r"[A-Za-z0-9 .,\-]+", txt_body.strip()) is not None
+                        )
+                    )
+                    if is_plain_word:
+                        parts = []
+                        if latex[:tx_idx].strip():
+                            pb = self.render_latex_fragment(latex[:tx_idx], fs)
+                            if pb:
+                                parts.append(pb)
+                        parts.append(self._render_text_box(txt_body, fs))
+                        if latex[a1:].strip():
+                            pb = self.render_latex_fragment(latex[a1:], fs)
+                            if pb:
+                                parts.append(pb)
+                        return self._concat_boxes(parts, gap=2.2)
 
         # 8. If \frac{num}{den} contains inner \left, \not, or \begin, render top-level \frac recursively so inner macros work!
         fr_idx = self._find_top_level(latex, r"\frac", is_word_cmd=True)
@@ -1434,7 +1721,8 @@ class TeXBoxRenderer:
 
         # Clean remaining inner \text/\left/\right/\middle/\vert/\not inside deep matplotlib groups
         latex = re.sub(r"\\text\{([^}]*)\}", lambda m: r"\mathrm{" + re.sub(r"\s+", r"\\,", m.group(1).strip()) + "}", latex)
-        latex = re.sub(r"\\not(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", lambda m: "\ue0f0" if (m.group(1) or m.group(2)) == r"\partial" else (m.group(1) or m.group(2)), latex)
+        # Word-boundary-safe \not so \notin is NEVER mutilated into 'in'!
+        latex = re.sub(r"\\not(?![a-zA-Z])(?:\{([^}]*)\}|\s*(\\[a-zA-Z]+|[a-zA-Z]))", lambda m: "\ue0f0" if (m.group(1) or m.group(2)) == r"\partial" else (m.group(1) or m.group(2)), latex)
         latex = latex.replace(r"\middle|", "|").replace(r"\middle\vert{}", "|").replace(r"\middle\vert", "|")
         latex = latex.replace(r"\vert{}", "|").replace(r"\vert", "|")
         latex = re.sub(r"\\(left|right)(?![a-zA-Z])\.?", "", latex)
@@ -1496,12 +1784,14 @@ def layout_latex_line_texbox(
             miny = min(miny, min(p[1] for p in pts))
             maxy = max(maxy, max(p[1] for p in pts))
 
-    # Right-margin auto-fit guard
+    # Right-margin auto-fit guard (with Constant-Nib width compensation!)
     cur_w = maxx - start_x
     if cur_w > max_width and cur_w > 1.0:
         sf = max_width / cur_w
+        w_comp = sf ** 0.45
         shrunk = []
         for st in all_strokes:
+            new_w = float(st.get("width", 0.56)) * w_comp
             if "raw_bezier" in st:
                 ox, oy, cmds = st["raw_bezier"]
                 nox = start_x + (ox - start_x) * sf
@@ -1511,9 +1801,9 @@ def layout_latex_line_texbox(
                     else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7])
                     for c in cmds
                 ]
-                shrunk.append({**st, "raw_bezier": (nox, noy, ncmds)})
+                shrunk.append({**st, "width": new_w, "raw_bezier": (nox, noy, ncmds)})
             else:
-                shrunk.append({**st, "pts": [(start_x + (x - start_x) * sf, baseline_y + (y - baseline_y) * sf, w) for x, y, w in st["pts"]]})
+                shrunk.append({**st, "width": new_w, "pts": [(start_x + (x - start_x) * sf, baseline_y + (y - baseline_y) * sf, w) for x, y, w in st["pts"]]})
         all_strokes = shrunk
         minx = start_x + (minx - start_x) * sf; maxx = start_x + (maxx - start_x) * sf
         miny = baseline_y + (miny - baseline_y) * sf; maxy = baseline_y + (maxy - baseline_y) * sf

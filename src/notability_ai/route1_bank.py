@@ -15,13 +15,79 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔΠΘδ∀∃†□")
-DESCENDERS = set("gjpqyρψηζχξμ℘")
-TALL_OPS = set("∫∑∏")
+ASCENDERS = set("bdfhklt0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZΩΣΦΨΓΛΔΠΘδβθλ∂∇∀∃†□")
+SHORT_ASCENDERS = set("it")
+DESCENDERS = set("gjpqyρψηζχξμφγ℘")
+FULL_SPAN_DESCENDERS = set("jφψ")
+TALL_OPS = set("∫∑∏∬∮")
 BRACKETS = set("()[]{}|‖")
 MATH_OPS = set("=+-<>≤≥≠±→⇒⇔·*×≈≡∝∈∉⊂⊆∪∩⊥∥~⊗⊕≪≫≻≺⪰⪯∖∴∵≅≃∅∘⋆∧⌣⋮")
-PUNCT_LOW = set(".,;")
+PUNCT_LOW = set(".,;:")
 PUNCT_HIGH = set("'°")
+X_HEIGHT_CHARS = set("acemnorsuvwxzαεικνοπστυω")
+
+
+ROUND_BOTTOM_CHARS = set("aceosuCGOQSU0689")
+
+
+def _classify_symbol(key: str) -> str:
+    """Classify any single symbol or multi-char ligature into its typographic zone class."""
+    if key in TALL_OPS:
+        return "tall_op"
+    if key in BRACKETS:
+        return "bracket"
+    if key in MATH_OPS:
+        return "math_op"
+    if key in PUNCT_HIGH:
+        return "punct_high"
+    if key in PUNCT_LOW:
+        return "punct_low"
+    if len(key) >= 2:
+        has_desc = any(c in DESCENDERS for c in key)
+        full_asc_set = set("bdfhkl0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        has_full_asc = any(c in full_asc_set for c in key)
+        has_short_asc = any(c in SHORT_ASCENDERS for c in key)
+        if has_desc and (has_full_asc or has_short_asc):
+            return "full_descender"
+        if has_desc:
+            return "descender"
+        if has_full_asc:
+            return "ascender"
+        if has_short_asc:
+            return "short_ascender"
+        return "x_height"
+    if key in FULL_SPAN_DESCENDERS:
+        return "full_descender"
+    if key in DESCENDERS:
+        return "descender"
+    if key in SHORT_ASCENDERS:
+        return "short_ascender"
+    if key.isdigit():
+        return "digit"
+    if key.isupper() or key in set("ΩΣΦΨΓΛΔΠΘ∀∃□"):
+        return "cap"
+    if key in ASCENDERS:
+        return "ascender"
+    if key == "∞":
+        return "x_height"
+    return "x_height"
+
+
+# Ideal visual height relative to x-height (1.00 = lowercase x-height)
+IDEAL_HEIGHT_RATIO = {
+    "x_height": 1.00,
+    "short_ascender": 1.32,
+    "ascender": 1.54,
+    "digit": 1.46,
+    "cap": 1.56,
+    "descender": 1.58,
+    "full_descender": 1.88,
+    "tall_op": 2.45,
+    "bracket": 1.92,
+    "math_op": 0.96,
+    "punct_low": 0.36,
+    "punct_high": 0.42,
+}
 
 SYMBOL_NAME_MAP = {
     "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "colon": ":",
@@ -29,10 +95,10 @@ SYMBOL_NAME_MAP = {
     "braceleft": "{", "braceright": "}", "prime": "'", "int": "∫", "infty": "∞",
     "sum": "∑", "Rightarrow": "⇒", "rightarrow": "→", "cdot": "·", "bar": "|",
     "less": "<", "greater": ">", "leq": "≤", "geq": "≥", "neq": "≠", "pm": "±",
-    "uni2112": "L", "uniE238": "L", "\ue238": "L", "uni2212": "-", "uni222B": "∫",
+    "uni2112": "ℒ", "uniE238": "ℒ", "\ue238": "ℒ", "uni2212": "-", "uni222B": "∫",
     "uni221E": "∞", "uni2211": "∑", "uni21D2": "⇒", "uni2192": "→", "uni2032": "'",
     "uni00B7": "·", "uni2264": "≤", "uni2265": "≥", "uni2260": "≠", "uni00B1": "±",
-    "′": "'", "−": "-", "∗": "*", "ℒ": "L",
+    "′": "'", "−": "-", "∗": "*",
     # Extended STEM Unicode mappings (reuse real personal strokes!)
     "⋅": "·", "⟨": "<", "⟩": ">", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϖ": "π", "ϱ": "ρ", "∼": "~",
 }
@@ -180,6 +246,15 @@ class LosslessPersonalBank:
         self.bank: Dict[str, List[Dict[str, Any]]] = {}
         self._recent_ids: Dict[str, List[str]] = {}
         self.median_x_height: float = 11.0
+        self.x_height_guide: float = 13.2
+        self.global_med_pressure: float = 1.32
+        self.natural_slant: float = 0.05
+        self._sym_stats: Dict[str, Dict[str, float]] = {}
+        # Biomechanical AR(1) wrist-inertia state (low-frequency smooth drift across consecutive glyphs!)
+        self._motor_rot: float = 0.0
+        self._motor_shear: float = 0.0
+        self._motor_aspect: float = 1.0
+        self._motor_scale: float = 1.0
         if labeled_bank_path and Path(labeled_bank_path).exists():
             self.load(labeled_bank_path)
 
@@ -189,9 +264,11 @@ class LosslessPersonalBank:
             # Curated Penmark-style Virtual Handwriting Card (`personal_card.json`)
             obj = json.loads(p.read_text(encoding="utf-8"))
             self.median_x_height = float(obj.get("median_x_height", 11.0))
+            self.x_height_guide = float(obj.get("x_height_guide", self.median_x_height))
             for sym, variants in obj.get("symbols", {}).items():
                 if variants:
                     self.bank[sym] = list(variants)
+            self._calibrate_bank()
             return
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
@@ -201,6 +278,176 @@ class LosslessPersonalBank:
                 lbl = rec.get("label")
                 if lbl and self._plausible_shape(lbl, rec):
                     self.bank.setdefault(lbl, []).append(rec)
+        self._calibrate_bank()
+
+    @staticmethod
+    def _variant_ink_metrics(v: Dict[str, Any]) -> Dict[str, float]:
+        """Compute true ink bounding box, robust percentiles, and median pressure directly on curves."""
+        xs: List[float] = []
+        ys: List[float] = []
+        ps: List[float] = []
+        for st in v.get("strokes", []):
+            pts = _sample_bezier_stroke_arclen(st, n_samples=16)
+            if pts:
+                for x, y, w in pts:
+                    xs.append(x)
+                    ys.append(y)
+                    if 0.2 < w < 5.0:
+                        ps.append(w)
+        if not ys:
+            x0, y0, x1, y1 = v.get("bb", [0.0, 0.0, 10.0, 10.0])
+            return {
+                "ink_x0": float(x0), "ink_y0": float(y0),
+                "ink_x1": float(x1), "ink_y1": float(y1),
+                "ink_w": max(1.0, float(x1 - x0)),
+                "ink_h": max(1.0, float(y1 - y0)),
+                "p03_y": float(y0), "p97_y": float(y1),
+                "med_p": 1.25,
+            }
+        ys_sorted = sorted(ys)
+        n = len(ys_sorted)
+        p03_y = ys_sorted[max(0, int(0.03 * (n - 1)))]
+        p97_y = ys_sorted[min(n - 1, int(0.97 * (n - 1)))]
+        ink_x0, ink_x1 = min(xs), max(xs)
+        ink_y0, ink_y1 = ys_sorted[0], ys_sorted[-1]
+        ps_sorted = sorted(ps) if ps else [1.25]
+        med_p = ps_sorted[len(ps_sorted) // 2]
+        return {
+            "ink_x0": ink_x0, "ink_y0": ink_y0,
+            "ink_x1": ink_x1, "ink_y1": ink_y1,
+            "ink_w": max(1.0, ink_x1 - ink_x0),
+            "ink_h": max(1.0, ink_y1 - ink_y0),
+            "p03_y": p03_y, "p97_y": p97_y,
+            "med_p": med_p,
+        }
+
+    def _calibrate_bank(self):
+        """
+        First-principles Two-Tier Robust Typographic Calibration:
+        1. Measures true curve ink extents & Apple Pencil pressure for every variant.
+        2. Computes intra-symbol consensus (median height, median descender depth, median pressure)
+           so slightly flawed template cells NEVER cause baseline drift or bizarre sizing!
+        3. Estimates global median pressure & natural handwriting slant for procedural stroke matching.
+        """
+        all_pressures: List[float] = []
+        slants: List[float] = []
+
+        for sym, variants in self.bank.items():
+            for v in variants:
+                m = self._variant_ink_metrics(v)
+                v["_ink"] = m
+                all_pressures.append(m["med_p"])
+                if sym in ("l", "h", "b", "1", "|") and m["ink_h"] > 10.0:
+                    # Estimate stroke slant (positive = leans right, i.e. top x > bottom x)
+                    st0 = v["strokes"][0]
+                    pts0 = _sample_bezier_stroke_arclen(st0, n_samples=12)
+                    if pts0 and abs(pts0[-1][1] - pts0[0][1]) > 8.0:
+                        top_p = min(pts0, key=lambda p: p[1])
+                        bot_p = max(pts0, key=lambda p: p[1])
+                        dy = bot_p[1] - top_p[1]
+                        if dy > 6.0:
+                            sl = (top_p[0] - bot_p[0]) / dy
+                            if -0.35 <= sl <= 0.45:
+                                slants.append(sl)
+
+        if all_pressures:
+            all_pressures.sort()
+            self.global_med_pressure = all_pressures[len(all_pressures) // 2]
+        if slants:
+            slants.sort()
+            self.natural_slant = slants[len(slants) // 2]
+
+        # Auto-detect template tofu-box glyphs for ⪰/⪯ (when template font lacked U+2AB0/U+2AAF)
+        # so placer composes them cleanly from the user's real ≻/≺ + real '-'!
+        for sym in ("⪰", "⪯"):
+            vs = self.bank.get(sym, [])
+            if vs:
+                closed = 0
+                for v in vs:
+                    if len(v.get("strokes", [])) == 1:
+                        segs = v["strokes"][0].get("segs", [])
+                        if len(segs) >= 3:
+                            x0, y0 = segs[0][1], segs[0][2]
+                            last = segs[-1]
+                            x1, y1 = (last[5], last[6]) if last[0] == "C" else (last[1], last[2])
+                            if math.hypot(x1 - x0, y1 - y0) < 0.28 * max(1.0, v.get("w", 10.0), v.get("h", 10.0)):
+                                closed += 1
+                if closed >= max(1, int(0.6 * len(vs))):
+                    del self.bank[sym]
+
+        # Compute per-symbol consensus statistics & per-variant calibrated anchor_y
+        for sym, variants in self.bank.items():
+            cls = _classify_symbol(sym)
+            hs = sorted(v["_ink"]["ink_h"] for v in variants)
+            ws = sorted(v["_ink"]["ink_w"] for v in variants)
+            med_h = hs[len(hs) // 2]
+            med_w = ws[len(ws) // 2]
+
+            # For descenders, compute consensus dip ratio below template y_baseline (clamped to sane range)
+            dip_ratios = []
+            for v in variants:
+                if "y_baseline" in v:
+                    m = v["_ink"]
+                    raw_dip = (m["ink_y1"] - float(v["y_baseline"])) / max(1.0, m["ink_h"])
+                    dip_ratios.append(raw_dip)
+            if dip_ratios:
+                dip_ratios.sort()
+                med_dip = dip_ratios[len(dip_ratios) // 2]
+            else:
+                med_dip = 0.30 if cls in ("descender", "full_descender") else 0.0
+
+            if cls == "descender":
+                cons_dip = min(0.45, max(0.24, med_dip))
+            elif cls == "full_descender":
+                cons_dip = min(0.45, max(0.22, med_dip))
+            elif len(sym) >= 2 and med_dip > 0.05:
+                # Multi-char ligatures (es, of, for, is, st, sec, dx, cos):
+                # When one letter naturally swoops below y_baseline (e.g. 's' in 'es', 'f' in 'of'/'for')
+                # while the other letter sits ON y_baseline, use the 10-variant consensus dip so the
+                # companion letter ('e' in 'es', 'o' in 'of') stays dead-level on the baseline instead of floating!
+                cons_dip = min(0.45, max(0.0, med_dip))
+            elif sym == "f":
+                cons_dip = min(0.22, max(0.0, med_dip))
+            elif sym in ("Q", "J"):
+                cons_dip = min(0.08, max(0.0, med_dip))
+            else:
+                cons_dip = 0.0
+
+            self._sym_stats[sym] = {
+                "cls": cls,
+                "med_h": med_h,
+                "med_w": med_w,
+                "cons_dip": cons_dip,
+            }
+
+            # Precompute each variant's calibrated baseline anchor `anchor_y` and pressure compensation
+            for v in variants:
+                m = v["_ink"]
+                if cls in ("descender", "full_descender") or (len(sym) >= 2 and cons_dip > 0.0):
+                    if "y_baseline" in v:
+                        v_dip = (m["ink_y1"] - float(v["y_baseline"])) / max(1.0, m["ink_h"])
+                        lo_d = max(0.0, cons_dip - 0.07)
+                        hi_d = min(0.48, cons_dip + 0.07)
+                        eff_dip = 0.78 * cons_dip + 0.22 * min(hi_d, max(lo_d, v_dip))
+                    else:
+                        eff_dip = cons_dip
+                    v["_anchor_y"] = m["ink_y1"] - eff_dip * m["ink_h"]
+                elif sym in ("f", "Q", "J") and cons_dip > 0.0:
+                    v["_anchor_y"] = m["ink_y1"] - cons_dip * m["ink_h"]
+                elif cls in ("math_op", "bracket", "tall_op", "punct_high"):
+                    v["_anchor_y"] = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                elif sym == ",":
+                    v["_anchor_y"] = m["ink_y0"] + 0.35 * m["ink_h"]
+                elif sym == ":":
+                    v["_anchor_y"] = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                elif sym == ";":
+                    v["_anchor_y"] = m["ink_y1"] - 0.22 * m["ink_h"]
+                else:
+                    # Non-descender letters (a-z, A-Z, 0-9, ascenders, non-descender ligatures):
+                    # Anchor directly to robust ink bottom (p97_y) so template blue-line overshoot
+                    # NEVER creates fake descenders or bouncy baselines!
+                    v["_anchor_y"] = m["p97_y"]
+                v["_p_scale"] = min(1.22, max(0.80, self.global_med_pressure / max(0.45, m["med_p"])))
 
     @staticmethod
     def _plausible_shape(lbl: str, rec: Dict[str, Any]) -> bool:
@@ -246,17 +493,20 @@ class LosslessPersonalBank:
             return None
         parents = [p0] + self.rng.sample(mates, min(2 if len(mates) >= 2 and self.rng.random() < 0.45 else 1, len(mates)))
 
-        # Normalize each parent's strokes to its (mx, y_base, xh_guide) frame and verify direction compatibility
+        # Normalize each parent's strokes to its calibrated (ink_mx, anchor_y, ink_h) frame!
+        # (Fixes the bug where constant x_height_guide gave sc_n = 1.0 and blended mismatched sizes/baselines!)
         norm_parents: List[List[List[Tuple[float, float, float]]]] = []
-        ref_xh = float(p0.get("x_height_guide", max(6.0, h0 * 0.6)))
-        ref_yb = float(p0.get("y_baseline", p0["bb"][3]))
-        ref_mx = 0.5 * (p0["bb"][0] + p0["bb"][2])
+        m0 = p0.get("_ink") or self._variant_ink_metrics(p0)
+        ref_h = max(3.0, float(m0["ink_h"]))
+        ref_yb = float(p0.get("_anchor_y", m0["p97_y"]))
+        ref_mx = 0.5 * (m0["ink_x0"] + m0["ink_x1"])
 
         for pv in parents:
-            pxh = max(4.0, float(pv.get("x_height_guide", ref_xh)))
-            pyb = float(pv.get("y_baseline", pv["bb"][3]))
-            pmx = 0.5 * (pv["bb"][0] + pv["bb"][2])
-            sc_n = ref_xh / pxh
+            mp = pv.get("_ink") or self._variant_ink_metrics(pv)
+            ph = max(3.0, float(mp["ink_h"]))
+            pyb = float(pv.get("_anchor_y", mp["p97_y"]))
+            pmx = 0.5 * (mp["ink_x0"] + mp["ink_x1"])
+            sc_n = ref_h / ph
             p_st_pts = []
             for st in pv["strokes"]:
                 pts = _sample_bezier_stroke_arclen(st, n_samples=16)
@@ -317,7 +567,7 @@ class LosslessPersonalBank:
             child_strokes.append(_pts_to_catmull_bezier_stroke(blended_pts, dur_ms=int(p0["strokes"][si].get("dur_ms", 160))))
 
         child_bb = [min(all_xs), min(all_ys), max(all_xs), max(all_ys)]
-        return {
+        child_rec = {
             **p0,
             "id": f"child_{self.rng.randint(100000, 999999)}",
             "strokes": child_strokes,
@@ -325,6 +575,12 @@ class LosslessPersonalBank:
             "w": max(1.0, child_bb[2] - child_bb[0]),
             "h": max(1.0, child_bb[3] - child_bb[1]),
         }
+        # Preserve exact calibrated anchor & recompute ink metrics for the bred child!
+        cm = self._variant_ink_metrics(child_rec)
+        child_rec["_ink"] = cm
+        child_rec["_anchor_y"] = ref_yb
+        child_rec["_p_scale"] = min(1.22, max(0.80, self.global_med_pressure / max(0.45, cm["med_p"])))
+        return child_rec
 
     def pick_size_matched(self, key: str, target_h: float) -> Optional[Dict[str, Any]]:
         variants = self.bank.get(key)
@@ -379,11 +635,27 @@ class LosslessPersonalBank:
                     return s1 + s2, (min(b1[0], b2[0]), min(b1[1], b2[1]), max(b1[2], b2[2]), max(b1[3], b2[3]))
                 if key == "∮" and "∫" in self.bank:
                     s1, b1 = _placer("∫", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
-                    cx, cy = 0.5 * (b1[0] + b1[2]), 0.5 * (b1[1] + b1[3])
-                    rad = max(3.2, fs * 0.24)
-                    ring = [(cx + rad * math.cos(2 * math.pi * k / 12), cy + rad * math.sin(2 * math.pi * k / 12), 0.95) for k in range(13)]
-                    s1.append({"page": page_idx, "pts": ring, "width": stroke_w * 0.9})
-                    return s1, (min(b1[0], cx - rad), b1[1], max(b1[2], cx + rad), b1[3])
+                    cx = 0.5 * (b1[0] + b1[2]) + self.rng.uniform(-0.5, 0.5)
+                    cy = 0.5 * (b1[1] + b1[3]) + self.rng.uniform(-0.6, 0.6)
+                    rx = max(3.4, fs * 0.25) * self.rng.uniform(0.92, 1.10)
+                    ry = rx * self.rng.uniform(0.86, 1.08)
+                    tilt = self.rng.uniform(-0.22, 0.22)
+                    ct, st_a = math.cos(tilt), math.sin(tilt)
+                    start_a = self.rng.uniform(-0.6, 0.6)
+                    ring = []
+                    # Natural hand-drawn oval with ~25° over-close overlap & Apple Pencil pressure
+                    for k in range(17):
+                        u = k / 16.0
+                        ang = start_a + u * (2.0 * math.pi + 0.42)
+                        wob = 1.0 + 0.06 * math.sin(2.0 * ang + 0.7)
+                        lx = rx * wob * math.cos(ang)
+                        ly = ry * wob * math.sin(ang)
+                        px = cx + lx * ct - ly * st_a
+                        py = cy + lx * st_a + ly * ct
+                        pw = 0.92 + 0.36 * math.sin(math.pi * (0.12 + 0.76 * u))
+                        ring.append((px, py, pw))
+                    s1.append({"page": page_idx, "pts": ring, "width": stroke_w * 0.95})
+                    return s1, (min(b1[0], cx - rx - 0.8), b1[1], max(b1[2], cx + rx + 0.8), b1[3])
                 if key == "ħ" and "h" in self.bank:
                     s1, b1 = _placer("h", gx, g_base_y, fs, adv, ymax, ymin, line_slope)
                     bar_y = b1[1] + 0.28 * (b1[3] - b1[1])
@@ -512,16 +784,30 @@ class LosslessPersonalBank:
                     sts.append({"page": page_idx, "pts": [(cx + off + sgn * w * 0.5, cy, 1.05), (cx + off - sgn * w * 0.5, cy + h, 0.92)], "width": stroke_w})
                 return sts, (cx - 2.2 - w * 0.5, cy - h, cx + 2.2 + w * 0.5, cy + h)
             if key in ("≻", "≺", "⪰", "⪯") and key not in self.bank:  # \succ / \prec / \succeq / \preceq
+                # Compose ⪰/⪯ directly from the user's real ≻/≺ + real '-' strokes if available!
+                base_op = "≻" if key == "⪰" else ("≺" if key == "⪯" else "")
+                if base_op and base_op in self.bank:
+                    s_op, b_op = _placer(base_op, gx, g_base_y - 0.08 * fs, fs * 0.92, adv, ymax, ymin, line_slope)
+                    bar_y = b_op[3] + 2.2
+                    if "-" in self.bank:
+                        s_bar, b_bar = _placer("-", gx, bar_y + 0.34 * fs * 0.78, fs * 0.78, adv, ymax, ymin, line_slope)
+                        # Center bar horizontally under base_op
+                        dx_b = 0.5 * (b_op[0] + b_op[2]) - 0.5 * (b_bar[0] + b_bar[2])
+                        from .pdf_layout import shift_stroke_xy
+                        s_bar = [shift_stroke_xy(st, dx_b, 0.0) for st in s_bar]
+                        return s_op + s_bar, (min(b_op[0], b_bar[0] + dx_b), b_op[1], max(b_op[2], b_bar[2] + dx_b), max(b_op[3], b_bar[3]))
+                    s_op.append({"page": page_idx, "pts": [(b_op[0], bar_y, 1.15), (b_op[2], bar_y, 1.18)], "width": stroke_w})
+                    return s_op, (b_op[0], b_op[1], b_op[2], bar_y + 0.8)
                 cx, cy = gx + 0.5 * adv, g_base_y - 0.36 * fs
                 w, h = max(5.2, fs * 0.40), max(3.4, fs * 0.26)
                 sgn = 1.0 if key in ("≻", "⪰") else -1.0
-                c_top = [(cx - sgn * w * 0.5, cy - h, 0.92), (cx + sgn * w * 0.1, cy - h * 0.25, 1.0), (cx + sgn * w * 0.5, cy, 1.05)]
-                c_bot = [(cx + sgn * w * 0.5, cy, 1.05), (cx + sgn * w * 0.1, cy + h * 0.25, 1.0), (cx - sgn * w * 0.5, cy + h, 0.92)]
+                c_top = [(cx - sgn * w * 0.5, cy - h, 1.12), (cx + sgn * w * 0.1, cy - h * 0.25, 1.25), (cx + sgn * w * 0.5, cy, 1.32)]
+                c_bot = [(cx + sgn * w * 0.5, cy, 1.32), (cx + sgn * w * 0.1, cy + h * 0.25, 1.25), (cx - sgn * w * 0.5, cy + h, 1.12)]
                 sts = [{"page": page_idx, "pts": c_top, "width": stroke_w}, {"page": page_idx, "pts": c_bot, "width": stroke_w}]
                 yb = cy + h
                 if key in ("⪰", "⪯"):
                     yb = cy + h + 2.6
-                    sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 0.95), (cx + w * 0.5, yb, 0.95)], "width": stroke_w})
+                    sts.append({"page": page_idx, "pts": [(cx - w * 0.5, yb, 1.18), (cx + w * 0.5, yb, 1.18)], "width": stroke_w})
                 return sts, (cx - w * 0.5, cy - h, cx + w * 0.5, yb + 0.5)
             if key == "∖" and key not in self.bank:  # \setminus
                 x0, x1 = gx + 1.5, gx + max(5.5, fs * 0.42)
@@ -624,31 +910,67 @@ class LosslessPersonalBank:
                 cx, ay = gx + 0.45 * adv, g_base_y - 0.85 * fs
                 w = max(5.8, fs * 0.46)
                 if key == "¯":
-                    t_j = self.rng.uniform(-0.5, 0.5)
-                    pts = [(cx - w * 0.5, ay + t_j, 0.88), (cx, ay - 0.3, 1.0), (cx + w * 0.5, ay - t_j, 0.88)]
-                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.88}], (cx - w * 0.5, ay - 1.5, cx + w * 0.5, ay + 1.5)
+                    # Reuse the user's REAL handwritten '-' from personal_card.json (10 variants + crossover!)
+                    if "-" in self.bank:
+                        s_b, b_b = _placer("-", gx, ay + 0.34 * fs * 0.72, fs * 0.72, adv, ymax, ymin, line_slope)
+                        if s_b:
+                            return s_b, b_b
+                    t_j = self.rng.uniform(-0.7, 0.7)
+                    pts = [(cx - w * 0.5, ay + t_j, 0.98), (cx, ay - 0.35 + self.rng.uniform(-0.3, 0.3), 1.24), (cx + w * 0.5, ay - t_j, 0.94)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.94}], (cx - w * 0.5, ay - 1.5, cx + w * 0.5, ay + 1.5)
                 if key == "˙":
-                    pts = [(cx - 0.5, ay, 1.15), (cx + 0.5, ay + 0.4, 1.15)]
-                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.9}], (cx - 1.0, ay - 1.0, cx + 1.0, ay + 1.0)
+                    pts = [(cx - 0.5, ay, 1.28), (cx + 0.5, ay + 0.4, 1.28)]
+                    return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.94}], (cx - 1.0, ay - 1.0, cx + 1.0, ay + 1.0)
                 if key == "¨":
-                    d1 = [(cx - 2.0, ay, 1.12), (cx - 1.3, ay + 0.3, 1.12)]
-                    d2 = [(cx + 1.3, ay, 1.12), (cx + 2.0, ay + 0.3, 1.12)]
+                    d1 = [(cx - 2.0, ay + self.rng.uniform(-0.2, 0.2), 1.25), (cx - 1.3, ay + 0.3, 1.25)]
+                    d2 = [(cx + 1.3, ay + self.rng.uniform(-0.2, 0.2), 1.25), (cx + 2.0, ay + 0.3, 1.25)]
                     return [
-                        {"page": page_idx, "pts": d1, "width": stroke_w * 0.9},
-                        {"page": page_idx, "pts": d2, "width": stroke_w * 0.9},
+                        {"page": page_idx, "pts": d1, "width": stroke_w * 0.94},
+                        {"page": page_idx, "pts": d2, "width": stroke_w * 0.94},
                     ], (cx - 2.4, ay - 1.0, cx + 2.4, ay + 1.0)
                 if key == "^":
-                    # Two crisp hand-drawn strokes meeting at a sharp caret peak so Schneider Bezier never flattens it!
-                    s_l = [(cx - w * 0.46, ay + 2.2, 0.85), (cx - w * 0.22, ay + 0.5, 0.98), (cx, ay - 1.4, 1.08)]
-                    s_r = [(cx, ay - 1.4, 1.08), (cx + w * 0.22, ay + 0.5, 0.98), (cx + w * 0.46, ay + 2.2, 0.85)]
+                    # Organic non-repeating hand-drawn caret: asymmetric peak, unequal leg lengths/angles,
+                    # slight curved strokes & real Apple Pencil pressure (never stamped geometric '^'!)
+                    w_l = w * self.rng.uniform(0.38, 0.52)
+                    w_r = w * self.rng.uniform(0.38, 0.52)
+                    pk_x = cx + self.rng.uniform(-0.75, 0.75)
+                    pk_y = ay - self.rng.uniform(1.1, 1.9)
+                    yl = ay + self.rng.uniform(1.6, 2.7)
+                    yr = ay + self.rng.uniform(1.5, 2.8)
+                    bow_l = self.rng.uniform(-0.45, 0.45)
+                    bow_r = self.rng.uniform(-0.45, 0.45)
+                    s_l = [
+                        (pk_x - w_l, yl, 0.92 + self.rng.uniform(-0.08, 0.08)),
+                        (pk_x - w_l * 0.48 + bow_l * 0.4, 0.5 * (yl + pk_y) + bow_l, 1.20),
+                        (pk_x, pk_y, 1.32),
+                    ]
+                    s_r = [
+                        (pk_x, pk_y, 1.32),
+                        (pk_x + w_r * 0.48 + bow_r * 0.4, 0.5 * (yr + pk_y) + bow_r, 1.22),
+                        (pk_x + w_r, yr, 0.88 + self.rng.uniform(-0.08, 0.08)),
+                    ]
+                    all_x = [p[0] for p in s_l + s_r]; all_y = [p[1] for p in s_l + s_r]
                     return [
-                        {"page": page_idx, "pts": s_l, "width": stroke_w * 0.9},
-                        {"page": page_idx, "pts": s_r, "width": stroke_w * 0.9},
-                    ], (cx - w * 0.48, ay - 1.6, cx + w * 0.48, ay + 2.4)
-                pts = [(cx - w * 0.5, ay + 1.0, 0.88), (cx - w * 0.17, ay - 1.1, 1.02), (cx + w * 0.17, ay + 1.1, 1.02), (cx + w * 0.5, ay - 1.0, 0.88)]
-                return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.88}], (cx - w * 0.5, ay - 1.5, cx + w * 0.5, ay + 2.2)
+                        {"page": page_idx, "pts": s_l, "width": stroke_w * 0.95},
+                        {"page": page_idx, "pts": s_r, "width": stroke_w * 0.95},
+                    ], (min(all_x), min(all_y), max(all_x), max(all_y))
+                # Smooth 13-point sinusoidal hand-drawn tilde '~' with natural tilt & asymmetry
+                tw = max(7.2, fs * 0.56) * self.rng.uniform(0.90, 1.12)
+                amp = max(1.3, fs * 0.11) * self.rng.uniform(0.85, 1.18)
+                tilt_y = self.rng.uniform(-0.6, 0.6)
+                pts = []
+                for k in range(13):
+                    t = k / 12.0
+                    px = cx + (t - 0.5) * tw
+                    py = ay - amp * math.sin(2.0 * math.pi * t) + tilt_y * (t - 0.5)
+                    pw = 0.92 + 0.36 * math.sin(math.pi * (0.12 + 0.76 * t))
+                    pts.append((px, py, pw))
+                return [{"page": page_idx, "pts": pts, "width": stroke_w * 0.94}], (cx - tw * 0.5, ay - amp - 0.8, cx + tw * 0.5, ay + amp + 0.8)
 
-            if key not in self.bank:
+            if key == "ℒ" and "L" in self.bank:
+                # Calligraphic \mathcal{L} uses the user's real handwritten calligraphic L from the card!
+                key = "L"
+            elif key not in self.bank:
                 if key.lower() in self.bank:
                     key = key.lower()
                 elif key.upper() in self.bank:
@@ -743,69 +1065,144 @@ class LosslessPersonalBank:
                 pts = [(x0, ym, 0.85), (0.5 * (x0 + x1), ym, 1.05), (x1, ym, 0.80)]
                 return [{"page": page_idx, "pts": pts, "width": stroke_w}], (x0, ym - 2.0, x1, ym + 2.0)
 
-            x0, y0, x1, y1 = chosen["bb"]
-            src_w = max(1.5, float(x1 - x0))
-            src_h = max(1.5, float(y1 - y0))
-            src_mx = 0.5 * (x0 + x1)
+            # First-Principles Two-Tier Soft-Spring Normalization + True Ink Anchor Placement:
+            # Immune to imperfect template writing (oversized G/H/T/comma, undersized a/e/k,
+            # blue-line overshoot fake descenders, or 1.5x outlier variants) while preserving
+            # authentic personal proportions and gentle human variation!
+            m = chosen.get("_ink") or self._variant_ink_metrics(chosen)
+            src_w = max(1.2, float(m["ink_w"]))
+            src_h = max(1.2, float(m["ink_h"]))
+            src_mx = 0.5 * (m["ink_x0"] + m["ink_x1"])
+            src_my = float(chosen.get("_anchor_y", m["p97_y"]))
+            stat = self._sym_stats.get(key)
+            cls = stat["cls"] if stat else _classify_symbol(key)
+            sym_med_h = float(stat["med_h"]) if stat else src_h
+            sym_med_w = float(stat["med_w"]) if stat else src_w
+            xh_guide = max(4.0, float(chosen.get("x_height_guide", self.x_height_guide)))
+            x_h_target = fs * 0.56
 
-            if "y_baseline" in chosen and "x_height_guide" in chosen:
-                # Hand-filled 10x template: uniform x-height scale across ALL 120 symbols,
-                # PLUS exact typographic axis anchoring so baseline & math-axis align to < 0.3pt!
-                xh_guide = max(4.0, float(chosen["x_height_guide"]))
-                sc = min(max((fs * 0.58 * self.rng.uniform(0.97, 1.03)) / xh_guide, scale_clamp[0]), scale_clamp[1])
-                dst_mx = gx + 0.48 * adv
-                if key in MATH_OPS or key in BRACKETS or key in TALL_OPS:
-                    # Center operators (=, +, -, =>, <=, >=) & delimiters ((), [], {}, |, ∫, ∑) on EXACT math axis!
-                    src_my = 0.5 * (y0 + y1)
-                    dst_my = g_base_y - 0.34 * fs
-                elif key in PUNCT_HIGH:
-                    src_my = 0.5 * (y0 + y1)
-                    dst_my = g_base_y - 0.72 * fs
-                elif key in PUNCT_LOW:
-                    src_my = y1
-                    dst_my = g_base_y + (0.12 * fs if key == "," else 0.0)
-                elif key in DESCENDERS or any(c in DESCENDERS for c in key):
-                    # Descenders (g, j, p, q, y, dy, exp, log) use the exact 4-line guide baseline!
-                    src_my = float(chosen["y_baseline"])
-                    dst_my = g_base_y + self.rng.uniform(-0.20, 0.20)
+            # Damped intra-symbol variant variation: preserves natural ±5% human nuance, kills 1.5x outliers!
+            damped_var = min(1.05, max(0.95, 1.0 + 0.25 * (src_h / max(1.0, sym_med_h) - 1.0)))
+            # Smooth AR(1) biomechanical wrist inertia across consecutive glyphs (eliminates IID jaggedness!)
+            self._motor_scale = max(0.96, min(1.04, 0.72 * self._motor_scale + 0.28 * self.rng.uniform(0.96, 1.04)))
+            self._motor_rot = max(-0.014, min(0.014, 0.72 * self._motor_rot + 0.28 * self.rng.uniform(-0.015, 0.015)))
+            self._motor_shear = max(-0.035, min(0.035, 0.75 * self._motor_shear + 0.25 * self.rng.uniform(-0.038, 0.038)))
+            self._motor_aspect = max(0.955, min(1.045, 0.72 * self._motor_aspect + 0.28 * self.rng.uniform(0.95, 1.05)))
+            micro_var = self._motor_scale * self.rng.uniform(0.988, 1.012)
+            sc_global = x_h_target / xh_guide
+
+            if key in ("-", "−"):
+                target_w = fs * 0.48 * micro_var
+                sc = min(max(target_w / src_w, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.34 * fs
+            elif key in ("·", "⋅"):
+                target_dim = x_h_target * 0.24 * micro_var
+                sc = min(max(target_dim / max(src_w, src_h), scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.34 * fs
+            elif key == ".":
+                target_dim = x_h_target * 0.20 * micro_var
+                sc = min(max(target_dim / max(src_w, src_h), scale_clamp[0]), scale_clamp[1])
+                src_my = m["ink_y1"]
+                dst_my = g_base_y
+            elif key == ",":
+                target_h_eff = x_h_target * 0.40 * micro_var
+                sc = min(max(target_h_eff / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = m["ink_y0"] + 0.32 * src_h
+                dst_my = g_base_y
+            elif key == ":":
+                target_h_eff = x_h_target * 0.80 * micro_var
+                sc = min(max(target_h_eff / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.42 * x_h_target
+            elif key == ";":
+                target_h_eff = x_h_target * 0.92 * micro_var
+                sc = min(max(target_h_eff / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = m["ink_y1"] - 0.24 * src_h
+                dst_my = g_base_y
+            elif key in TALL_OPS:
+                # Proper commanding display scale for \sum, \prod, \int!
+                ideal_h = fs * (1.78 if key in ("∫", "∬", "∮") else 1.42)
+                sc = min(max((ideal_h * damped_var * micro_var) / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.34 * fs
+            elif key in MATH_OPS:
+                # Harmonious math operators: bound both height and width so wide arrows & tall symbols match!
+                if key in ("→", "⇒", "⇔", "="):
+                    target_w = fs * (0.86 if key in ("→", "⇒", "⇔") else 0.58)
+                    sc = min(max((target_w * micro_var) / max(src_w, sym_med_w * 0.85), scale_clamp[0]), scale_clamp[1])
+                    # Guard against overly tall '=' or arrows
+                    if src_h * sc > fs * 0.65:
+                        sc = (fs * 0.65) / src_h
+                elif key == "∅":
+                    # Set symbol \emptyset should match the visual weight of set letters A, B, C (~0.78 * fs)
+                    ideal_h = fs * 0.78
+                    sc = min(max((ideal_h * damped_var * micro_var) / src_h, scale_clamp[0]), scale_clamp[1])
                 else:
-                    # First-principles baseline anchoring:
-                    # If the user's stroke naturally dips BELOW the template's blue baseline (y1 >= yb, e.g. G, Q, R, T, L, J),
-                    # anchor to their exact written `y_baseline` so the letter's body sits dead-level with neighbors!
-                    # Only snap to ink bottom `y1` when a glyph floated above the baseline (y1 < yb, e.g. 8, u).
-                    yb = float(chosen["y_baseline"])
-                    src_my = yb if y1 >= yb else y1
-                    dst_my = g_base_y + self.rng.uniform(-0.18, 0.18)
+                    ideal_h = fs * (0.58 if key in ("+", "±", "×", "≤", "≥", "≠", "≈", "≡", "∈", "∉", "⊂", "⊆", "∪", "∩", "⊗", "⊕", "⪰", "⪯", "≻", "≺", "≅", "≃", "≪", "≫") else 0.52)
+                    raw_h_scaled = sym_med_h * (x_h_target / xh_guide)
+                    blended_h = 0.82 * ideal_h + 0.18 * min(ideal_h * 1.25, max(ideal_h * 0.78, raw_h_scaled))
+                    sc = min(max((blended_h * damped_var * micro_var) / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.34 * fs
+            elif key in BRACKETS:
+                ideal_h = fs * 1.12
+                sc = min(max((ideal_h * damped_var * micro_var) / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.34 * fs
+            elif key in PUNCT_HIGH:
+                ideal_h = x_h_target * 0.44
+                sc = min(max((ideal_h * micro_var) / src_h, scale_clamp[0]), scale_clamp[1])
+                src_my = 0.5 * (m["ink_y0"] + m["ink_y1"])
+                dst_my = g_base_y - 0.74 * fs
             else:
-                src_my = 0.5 * (y0 + y1)
-                # Width-driven scaling for horizontal operators (-, =, +, ->, =>) so minus isn't blown up!
-                if key in ("-", "=", "+", "→", "⇒"):
-                    target_w = fs * (0.56 if key in ("-", "=", "+") else 0.85)
-                    sc = min(max(target_w / src_w, scale_clamp[0]), scale_clamp[1])
-                elif key in PUNCT_LOW or key in PUNCT_HIGH:
-                    sc = min(max(target_h / max(src_w, src_h), 0.45), 1.15)
-                else:
-                    sc = min(max((target_h * self.rng.uniform(0.96, 1.04)) / src_h, scale_clamp[0]), scale_clamp[1])
+                # Golden-Spot Normalization for Letters & Ligatures:
+                # Anchors primarily to the user's unified template physical scale `sc_global = x_h_target / xh_guide`
+                # so single glyphs and ligatures (es, ing, ion) NEVER decouple in scale, while softly pulling
+                # genuine template outliers (giant G/H/T, tiny a/e) into a harmonious typographic safety band!
+                ideal_ratio = IDEAL_HEIGHT_RATIO.get(cls, 1.00)
+                if key == "∞":
+                    ideal_ratio = 0.90
+                elif key in ("∂", "∇"):
+                    ideal_ratio = 1.44
+                elif key == "1":
+                    ideal_ratio = 1.44
+                elif key == "f":
+                    ideal_ratio = 1.66
 
-                out_h = src_h * sc
-                dst_mx = gx + 0.48 * adv
-                if key in DESCENDERS:
-                    dst_my = g_base_y - 0.18 * out_h
-                elif key in TALL_OPS or key in BRACKETS or key in MATH_OPS:
-                    dst_my = g_base_y - 0.34 * fs
-                elif key in PUNCT_LOW:
-                    dst_my = g_base_y - 0.08 * fs
-                elif key in PUNCT_HIGH:
-                    dst_my = g_base_y - 0.72 * fs
-                else:
-                    dst_my = g_base_y - 0.50 * out_h + self.rng.uniform(-0.22, 0.22)
+                raw_ratio = sym_med_h / xh_guide
+                # Gentle spring (0.48) preserves natural personal scale while taming extreme outliers!
+                spring = 0.48
+                clamped_raw = min(ideal_ratio * 1.28, max(ideal_ratio * 0.78, raw_ratio))
+                eff_ratio = (1.0 - spring) * clamped_raw + spring * ideal_ratio
+                sc_raw = (x_h_target * eff_ratio * damped_var * micro_var) / src_h
 
-            # Small residual rotation + lossless Bezier elastic micro-warp (turns 10 variants into infinite non-cloning variants!)
-            rot = line_slope + self.rng.uniform(-0.015, 0.015)
-            shear_x = self.rng.uniform(-0.045, 0.045)
-            aspect_x = self.rng.uniform(0.95, 1.05)
-            # Subtle stroke width scaling for sub/superscripts so small indices stay crisp!
-            stroke_w = base_width * min(1.0, max(0.76, fs / 14.5))
+                # Safety band around sc_global so ligatures (es, ing) never shrink 40% & a/e never bloat 1.4x!
+                if len(key) >= 2:
+                    sc_lo, sc_hi = sc_global * 0.86, sc_global * 1.14
+                else:
+                    sc_lo, sc_hi = sc_global * 0.76, sc_global * 1.24
+                sc = min(max(min(max(sc_raw, sc_lo), sc_hi), scale_clamp[0]), scale_clamp[1])
+
+                # Typographic optical overshoot (+2.5% x-height) for round-bottom letters so curved bottoms
+                # visually align dead-level with flat bottoms on the baseline!
+                overshoot = (0.025 * x_h_target) if (len(key) == 1 and key in ROUND_BOTTOM_CHARS) else 0.0
+                dst_my = g_base_y + overshoot + self.rng.uniform(-0.08, 0.08)
+
+            dst_mx = gx + 0.48 * adv
+
+            # Biomechanical AR(1) rotation, shear, and aspect (smooth wrist inertia instead of IID noise!)
+            rot = line_slope + self._motor_rot + self.rng.uniform(-0.004, 0.004)
+            shear_x = self._motor_shear + self.rng.uniform(-0.008, 0.008)
+            aspect_x = self._motor_aspect * self.rng.uniform(0.99, 1.01)
+            # Gently narrow ':' so horizontal dash-like template dots read unmistakably as a colon (not '=')!
+            if key == ":":
+                aspect_x *= 0.52
+            # Constant-Nib Physics with gentle pressure lightening on small subscripts (prevents ink blotching!)
+            p_scale = float(chosen.get("_p_scale", 1.0))
+            nib_scale = min(1.04, max(0.72, (fs / 13.5) ** 0.42))
+            stroke_w = base_width * nib_scale * p_scale
             out_sts = []
             minx, miny, maxx, maxy = 1e9, 1e9, -1e9, -1e9
             for st in chosen["strokes"]:

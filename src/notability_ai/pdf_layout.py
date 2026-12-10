@@ -176,34 +176,48 @@ def _sweep_items_collision_free(items: List[Dict[str, Any]], min_gap: float = 2.
 
 
 def synthesize_hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random) -> List[Tuple[float, float, float]]:
-    """Organic hand-drawn straight-ish stroke (fraction bar, radical overbar, underline) with wrist arc & subtle hand tremor."""
+    """
+    Organic hand-drawn horizontal stroke (fraction bar, radical overbar, underline):
+    Uses sqrt(length)-scaled forearm-sliding low-frequency waves so even 400pt-wide fraction bars
+    have authentic human wrist drift & asymmetric pen-down -> firm middle -> light lift-off pressure!
+    """
     dx, dy = x2 - x1, y2 - y1
     length = max(1.0, math.hypot(dx, dy))
     nx, ny = -dy / length, dx / length  # unit normal
-    n = max(7, min(28, int(length / 5.5)))
-    # Natural human horizontal wrist arc + slight upward-right tilt bias + gentle 2-harmonic tremor
-    bow = rng.uniform(-1.35, 1.35) * min(1.8, max(0.75, length / 55.0))
-    tilt = rng.uniform(-1.6, 1.1) * min(1.5, max(0.70, length / 65.0))
-    wob_a = rng.uniform(0.28, 0.68) * min(1.4, max(0.7, length / 60.0))
-    wob_f = rng.uniform(1.8, 3.1)
-    wob_p = rng.uniform(0.0, 2.0 * math.pi)
-    # Slight asymmetric start/end overshoot in x
-    sx = rng.uniform(-0.8, 0.8)
-    ex = rng.uniform(-0.8, 1.1)
+    n = max(8, min(44, int(length / 5.0)))
+    scale_len = math.sqrt(max(0.5, length / 55.0))
+    # Gentle primary wrist arc + slight upward/downward natural drift + 2-harmonic forearm slide
+    bow = rng.uniform(-1.55, 1.55) * min(2.8, scale_len)
+    tilt = rng.uniform(-1.8, 1.4) * min(2.6, scale_len)
+    wob1_a = rng.uniform(0.35, 0.82) * min(2.2, scale_len)
+    wob1_f = rng.uniform(1.9, 3.2)
+    wob1_p = rng.uniform(0.0, 2.0 * math.pi)
+    wob2_a = rng.uniform(0.18, 0.45) * min(1.8, max(0.0, (length - 90.0) / 110.0))
+    wob2_f = rng.uniform(3.8, 5.4)
+    wob2_p = rng.uniform(0.0, 2.0 * math.pi)
+    sx = rng.uniform(-0.9, 0.9)
+    ex = rng.uniform(-0.8, 1.4)
     pts = []
     for i in range(n + 1):
         t = i / n
-        # Smooth organic perpendicular offset
+        env = math.sin(math.pi * t)
         perp = (
-            bow * math.sin(math.pi * t)
+            bow * env
             + tilt * (t - 0.5)
-            + wob_a * math.sin(wob_f * math.pi * t + wob_p) * math.sin(math.pi * t)
+            + wob1_a * math.sin(wob1_f * math.pi * t + wob1_p) * env
+            + wob2_a * math.sin(wob2_f * math.pi * t + wob2_p) * env
         )
         px = x1 + sx * (1.0 - t) + (dx + ex) * t + nx * perp
         py = y1 + dy * t + ny * perp
-        # Natural pen-down -> firm middle -> tapered lift-off pressure
-        w = 0.62 + 0.58 * math.sin(math.pi * (0.12 + 0.76 * t)) + rng.uniform(-0.04, 0.04)
-        pts.append((px, py, max(0.45, w)))
+        # Asymmetric real Apple Pencil pressure: firm landing -> rich body -> light flick lift-off
+        if t < 0.14:
+            p_env = 0.84 + 0.28 * (t / 0.14)
+        elif t > 0.82:
+            p_env = 1.12 - 0.42 * ((t - 0.82) / 0.18)
+        else:
+            p_env = 1.10 + 0.08 * math.sin(2.5 * math.pi * t + wob1_p)
+        w = p_env + rng.uniform(-0.04, 0.04)
+        pts.append((px, py, max(0.55, w)))
     return pts
 
 
