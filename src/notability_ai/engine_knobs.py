@@ -28,6 +28,11 @@ class Knobs:
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
     damp_gain: float = 0.25
     damp_clip: float = 0.05
+    # stroke_hooks: fitted pen-landing hooks / end flicks (probability multipliers on the fitted per-cell deficit;
+    # 0 = off) and a size multiplier on the real hook shapes
+    hooks_scale: float = 0.0
+    flicks_scale: float = 0.0
+    hooks_size: float = 1.0
 
 
 DEFAULT = Knobs()

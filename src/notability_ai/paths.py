@@ -23,6 +23,7 @@ DIFFINK = THIRD_PARTY / "DiffInk"
 PENMARK = DATA / "penmark_card"
 CARD = PENMARK / "personal_card.json"
 CARD_SHEET = PENMARK / "personal_card_sheet.png"
+HOOK_TABLE = PENMARK / "e1_hooks.json"  # stroke_hooks.fit (harvest-split real ink)
 LAYOUT_FIT = DATA / "layout_fit"
 LAYOUT_BANK = LAYOUT_FIT / "layout_bank.json"
 STUDIO_DATA = DATA / "studio"
