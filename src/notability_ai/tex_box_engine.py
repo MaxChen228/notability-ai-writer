@@ -144,6 +144,22 @@ def _is_accent_box(node) -> Optional[str]:
     return None
 
 
+def _node_text(node) -> str:
+    chars: List[str] = []
+
+    def collect(n):
+        if isinstance(n, Char):
+            chars.append(n.c)
+        elif isinstance(n, (Hlist, Vlist)):
+            for ch in n.children:
+                collect(ch)
+    collect(node)
+    return "".join(chars)
+
+
+OPERATOR_NAMES = {"lim", "max", "min", "sup", "inf", "liminf", "limsup", "det", "gcd", "Pr", "arg", "argmax", "argmin"}
+
+
 def _organic_segment(
     x0: float, y0: float, x1: float, y1: float, rng: random.Random,
     bow_amp: float = 1.1, wob_amp: float = 0.45, n_pts: int = 9,
@@ -768,7 +784,8 @@ class TeXBoxRenderer:
             )
 
         # Pattern 3: SUP+SUB LIMIT PAIR (2 compact boxes, e.g. n_i^2, N_D^+, G_{\mu\nu}^a, \int_0^\pi)
-        if len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95:
+        if (len(boxes) == 2 and boxes[0][1].h < self.base_fs * 0.95 and boxes[1][1].h < self.base_fs * 0.95
+                and not any(_node_text(n) in OPERATOR_NAMES for n, _ in boxes)):  # \lim_{x\to0}: stacked, not a script pair
             up_b, lo_b = boxes[0][1], boxes[1][1]
             # Store raw pair in a Box with is_script=True; if attached to a tall integral (∫, ∬, ∮),
             # _render_hlist will re-spread up_b and lo_b to the integral's top and bottom hooks!
@@ -814,7 +831,9 @@ class TeXBoxRenderer:
             cur_bot = bs.maxy
 
         all_b = [b for b in placed_b if b is not None]
-        sts = [s for b in all_b for s in b.strokes]
+        # anchor first, then limits tagged over/under (analysis order only; same strokes)
+        sts = placed_b[anchor_idx].strokes + [s for i, b in enumerate(placed_b) if i != anchor_idx and b is not None
+                                              for s in self._role(b.strokes, "o" if i < anchor_idx else "u")]
         return Box(
             sts,
             min(b.minx for b in all_b), min(b.miny for b in all_b),
@@ -890,11 +909,13 @@ class TeXBoxRenderer:
         cur_x = 0.0
         prev_sym = ""
         prev_block = False
+        space_before = False
         for b, sy in rendered:
             if b.is_space:
                 cur_x += b.space_w * gap_scale
                 prev_sym = " "
                 prev_block = False
+                space_before = space_before or b.space_w >= 0.5 * self.base_fs  # \quad-like, not operator spacing
                 continue
 
             is_sup = (not b.is_script) and (sy < -1.2)
@@ -959,6 +980,9 @@ class TeXBoxRenderer:
             bs = b.shifted(cur_x - b.minx, eff_sy)
             if is_sup or is_sub:
                 bs.strokes = self._role(bs.strokes, "^" if is_sup else "_")
+            if space_before and bs.strokes:  # analysis-only: an explicit math space (\quad, \,) precedes this glyph
+                bs.strokes = [{**bs.strokes[0], "spb": 1}] + bs.strokes[1:]
+            space_before = False
             out_boxes.append(bs)
             cur_x = max(cur_x, bs.maxx)
             prev_sym = b.sym
@@ -1297,7 +1321,7 @@ class TeXBoxRenderer:
             minx, miny, maxx, maxy = eb.minx, cusp_y - 1.0, eb.maxx, eb.maxy
         if sb and sb.strokes:
             sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (miny - 3.2) - sb.maxy)
-            sts.extend(sb_s.strokes)
+            sts.extend(self._role(sb_s.strokes, "o"))
             minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); miny = min(miny, sb_s.miny)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
 
@@ -1349,7 +1373,7 @@ class TeXBoxRenderer:
         minx, miny, maxx, maxy = 0.0, ay - 3.0, aw, ay + 3.0
         if lb and lb.strokes:
             ls = lb.shifted(0.5 * aw - 0.5 * (lb.minx + lb.maxx), (ay - 3.6) - lb.maxy)
-            sts.extend(ls.strokes)
+            sts.extend(self._role(ls.strokes, "o"))
             minx = min(minx, ls.minx); miny = min(miny, ls.miny); maxx = max(maxx, ls.maxx)
         return Box(sts, minx, miny, maxx, maxy, sym="→", is_block=True)
 
@@ -1381,7 +1405,9 @@ class TeXBoxRenderer:
             rbs = rb.shifted(cx - 0.5 * (rb.minx + rb.maxx), cur_y - rb.miny)
             placed.append(rbs)
             cur_y = rbs.maxy + 2.2
-        sts = [s for b in placed for s in b.strokes]
+        has_sup = bool(sup_b and sup_b.strokes)
+        sts = placed[0].strokes + [st for k, b in enumerate(placed[1:], 1)
+                                   for st in self._role(b.strokes, "o" if (has_sup and k == 1) else "u")]
         return Box(
             sts, min(b.minx for b in placed), min(b.miny for b in placed),
             max(b.maxx for b in placed), max(b.maxy for b in placed),
@@ -1468,7 +1494,7 @@ class TeXBoxRenderer:
             minx, miny, maxx, maxy = eb.minx, eb.miny, eb.maxx, by + 6.5
         if sb and sb.strokes:
             sb_s = sb.shifted(cusp_x - 0.5 * (sb.minx + sb.maxx), (maxy + 2.8) - sb.miny)
-            sts.extend(sb_s.strokes)
+            sts.extend(self._role(sb_s.strokes, "u"))
             minx = min(minx, sb_s.minx); maxx = max(maxx, sb_s.maxx); maxy = max(maxy, sb_s.maxy)
         return Box(sts, minx, miny, maxx, maxy, is_block=True)
 

@@ -11,6 +11,8 @@ Per item the user's value and the engine's value are measured the same way (real
   script_dx   base right edge -> first script glyph                     ctx: rel | (base, script)
   script_dy   script centre - base baseline (y down: sup < 0)           ctx: rel | (base, script); no descender bases
   script_size script glyph size / its class ratio / line x-height       ctx: rel | (base, script)
+  join        P(one pen stroke runs through both neighbours)             ctx: (prev, cur)
+  (rel = sup / sub / over / under (stacked limits, brace and arrow labels); gap ctx tags: |S |F |sp, see _meta)
 Derived residual tables (what generation should use, so the engine's own per-glyph/kerning information is kept):
   size_res = log(user / engine),  gap_res = user - engine   (others: <q>_res = user - engine)
 
@@ -112,7 +114,7 @@ def _eff(lvl: str) -> str:
 
 
 def _is_base(u: dict) -> bool:
-    return not any(c in _eff(u["lvl"]) for c in "^_nd")
+    return not any(c in _eff(u["lvl"]) for c in "^_ndou")
 
 
 def _ratio(sym: str) -> float:
@@ -136,16 +138,19 @@ def flat_symbols(recs: Iterable[dict]) -> List[str]:
     return sorted(k for k, v in asp.items() if np.median(v) < FLAT)
 
 
+SCRIPT_ROLES = {"^": "sup", "_": "sub", "o": "over", "u": "under"}
+
+
 def _relations(units: List[dict]):
-    """('hz', prev, cur, group_right_real, group_right_eng) and ('sup'|'sub', base, script, None, None) from the
-    engine's level paths. Same-level neighbours skip over the previous group's scripts (gap is measured from the
-    group's right edge) and are dropped when a struct (fraction, radical, tall delimiter) or a non-ok glyph of the
-    group lies in between."""
+    """('hz', prev, cur, group_right_real, group_right_eng) and (sup|sub|over|under, base, script, None, None) from
+    the engine's level paths. Same-level neighbours skip over the previous group's scripts/limits and accents (the
+    gap is measured from the group's right edge) and are dropped when a struct (fraction, radical, tall delimiter),
+    a fraction/radical part, or a non-ok glyph of the group lies in between."""
     for j, u in enumerate(units):
         if subclass(u["sym"]) in NO_RELATION:
             continue
         L = _eff(u["lvl"])
-        is_script = L[-1:] in ("^", "_")
+        is_script = L[-1:] in SCRIPT_ROLES
         if is_script and j > 0 and _eff(units[j - 1]["lvl"]) == L:
             is_script = False  # not the first glyph of its script group: an ordinary neighbour inside it
         target = L[:-1] if is_script else L
@@ -153,9 +158,10 @@ def _relations(units: List[dict]):
         while k >= 0:
             v = units[k]
             lv = _eff(v["lvl"])
-            if lv == target:
+            accent = subclass(v["sym"]) == "accent"
+            if lv == target and not accent:
                 break
-            if not lv.startswith(target) or lv[len(target)] not in "^_":
+            if not (lv == target or (lv.startswith(target) and lv[len(target)] in SCRIPT_ROLES)):
                 k = -1  # a fraction/radical part or an outer level: no clean predecessor
                 break
             if not v["unit_ok"]:
@@ -168,9 +174,14 @@ def _relations(units: List[dict]):
             continue
         p = units[k]
         if is_script:
-            yield ("sup" if L[-1] == "^" else "sub"), p, u, None, None
+            yield SCRIPT_ROLES[L[-1]], p, u, None, None
         else:
             yield "hz", p, u, max(right_r, p["real_box"][2] if p["real_box"] else -np.inf), max(right_e, p["eng_box"][2])
+
+
+def _level_tag(lvl: str) -> str:
+    L = _eff(lvl)
+    return "|S" if any(c in L for c in "^_ou") else "|F" if any(c in L for c in "ndr") else ""
 
 
 def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], float, float]]]:
@@ -197,8 +208,12 @@ def samples_from_line(rec: dict, flat: set) -> Dict[str, List[Tuple[List[str], f
         pr, ur, pe, ue = p["real_box"], u["real_box"], p["eng_box"], u["eng_box"]
         if rel == "hz":
             eng_gap = (ue[0] - re_) / xe
-            tag = "|sp" if ("t" in p["lvl"] or "t" in u["lvl"]) and eng_gap > SPACE_XH else ""
-            add("gap", chain((p["sym"], u["sym"]), tag), (ur[0] - rr) / xr, eng_gap)
+            space = u.get("spb") or (("t" in p["lvl"] or "t" in u["lvl"]) and eng_gap > SPACE_XH)
+            tag = _level_tag(u["lvl"]) + ("|sp" if space else "")
+            joined = u["i"] in p.get("split_with", [])  # one pen stroke runs through both: no measurable gap
+            add("join", chain((p["sym"], u["sym"]), tag), float(joined), 0.0)
+            if not joined:
+                add("gap", chain((p["sym"], u["sym"]), tag), (ur[0] - rr) / xr, eng_gap)
             continue
         ctx = [f"{rel}|{k}" for k in chain((p["sym"], u["sym"]))]
         add("script_dx", ctx, (ur[0] - pr[2]) / xr, (ue[0] - pe[2]) / xe)
@@ -215,7 +230,7 @@ def _res(q: str, rv: float, ev: float) -> Optional[float]:
     return rv - ev
 
 
-QUANTITIES = ("size", "gap", "script_dx", "script_dy", "script_size")
+QUANTITIES = ("size", "gap", "join", "script_dx", "script_dy", "script_size")
 
 
 def collect(recs: Iterable[dict], flat: set) -> Dict[str, List[Tuple[List[str], float, float]]]:
@@ -246,14 +261,19 @@ class LayoutBank:
                         acc.setdefault(q + "_res", {}).setdefault(key, []).append(r)
                         eng.setdefault(q + "_res", {}).setdefault(key, []).append(0.0)
         rnd = random.Random(seed)
-        data: Dict[str, Dict[str, dict]] = {"_meta": {"flat": flat, "units": "line x-heights; y down"}}
+        data: Dict[str, Dict[str, dict]] = {"_meta": {
+            "flat": flat, "units": "line x-heights (base-level letters/digits); y down",
+            "gap": "ink-to-ink from the previous same-level group's right edge (base + its scripts/limits/accents)",
+            "join": "P(one pen stroke runs through both glyphs); such pairs have no gap sample",
+            "script_dy": "script ink centre minus base INK bottom (not the baseline); descender bases excluded",
+            "tags": "|S inside a script/limit, |F inside a fraction/radical, |sp word or \\quad space"}}
         for q, keys in acc.items():
             data[q] = {}
             for key, v in keys.items():
                 a = np.asarray(v)
-                med = float(np.median(a))
+                med = float(np.mean(a)) if q.startswith("join") else float(np.median(a))  # join: a probability
                 data[q][key] = {"n": len(a), "med": round(med, 4), "mad": round(float(np.median(np.abs(a - med))), 4),
-                                "eng_med": round(float(np.median(eng[q][key])), 4),
+                                "eng_med": round(float(np.mean(eng[q][key]) if q.startswith("join") else np.median(eng[q][key])), 4),
                                 "samples": [round(x, 3) for x in (rnd.sample(v, MAX_SAMPLES) if len(v) > MAX_SAMPLES else v)]}
         return cls(data)
 
@@ -296,8 +316,18 @@ class LayoutBank:
 
 
 # ------------------------------------------------------------------ validation + report
+_NOTE: Dict[str, str] = {}
+
+
 def _split(rec_id: str) -> bool:
-    return zlib.crc32(rec_id.encode()) % 5 == 0  # deterministic 20% held-out lines
+    """Deterministic ~20% held-out, grouped by source note (lines of one note/session are correlated)."""
+    if not _NOTE:
+        from .naturalness import SEQ_DIR
+
+        for ln in open(SEQ_DIR / "lines_labeled.jsonl", encoding="utf-8"):
+            r = json.loads(ln)
+            _NOTE[r["id"]] = r.get("note", r["id"])
+    return zlib.crc32(_NOTE.get(rec_id, rec_id).encode()) % 5 == 0
 
 
 def _predict(bank: LayoutBank, q: str, ctx: List[str], ev: float) -> Tuple[Optional[float], str]:
@@ -308,7 +338,7 @@ def _predict(bank: LayoutBank, q: str, ctx: List[str], ev: float) -> Tuple[Optio
     return (ev * float(np.exp(r)) if q == "size" else ev + r), used
 
 
-def _bias(rows: List[Tuple[str, float, float, float]], min_group: int) -> Tuple[Optional[float], Optional[float], float]:
+def _bias(rows: List[Tuple[str, float, float, float]], min_group: int, mean: bool = False) -> Tuple[Optional[float], Optional[float], float]:
     """n-weighted |group median(user) - group median(prediction)| for engine and bank; coverage of the groups."""
     groups: Dict[str, List[Tuple[float, float, float]]] = {}
     for key, rv, ev, pv in rows:
@@ -318,9 +348,10 @@ def _bias(rows: List[Tuple[str, float, float, float]], min_group: int) -> Tuple[
         if len(g) < min_group:
             continue
         a = np.array(g)
-        m = np.median(a[:, 0])
-        be += len(g) * abs(m - np.median(a[:, 1]))
-        bb += len(g) * abs(m - np.median(a[:, 2]))
+        agg = np.mean if mean else np.median  # join is a probability: compare rates, not medians
+        m = agg(a[:, 0])
+        be += len(g) * abs(m - agg(a[:, 1]))
+        bb += len(g) * abs(m - agg(a[:, 2]))
         tot += len(g)
     if not tot:
         return None, None, 0.0
@@ -347,8 +378,8 @@ def validate(recs: List[dict]) -> Dict:
         if not rows:
             continue
         a = np.array([r[1:] for r in rows])
-        es, bs, cs = _bias([(c[0], rv, ev, pv) for c, rv, ev, pv in rows], 5)
-        ec, bc, cc = _bias([(c[1], rv, ev, pv) for c, rv, ev, pv in rows], 20)
+        es, bs, cs = _bias([(c[0], rv, ev, pv) for c, rv, ev, pv in rows], 5, q == "join")
+        ec, bc, cc = _bias([(c[1], rv, ev, pv) for c, rv, ev, pv in rows], 20, q == "join")
         res[q] = {"n": len(rows), "bias_sym": [es, bs, cs], "bias_class": [ec, bc, cc],
                   "mae": [round(float(np.median(np.abs(a[:, 1] - a[:, 0]))), 3),
                           round(float(np.median(np.abs(a[:, 2] - a[:, 0]))), 3)], "levels": levels}
@@ -381,7 +412,7 @@ def discrepancies(bank: LayoutBank, top: int = 12) -> Dict[str, List]:
     out = {}
     for q in QUANTITIES:
         rows = [(k, e["n"], e["med"], e["eng_med"]) for k, e in bank.data.get(q, {}).items()
-                if k.startswith(("c:", "sup|c:", "sub|c:")) and e["n"] >= 30]
+                if k.startswith(("c:", "sup|c:", "sub|c:", "over|c:", "under|c:")) and e["n"] >= 30]
         rows.sort(key=lambda t: -t[1] * abs(t[2] - t[3]))
         out[q] = [{"ctx": k.replace("\x1f", "→"), "n": n, "user": m, "engine": em} for k, n, m, em in rows[:top]]
     return out
@@ -401,6 +432,7 @@ def build_all(fits: Path = FITS) -> Dict:
 # ------------------------------------------------------------------ visual report
 USER_C, ENGINE_C, INK, INK2, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e6e6e6"
 TITLES = {"gap": "Ink-to-ink gap between neighbours (x-heights)",
+          "join": "Share of neighbour pairs written in one stroke (rate, not median)",
           "size": "Glyph size (x-heights)",
           "script_dx": "Script horizontal offset from base (x-heights)",
           "script_dy": "Script vertical centre vs base baseline (x-heights; up < 0)",
@@ -425,9 +457,9 @@ def plot_report(bank: LayoutBank, out: Path, top: int = 12) -> Path:
         table = bank.data[q]
         for y, r in enumerate(rs):
             key = r["ctx"].replace("→", "\x1f")
-            smp = np.asarray(table[key]["samples"])
-            lo, hi = np.percentile(smp, [25, 75])
-            ax.plot([lo, hi], [y, y], color=USER_C, alpha=0.25, lw=6, solid_capstyle="round", zorder=1)
+            if q != "join":  # a 0/1 rate has no meaningful spread band
+                lo, hi = np.percentile(np.asarray(table[key]["samples"]), [25, 75])
+                ax.plot([lo, hi], [y, y], color=USER_C, alpha=0.25, lw=6, solid_capstyle="round", zorder=1)
             ax.plot([r["user"], r["engine"]], [y, y], color="#b0b0b0", lw=1.5, zorder=2)
             ax.scatter([r["engine"]], [y], marker="D", s=46, color=ENGINE_C, edgecolor="white", linewidth=1.5, zorder=3)
             ax.scatter([r["user"]], [y], marker="o", s=60, color=USER_C, edgecolor="white", linewidth=1.5, zorder=4)
@@ -435,8 +467,10 @@ def plot_report(bank: LayoutBank, out: Path, top: int = 12) -> Path:
             for (v, who), ha, dx in ((left, "right", -0.03), (right, "left", 0.03)):
                 ax.annotate(f"{v:.2f}", (v, y), xytext=(-6 if ha == "right" else 6, 0), textcoords="offset points",
                             ha=ha, va="center", fontsize=8, color=INK if who == "u" else INK2)
-        lab = [f"{r['ctx'].split(':', 1)[1].replace('|sp', ' (word space)')}   n={r['n']}" for r in rs]
-        lab = [(r["ctx"].split("|")[0] + " · " if r["ctx"].startswith(("sup|", "sub|")) else "") + l for r, l in zip(rs, lab)]
+        lab = [f"{r['ctx'].split(':', 1)[1].replace('|sp', ' (space)').replace('|S', ' [in script]').replace('|F', ' [in frac]')}"
+               f"   n={r['n']}" for r in rs]
+        lab = [(r["ctx"].split("|")[0] + " · " if r["ctx"].startswith(("sup|", "sub|", "over|", "under|")) else "") + l
+               for r, l in zip(rs, lab)]
         ax.set_yticks(range(len(rs)), lab, fontsize=9, color=INK)
         ax.set_title(TITLES[q], loc="left", fontsize=11, color=INK, pad=8)
         ax.grid(axis="x", color=GRID, lw=0.8)

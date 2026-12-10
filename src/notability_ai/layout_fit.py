@@ -41,6 +41,7 @@ LINE_MAX_RES = 0.1     # units in lines with max(fwd, rev) above this are never 
 UNIT_MIN_IOU = 0.5     # padded IoU between the user's ink box and the fitted glyph box (shape agreement)
 IOU_PAD = 0.05         # box padding (in h) so thin glyphs (-, 1, bars) are not penalised
 REACH = 0.7           # |dx|, |dy| (in h) or |log scale| at/above this = extreme move (usually a mis-assignment)
+STROKE_MIN_OWNED = 0.3  # whole-stroke assignment only if this share of the stroke is within the cap of some unit
 WHOLE_STROKE = 0.6    # a real stroke goes wholly to the unit owning this share of its points; else it is split
 DENSE_PT = 0.5        # resampling step for distance computations (pt)
 STEPS = ((0.15, 0.15), (0.07, 0.07), (0.03, 0.03))
@@ -60,12 +61,13 @@ def _densify(poly: np.ndarray, step: float) -> np.ndarray:
     return np.concatenate(out)
 
 
-def engine_units(strokes: List[dict]) -> List[Tuple[str, Optional[int], np.ndarray, str]]:
+def engine_units(strokes: List[dict]) -> List[Tuple[str, Optional[int], np.ndarray, str, bool]]:
     """Tagged strokes grouped by gid (card glyphs and tagged constructs); any untagged stroke is its own '_struct'.
     Each unit carries its structural level path `lvl` (tex_box_engine._role)."""
     from .route2_trajectories import sample_bezier_stroke_dense
 
     units: List[Tuple[str, Optional[int], List[np.ndarray], str]] = []
+    spb: set = set()  # units preceded by an explicit math space (\quad)
     for st in strokes:
         arr = sample_bezier_stroke_dense(N._stroke_as_segs(st), step_pt=DENSE_PT)[:, :2].astype(np.float64)
         if len(arr) < 2:
@@ -75,7 +77,9 @@ def engine_units(strokes: List[dict]) -> List[Tuple[str, Optional[int], np.ndarr
             units[-1][2].append(arr)
         else:
             units.append((sym if gid is not None else "_struct", gid, [arr], st.get("lvl", "")))
-    return [(s, g, np.concatenate(a), lv) for s, g, a, lv in units]
+        if st.get("spb"):
+            spb.add(len(units) - 1)
+    return [(s, g, np.concatenate(a), lv, i in spb) for i, (s, g, a, lv) in enumerate(units)]
 
 
 def _capped(tree: cKDTree, q: np.ndarray, cap: float) -> np.ndarray:
@@ -204,15 +208,17 @@ def fit_line(real_polys: List[np.ndarray], strokes: List[dict], keep_pts: bool =
     raw = [u[2] for u in units]
     g = _global_align(R, raw, h)
     fit = _Fit(R, _global_transform(raw, g), h)
+    own0, ok0 = fit.owners()
+    orphan = np.bincount(own0[ok0], minlength=len(units)) == 0  # no real ink nearest after the global fit
     fit.refine()
 
     owner, owned = fit.owners()
-    owner, owned, split = _stroke_assign(owner, owned, sid, len(units))
+    owner, owned, split_with = _stroke_assign(owner, owned, sid, len(units))
     fwd_all = np.concatenate([_capped(fit.rtree, p, fit.cap) for p in fit.pts])
     fwd = float(fwd_all.mean() / h)
     rev = float(fit.dr.min(0).mean() / h)
     out_units = []
-    for i, ((sym, gid, eng, lvl), pts, q) in enumerate(zip(units, fit.pts, fit.p)):
+    for i, ((sym, gid, eng, lvl, spb), pts, q) in enumerate(zip(units, fit.pts, fit.p)):
         mine = owned & (owner == i)
         fr = float(_capped(fit.rtree, pts, fit.cap).mean() / h)
         rr = float(fit.dr[i, mine].mean() / h) if mine.any() else CAP
@@ -221,11 +227,11 @@ def fit_line(real_polys: List[np.ndarray], strokes: List[dict], keep_pts: bool =
         e0, e1 = eng.min(0), eng.max(0)
         f0, f1 = pts.min(0), pts.max(0)
         out_units.append({
-            "i": i, "sym": sym, "gid": gid, "lvl": lvl,
+            "i": i, "sym": sym, "gid": gid, "lvl": lvl, "spb": bool(spb), "orphan": bool(orphan[i]),
             "eng_box": [round(float(v), 2) for v in (*e0, *e1)],   # engine frame (pt @ fs 13, after engine drift)
             "fit_box": [round(float(v), 2) for v in (*f0, *f1)],   # fitted engine ink, real-line pt frame
             "real_box": [round(float(v), 2) for v in (*rb.min(0), *rb.max(0))] if len(rb) else None,  # user's ink
-            "ink": round(float(mine.sum() * DENSE_PT / h), 3), "split": bool(split[i]),
+            "ink": round(float(mine.sum() * DENSE_PT / h), 3), "split_with": sorted(split_with[i]),
             "d": [round(float(q[0] / h), 4), round(float(q[1] / h), 4), round(float(q[2]), 4)],
             "r": round(fr, 4), "rr": round(rr, 4), "extreme": extreme,
         })
@@ -238,10 +244,11 @@ def fit_line(real_polys: List[np.ndarray], strokes: List[dict], keep_pts: bool =
 
 
 def _stroke_assign(owner: np.ndarray, owned: np.ndarray, sid: np.ndarray, n_units: int):
-    """Real ink goes to units by whole pen-down strokes (majority >= WHOLE_STROKE of its owned points), so touching
-    glyphs are not cut at a Voronoi midpoint; strokes shared by several units stay point-wise and flag them `split`."""
+    """Real ink goes to units by whole pen-down strokes (majority >= WHOLE_STROKE of its owned points, and at least
+    STROKE_MIN_OWNED of the stroke within the cap), so touching glyphs are not cut at a Voronoi midpoint. Strokes shared
+    by several units stay point-wise; `split_with[i]` lists the units that share a stroke with unit i."""
     owner, owned = owner.copy(), owned.copy()
-    split = np.zeros(n_units, bool)
+    split_with: List[set] = [set() for _ in range(n_units)]
     for k in np.unique(sid):
         m = sid == k
         cnt = np.bincount(owner[m & owned], minlength=n_units)
@@ -249,29 +256,37 @@ def _stroke_assign(owner: np.ndarray, owned: np.ndarray, sid: np.ndarray, n_unit
             continue
         top = int(cnt.argmax())
         if cnt[top] >= WHOLE_STROKE * cnt.sum():
-            owner[m], owned[m] = top, True
+            if cnt.sum() >= STROKE_MIN_OWNED * m.sum():
+                owner[m], owned[m] = top, True
         else:
-            split[cnt > 0] = True
-    return owner, owned, split
+            sharers = set(np.flatnonzero(cnt).tolist())
+            for i in sharers:
+                split_with[i] |= sharers - {i}
+    return owner, owned, split_with
 
 
 NOT_CONTAINERS = set("_√()[]{}|‖")  # structs and brackets legitimately enclose/touch other glyphs
 
 
 def _mark_inside(units: List[dict]) -> None:
-    """`inside`: the unit's fitted centre lies within a larger glyph's fitted box (it settled on that glyph's ink)."""
+    """Nested REAL ink: `inside` = the unit's real-ink centre lies within a larger non-bracket unit's real-ink box;
+    that larger unit is flagged `contains`. Either means the two glyphs' ink could not be separated: both are
+    excluded (judging only the smaller one would drop exactly the tightly written pairs and keep the swallower)."""
     for u in units:
-        b = u["fit_box"]
+        u["inside"] = u["contains"] = False
+    for u in units:
+        b = u["real_box"]
+        if b is None:
+            continue
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
         area = (b[2] - b[0]) * (b[3] - b[1])
-        u["inside"] = False
         for o in units:
-            if o is u or o["sym"] in NOT_CONTAINERS or o["sym"] == "_struct" or o["sym"].startswith("tall"):
+            ob = o["real_box"]
+            if o is u or ob is None or o["sym"] in NOT_CONTAINERS or o["sym"] == "_struct" or o["sym"].startswith("tall"):
                 continue
-            ob = o["fit_box"]
             mx, my = 0.1 * (ob[2] - ob[0]), 0.1 * (ob[3] - ob[1])
             if (ob[2] - ob[0]) * (ob[3] - ob[1]) > area and ob[0] + mx < cx < ob[2] - mx and ob[1] + my < cy < ob[3] - my:
-                u["inside"] = True
+                u["inside"] = o["contains"] = True
                 break
 
 
@@ -300,6 +315,7 @@ def qualify(rec: Dict) -> Dict:
         u["iou"] = round(_padded_iou(u["real_box"], u["fit_box"], pad), 3)
         u["unit_ok"] = bool(line_usable and u["r"] < UNIT_MAX_RES and u["rr"] < UNIT_MAX_RES
                             and u["ink"] >= UNIT_MIN_INK and not u["extreme"] and not u["inside"]
+                            and not u["contains"] and not u["orphan"]
                             and u["iou"] >= UNIT_MIN_IOU)
     return rec
 
@@ -392,7 +408,8 @@ def summarize(results: List[Dict]) -> Dict:
     errs = Counter(r["err"] for r in results if r.get("err"))
     return {"lines": len(results), "fitted": len(fitted), "lines_ok": sum(r["ok"] for r in fitted),
             "units": len(units), "units_ok": len(good), "units_extreme": sum(u["extreme"] for u in units),
-            "units_inside": sum(u["inside"] for u in units), "units_split": sum(u["split"] for u in units),
+            "units_inside": sum(u["inside"] for u in units), "units_split": sum(bool(u["split_with"]) for u in units),
+            "units_contains": sum(u["contains"] for u in units), "units_orphan": sum(u["orphan"] for u in units),
             "symbols_covered": len({u["sym"] for u in good if u["sym"] != "_struct"}),
             "skipped": dict(skips), "top_render_errors": dict(errs.most_common(5))}
 
@@ -404,7 +421,7 @@ STATUS_COL = {"ok": (20, 150, 60), "inside": (235, 140, 0), "extreme": (150, 40,
 def _status(u: dict) -> str:
     if u["unit_ok"]:
         return "ok"
-    return "inside" if u["inside"] else "extreme" if u["extreme"] else "reject"
+    return "inside" if (u["inside"] or u["contains"]) else "extreme" if u["extreme"] else "reject"
 
 
 def qa_sheet(fits: Path = OUT_DIR / "fits.jsonl", n: int = 8, out: Optional[Path] = None, seed: int = 0,
@@ -474,7 +491,7 @@ def qa_sheet(fits: Path = OUT_DIR / "fits.jsonl", n: int = 8, out: Optional[Path
     legend = Image.new("RGB", (Wd, 28), "white")
     dl = ImageDraw.Draw(legend)
     xx = PAD
-    for name, col in (("ok (used for stats)", "ok"), ("inside another glyph", "inside"), ("extreme move", "extreme"),
+    for name, col in (("ok (used for stats)", "ok"), ("nested ink (inside / contains)", "inside"), ("extreme move", "extreme"),
                       ("rejected (residual / IoU / line)", "reject")):
         dl.rectangle([xx, 8, xx + 14, 22], fill=STATUS_COL[col])
         dl.text((xx + 20, 6), name, fill=(0, 0, 0), font=font)
