@@ -192,6 +192,14 @@ def cmd_score(a) -> None:
     _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats))  # seed: engine rng + split; real subset is fixed
 
 
+def cmd_fit_layout(a) -> None:
+    from .layout_fit import qa_sheet, run
+
+    res = run(limit=a.limit, workers=a.workers)
+    res["qa"] = str(qa_sheet())
+    _emit(res)
+
+
 def cmd_card_sync(a) -> None:
     exp = ROOT / "data" / "penmark_card" / "exports"
     _nb_json("files", "export", MASTER_NOTE, "--to", "ntb", "--out", str(exp))
@@ -242,6 +250,10 @@ def main(argv=None) -> None:
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--repeats", type=int, default=3, help="detectors trained per run (AUC averaged)")
     s.set_defaults(fn=cmd_score)
+    s = sub.add_parser("fit-layout", help="fit engine layout onto every real line -> data/layout_fit/fits.jsonl + qa.png")
+    s.add_argument("--limit", type=int)
+    s.add_argument("--workers", type=int, default=8)
+    s.set_defaults(fn=cmd_fit_layout)
     s = sub.add_parser("card-sync", help="pull the master template note from Notability and re-ingest the card")
     s.add_argument("--dry", action="store_true", help="write to outputs/_card_dry instead of the live card")
     s.set_defaults(fn=cmd_card_sync)

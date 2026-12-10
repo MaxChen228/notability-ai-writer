@@ -590,6 +590,7 @@ class TeXBoxRenderer:
     def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 13.5):
         self.bank = bank
         self.placer = bank.make_glyph_placer(page_idx=page_idx)
+        self._gid = 0
         self.rng = rng
         self.page_idx = page_idx
         self.base_fs = base_fs
@@ -613,7 +614,7 @@ class TeXBoxRenderer:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.4, 0.0, sym=sym)
         # Shift horizontally so minx == 0.0 (pure relative local coordinates!)
         dx = -bb[0]
-        sts = [shift_stroke_xy(s, dx, 0.0) for s in sts]
+        sts = self._tag([shift_stroke_xy(s, dx, 0.0) for s in sts], sym)
         return Box(sts, 0.0, bb[1], bb[2] - bb[0], bb[3], sym=sym)
 
     def _render_ligature(self, lig: str, fs: float) -> Box:
@@ -626,8 +627,13 @@ class TeXBoxRenderer:
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.5 * len(lig), 0.0, sym=lig)
         dx = -bb[0]
-        sts = [shift_stroke_xy(s, dx, 0.0) for s in sts]
+        sts = self._tag([shift_stroke_xy(s, dx, 0.0) for s in sts], lig)
         return Box(sts, 0.0, bb[1], bb[2] - bb[0], bb[3], sym=lig, is_block=False)
+
+    def _tag(self, sts: List[dict], sym: str) -> List[dict]:
+        """Mark the strokes of one card glyph (`gid` unique per renderer, `sym` = card key) for layout analysis."""
+        self._gid += 1
+        return [{**st, "gid": self._gid, "sym": sym} for st in sts]
 
     def _render_radical(self, radicand_node) -> Box:
         inner = self.render_node(radicand_node)
