@@ -20,6 +20,14 @@ MAX_RESULT_CHARS = 6000
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 
 
+@dataclass
+class Visual:
+    """Return this from a handler to show the model images: `data` is the JSON result, `images` are
+    (caption, png bytes). The loop attaches the images to the conversation right after the tool results."""
+    data: Any
+    images: List[tuple] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -45,6 +53,7 @@ class ToolResult:
     ok: bool
     data: Any
     seconds: float = 0.0
+    images: List[tuple] = field(default_factory=list)  # (caption, png bytes)
 
     def to_content(self) -> str:
         body = {"ok": self.ok, ("result" if self.ok else "error"): self.data}
@@ -137,6 +146,11 @@ class ToolRegistry:
         except Exception as e:  # describe() refused (e.g. stale build)
             return done(False, f"{type(e).__name__}: {str(e)[:800]}")
         try:
-            return done(True, tool.handler(**args))
+            out = tool.handler(**args)
+            if isinstance(out, Visual):
+                r = done(True, {**out.data, "images": [c for c, _ in out.images]} if isinstance(out.data, dict) else out.data)
+                r.images = list(out.images)
+                return r
+            return done(True, out)
         except Exception as e:  # the model sees the failure and can adapt; the loop keeps running
             return done(False, f"{type(e).__name__}: {str(e)[:800]}")

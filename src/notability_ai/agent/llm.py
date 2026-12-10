@@ -99,7 +99,8 @@ class OpenAIChatModel(_OpenAIBase):
     """/chat/completions with function tools: works with any OpenAI-compatible server."""
 
     def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> AssistantTurn:
-        kw: Dict[str, Any] = {"model": self.name, "messages": messages}
+        kw: Dict[str, Any] = {"model": self.name,
+                              "messages": [{k: v for k, v in m.items() if k != "tool_images"} for m in messages]}
         if tools:
             kw.update(tools=tools, tool_choice="auto")
         if self.effort:
@@ -147,6 +148,15 @@ class OpenAIResponsesModel(_OpenAIBase):
                     out.append({"role": "assistant", "content": m["content"]})
                 out.extend({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
                             "arguments": c["function"]["arguments"]} for c in calls)
+            elif isinstance(m["content"], list):  # multimodal user message (chat parts -> Responses parts)
+                parts = []
+                for p in m["content"]:
+                    if p["type"] == "text":
+                        parts.append({"type": "input_text", "text": p["text"]})
+                    elif p["type"] == "image_url":
+                        parts.append({"type": "input_image", "image_url": p["image_url"]["url"],
+                                      "detail": p["image_url"].get("detail", "auto")})
+                out.append({"role": role, "content": parts})
             else:
                 out.append({"role": role, "content": m["content"]})
         return out

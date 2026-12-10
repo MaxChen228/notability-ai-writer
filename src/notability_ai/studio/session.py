@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..agent.handwriting import AGENT_DIR, LATEX_RULES, LINE_SCHEMA, ROOT, _drop_nulls, nbw
 from ..agent.loop import Agent
 from ..agent.memory import MemoryStore
-from ..agent.tools import ToolRegistry, params
+from ..agent.tools import ToolRegistry, Visual, params
 from ..agent.trace import Trace
 from .document import Document
 
@@ -32,12 +32,16 @@ their measured spacing habits). The user sees the paper on the left and chats wi
 `write` appears on the paper immediately, stroke by stroke. You act only through tools and never claim a result
 a tool did not return.
 
-- At the start, and whenever the user mentions the paper or uploads something, call read_document. Uploaded
-  PDFs and images become pages; read_upload gives their text (on-device OCR for scans and photos).
+- You can SEE the paper: view_page shows you a page image. At the start, and whenever the user mentions the
+  paper or uploads something, call read_document (structure, zones, block ids), then view_page the relevant
+  pages to read questions, diagrams and handwriting. read_upload's text is only an index for exact strings.
 - write(lines, page?, region?) lays LaTeX lines into a region (pt, origin top-left). Default: below the last
   writing on the last page. Write in natural chunks (a step or a short paragraph, 1-6 lines per call) so the
   user watches it grow. On a worksheet page, put each answer in the zone under its question (read_document
   lists zones with the text above them); pass that zone as region.
+- After writing on a page, view_page it (zoom into the region if small) and check: overlaps with printed text
+  or other writing, wrong place, cramped or crooked layout, wrong content. Fix by erasing the block and writing
+  it again with a better region. Check once more after a fix; do not loop more than twice per block.
 - If the result has not_written, add_page and write the rest there. If warn.missing is set, erase that block
   and write it again without the glyph (say what was left out). shrunk = line too long: split it.
 - To correct something, erase only the affected block and rewrite it. Do not erase the user's other work.
@@ -203,7 +207,21 @@ class Studio:
         def read_document() -> Any:
             return doc.describe()
 
-        @reg.tool("Full text of an uploaded file: PDF text layer, or on-device OCR for scanned pages and images.",
+        @reg.tool("LOOK at a page: renders it as the user sees it (uploaded background + handwriting, block ids in "
+                  "small gray) and shows you the image. Use it to read uploaded questions/diagrams and to check your "
+                  "writing after each write. region [x0,y0,x1,y1] pt zooms in on part of the page.",
+                  params(["page"], page={"type": "integer", "description": "0-based page"},
+                         region={"type": "array", "items": {"type": "number"}}))
+        def view_page(page: int, region: Optional[List[float]] = None) -> Any:
+            if not 0 <= page < len(doc.pages):
+                raise ValueError(f"page {page} out of range (0..{len(doc.pages) - 1})")
+            p = doc.pages[page]
+            where = f"page {page}" + (f" region {[round(v) for v in region]}" if region else "")
+            return Visual({"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where},
+                          [(where, doc.render_png(page, region))])
+
+        @reg.tool("Text of an uploaded file (PDF text layer, OCR for scans/photos): an index for exact strings and "
+                  "numbers; view_page is how you actually see a page.",
                   params(["file"], file={"type": "string"},
                          pages={"type": "array", "items": {"type": "integer"}, "description": "0-based pages of that file"}))
         def read_upload(file: str, pages: Optional[List[int]] = None) -> Any:
@@ -331,6 +349,8 @@ def _summary(name: str, args: Any, result: str) -> str:
         return f"write {n} line{'s' * (n != 1)}" + (f" · p{p + 1}" if p is not None else "")
     if name == "read_upload":
         return f"read {args.get('file', '')}"
+    if name == "view_page":
+        return f"look p{args.get('page', 0) + 1}" + (" (zoom)" if args.get("region") else "")
     if name == "erase":
         return f"erase {args.get('block', '')}"
     return name.replace("_", " ")

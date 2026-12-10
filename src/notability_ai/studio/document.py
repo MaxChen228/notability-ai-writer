@@ -294,6 +294,45 @@ class Document:
                     "pages": [{"kind": p.kind, "w": p.w, "h": p.h, "grid": p.grid, "label": p.source or ""} for p in self.pages],
                     "blocks": [self.ui_block(b) for b in self.blocks]}
 
+    def render_png(self, i: int, region: Optional[List[float]] = None, labels: bool = True,
+                   max_px: int = 1500) -> bytes:
+        """Page i as the user sees it (background + ink), optionally cropped to region (pt). labels: each block's
+        id in small gray at its top-right corner, so a viewer can refer to blocks."""
+        import fitz
+
+        from ..flow import draw_grid
+
+        with self.lock:
+            p = self.pages[i]
+            doc = fitz.open()
+            self._place(doc, p)
+            pg = doc[0]
+            if p.kind == "blank" and p.grid:
+                draw_grid(pg)
+            sh = pg.new_shape()
+            for b in (b for b in self.blocks if b.page == i):
+                for st in b.strokes:
+                    if "raw_bezier" in st:
+                        ox, oy, cmds = st["raw_bezier"]
+                        cur = None
+                        for c in cmds:
+                            if c[0] == "M":
+                                cur = fitz.Point(ox + c[1], oy + c[2])
+                            else:
+                                q = [fitz.Point(ox + c[k], oy + c[k + 1]) for k in (1, 3, 5)]
+                                sh.draw_bezier(cur, q[0], q[1], q[2])
+                                cur = q[2]
+                    elif len(st.get("pts") or []) > 1:
+                        sh.draw_polyline([fitz.Point(x, y) for x, y, _ in st["pts"]])
+                    sh.finish(color=(0.07, 0.07, 0.07), width=max(0.55, st.get("width", 0.6) * 1.5),
+                              lineCap=1, lineJoin=1, closePath=False)
+                if labels:
+                    sh.insert_text(fitz.Point(b.bbox[2] + 2, b.bbox[1] + 5), b.id, fontsize=5, color=(0.55, 0.55, 0.55))
+            sh.commit()
+            clip = fitz.Rect(*region) & pg.rect if region else pg.rect
+            zoom = min(4.0, max_px / max(clip.width, clip.height))
+            return pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip).tobytes("png")
+
     # ------------------------------------------------------------------ export
     def export_ntb(self, out: Path, title: Optional[str] = None) -> Dict[str, Any]:
         from ..ntb_codec import write_ntb

@@ -100,6 +100,9 @@ def test_session():
         assert "[the user uploaded q.pdf, pages 1-1]" in json.dumps(st.conv.messages)
         assert st.chat[-1] == {"role": "agent", "text": "wrote x=1 on page 1"}
         assert len(st.doc.blocks) == 1
+        v = st.agent.tools.call("view_page", '{"page": 0, "region": [40, 40, 300, 200]}')
+        assert v.ok and v.images and v.images[0][1][:8] == b"\x89PNG\r\n\x1a\n"
+        assert not st.agent.tools.call("view_page", '{"page": 5}').ok
         st2 = Studio("t", lambda: ScriptedModel([]), root=Path(td), memory_path=Path(td) / "mem.json")
         assert st2.conv.messages[1:] == st.conv.messages[1:] and st2.chat == st.chat  # survives a restart
 

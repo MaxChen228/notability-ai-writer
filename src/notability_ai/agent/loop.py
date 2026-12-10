@@ -11,6 +11,7 @@ written to the trace; `on_event` lets a UI show progress.
 """
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from dataclasses import dataclass, field
@@ -48,6 +49,7 @@ class Agent:
     confirm: Optional[Confirm] = None
     trace: Trace = field(default_factory=lambda: Trace(None))
     on_event: Optional[OnEvent] = None
+    keep_images: int = 2  # image messages kept in full; older ones become their captions (context cost)
 
     def system_prompt(self) -> str:
         if self.memory is None:
@@ -79,6 +81,7 @@ class Agent:
                 res.status = "stopped"
                 break
             res.steps = step
+            _prune_images(messages, self.keep_images)
             turn = self.model.chat(messages, specs)
             for k, v in turn.usage.items():
                 res.usage[k] = res.usage.get(k, 0) + v
@@ -89,24 +92,45 @@ class Agent:
                 cut = turn.finish_reason in ("length", "incomplete", "max_output_tokens", "content_filter")
                 res.status, res.answer = ("incomplete" if cut else "done"), turn.content
                 break
+            shown: List[Any] = []
             for call in turn.tool_calls:
                 if stopped():  # every tool call still needs a result message, or the history is invalid
                     messages.append({"role": "tool", "tool_call_id": call.id,
                                      "content": '{"ok": false, "error": "stopped by the user"}'})
                     continue
                 r = self.tools.call(call.name, call.arguments, self.confirm)
+                shown += r.images
                 content = r.to_content()
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
                 res.calls.append({"step": step, "name": call.name, "ok": r.ok, "seconds": r.seconds})
                 self._emit("tool", step=step, name=call.name, arguments=_loads(call.arguments), ok=r.ok,
                            seconds=r.seconds, result=content)
                 errors = 0 if r.ok else errors + 1
+            if shown:  # tool messages are text-only: the images follow as one user message
+                messages.append(image_message(shown))
             if errors >= self.max_errors:
                 res.status = "stuck"
                 res.answer = f"stopped after {errors} consecutive failed tool calls"
                 break
         self._emit("end", **res.summary())
         return res
+
+
+def image_message(images: List[Any]) -> Dict[str, Any]:
+    """Chat-format user message carrying tool images (caption text + PNG data URLs)."""
+    content: List[Dict[str, Any]] = [{"type": "text", "text": "[tool images] " + "; ".join(c for c, _ in images)}]
+    for _, png in images:
+        content.append({"type": "image_url", "image_url": {
+            "url": "data:image/png;base64," + base64.b64encode(png).decode(), "detail": "high"}})
+    return {"role": "user", "content": content, "tool_images": True}
+
+
+def _prune_images(messages: List[Dict[str, Any]], keep: int) -> None:
+    idx = [i for i, m in enumerate(messages) if m.get("tool_images") and isinstance(m.get("content"), list)]
+    for i in idx[:-keep] if keep else idx:
+        text = messages[i]["content"][0]["text"]
+        messages[i] = {"role": "user", "content": text + " (image no longer shown; view again if needed)",
+                       "tool_images": True}
 
 
 class Conversation:

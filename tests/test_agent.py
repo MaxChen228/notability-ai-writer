@@ -137,6 +137,33 @@ def test_conversation_and_stop():
     assert r.status == "stopped" and tool_ids == ["y1", "y2"]  # second call answered as stopped, history valid
 
 
+def test_tool_images():
+    from notability_ai.agent.llm import OpenAIResponsesModel
+    from notability_ai.agent.tools import Visual
+
+    reg = ToolRegistry()
+
+    @reg.tool("look", params(["n"], n={"type": "integer"}))
+    def look(n):
+        return Visual({"n": n}, [(f"img{n}", b"PNG" + bytes([n]))])
+
+    turns = [AssistantTurn("", [_call("look", {"n": i}, f"l{i}")]) for i in range(3)] + [AssistantTurn("done")]
+    agent = Agent(ScriptedModel(turns), reg, "I", keep_images=1)
+    conv = agent.conversation()
+    assert conv.send("go").answer == "done"
+    imgs = [m for m in conv.messages if m.get("tool_images")]
+    assert len(imgs) == 3
+    assert all(isinstance(m["content"], str) for m in imgs[:2]) and isinstance(imgs[2]["content"], list)
+    assert imgs[2]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    tool_msg = next(m for m in conv.messages if m["role"] == "tool")
+    assert "img0" in tool_msg["content"] and "base64" not in tool_msg["content"]  # text result names the image
+    fake = OpenAIResponsesModel.__new__(OpenAIResponsesModel)
+    fake._items = {}
+    parts = fake._input([imgs[2]])[0]["content"]
+    assert parts[0]["type"] == "input_text" and parts[1]["type"] == "input_image"
+    assert parts[1]["image_url"].startswith("data:image/png")
+
+
 def test_trace_written():
     from notability_ai.agent.trace import Trace
 
