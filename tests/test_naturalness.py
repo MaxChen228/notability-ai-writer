@@ -8,6 +8,7 @@ import pytest
 from notability_ai import engine_knobs
 from notability_ai.naturalness import SPLITS, _in_test_fold, note_split, prep_label
 from notability_ai.naturalness_feats import line_feats
+from notability_ai.route1_bank import LosslessPersonalBank
 
 
 @pytest.mark.parametrize(
@@ -53,6 +54,32 @@ def test_knobs_default_scope_and_validation():
         engine_knobs.from_json('{"no_such_knob": 1}')
     with pytest.raises(ValueError):
         engine_knobs.from_json('{"damp_gain": "big"}')
+    with pytest.raises(ValueError):
+        engine_knobs.from_json('{"size_match_fix": "on"}')
+    with pytest.raises(ValueError):
+        engine_knobs.from_json('{"jit_trunc": 0}')
+
+
+def test_size_match_modes():
+    bank = LosslessPersonalBank()
+    bank.x_height_guide = 13.0
+    pool = [{"id": str(i), "h": float(h)} for i, h in enumerate((6, 7, 8, 9, 10, 11, 12, 13, 14, 15))]
+    # legacy compares the page-pt target (fs 13 -> 7.5 pt) with card-unit heights: the smallest variants win
+    assert {v["h"] for v in bank._size_preferred(pool, 7.5, 13.0)} == {5 + i for i in range(1, 7)}
+    with engine_knobs.use({"size_match_fix": "units"}):  # 7.5 pt / (0.56 * 13 / 13) = 13.4 card units
+        assert {v["h"] for v in bank._size_preferred(pool, 7.5, 13.0)} == {10.0, 11.0, 12.0, 13.0, 14.0, 15.0}
+    with engine_knobs.use({"size_match_fix": "uniform"}):
+        assert bank._size_preferred(pool, 7.5, 13.0) == pool
+
+
+def test_rigid_jitter_truncated_and_off_by_default():
+    bank = LosslessPersonalBank(seed=1)
+    kn = engine_knobs.from_mapping({"jit_ls": 0.1, "jit_rot": 0.05, "jit_dy": 0.05, "jit_trunc": 1.5})
+    for _ in range(500):
+        sc, rot, dy = bank._rigid_jitter(kn, 1.0, 0.0, 0.0, 10.0)
+        assert abs(np.log(sc)) <= 0.15 + 1e-12 and abs(rot) <= 0.075 + 1e-12 and abs(dy) <= 0.75 + 1e-12
+    d = engine_knobs.DEFAULT
+    assert not (d.jit_ls or d.jit_rot or d.jit_dy) and d.size_match_fix == "off"
 
 
 def test_line_feats_finite_on_simple_line():

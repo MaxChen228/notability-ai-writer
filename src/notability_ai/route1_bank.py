@@ -569,7 +569,9 @@ class LosslessPersonalBank:
         child_bb = [min(all_xs), min(all_ys), max(all_xs), max(all_ys)]
         return child_strokes, child_bb
 
-    def pick_size_matched(self, key: str, target_h: float) -> dict[str, Any] | None:
+    def pick_size_matched(self, key: str, target_h: float, fs: float | None = None) -> dict[str, Any] | None:
+        """`target_h` is in page pt; `fs` (the glyph's font size) lets knob size_match_fix="units" compare it in
+        card units (target_h / sc_global)."""
         variants = self.bank.get(key)
         if not variants:
             return None
@@ -578,8 +580,7 @@ class LosslessPersonalBank:
         # 5-step LRU history so repeated symbols (\mu, \Phi, g, i) cycle smoothly without cloning!
         recent = self._recent_ids.get(key, [])
         pool = [v for v in variants if v.get("id") not in recent] or [v for v in variants if v.get("id") != (recent[-1] if recent else None)] or variants
-        pool_sorted = sorted(pool, key=lambda v: abs(float(v.get("h", target_h)) - target_h))
-        top_k = pool_sorted[: min(6, len(pool_sorted))]
+        top_k = self._size_preferred(pool, target_h, fs)
 
         # 65% of the time, breed a brand-new child variant from 2-3 compatible real parents!
         if len(top_k) >= 2 and self.rng.random() < 0.65:
@@ -594,6 +595,17 @@ class LosslessPersonalBank:
             recent = recent[-min(5, len(variants) - 1) :]
         self._recent_ids[key] = recent
         return chosen
+
+    def _size_preferred(self, pool: list[dict[str, Any]], target_h: float, fs: float | None) -> list[dict[str, Any]]:
+        """Candidate variants (also the breeding parents): the 6 closest to the target height, or the whole pool
+        for size_match_fix="uniform" (the card is drawn at one size, so its heights carry no size information)."""
+        mode = engine_knobs.current().size_match_fix
+        if mode == "uniform":
+            return list(pool)
+        if mode == "units" and fs:
+            target_h = target_h * self.x_height_guide / (0.56 * fs)  # page pt -> card units (/ sc_global)
+        pool_sorted = sorted(pool, key=lambda v: abs(float(v.get("h", target_h)) - target_h))
+        return pool_sorted[: min(6, len(pool_sorted))]
 
     def make_glyph_placer(
         self,
@@ -621,9 +633,9 @@ class LosslessPersonalBank:
             return drawn
         key = self._resolve_bank_key(key)
         target_h = _target_height(key, cell.fs)
-        chosen = self.pick_size_matched(key, target_h)
+        chosen = self.pick_size_matched(key, target_h, cell.fs)
         if chosen is None and key == "}" and "{" in self.bank:
-            chosen = self._mirror_brace(target_h)
+            chosen = self._mirror_brace(target_h, cell.fs)
         if chosen is None:
             return self._draw_unmatched_glyph(key, cell)
         return self._render_variant(key, chosen, cell)
@@ -653,9 +665,9 @@ class LosslessPersonalBank:
             return tex_char(key)
         return key
 
-    def _mirror_brace(self, target_h: float) -> dict[str, Any] | None:
+    def _mirror_brace(self, target_h: float, fs: float | None = None) -> dict[str, Any] | None:
         """Synthesize `}` by horizontally mirroring a bank `{` variant."""
-        src = self.pick_size_matched("{", target_h)
+        src = self.pick_size_matched("{", target_h, fs)
         if src is None:
             return None
         x0, _, x1, _ = src["bb"]
@@ -770,6 +782,8 @@ class LosslessPersonalBank:
         dst_mx = c.gx + 0.48 * c.adv
         # Biomechanical AR(1) rotation, shear, and aspect (smooth wrist inertia instead of IID noise!)
         rot = c.line_slope + self._motor_rot + self.rng.uniform(-0.004, 0.004)
+        if kn.jit_ls or kn.jit_rot or kn.jit_dy:
+            sc, rot, dst_my = self._rigid_jitter(kn, sc, rot, dst_my, c.fs)
         shear_x = self._motor_shear + self.rng.uniform(-0.008, 0.008)
         aspect_x = self._motor_aspect * self.rng.uniform(0.99, 1.01)
         # Gently narrow ':' so horizontal dash-like template dots read unmistakably as a colon (not '=')!
@@ -781,8 +795,23 @@ class LosslessPersonalBank:
         stroke_w = c.base_width * nib_scale * p_scale
         return self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c)
 
+    def _rigid_jitter(self, kn: engine_knobs.Knobs, sc: float, rot: float, dst_my: float, fs: float) -> tuple[float, float, float]:
+        """Per-glyph iid rigid jitter (knobs jit_*): log-scale, rotation about the anchor, vertical offset."""
+        sc *= math.exp(kn.jit_ls * self._trunc_gauss(kn.jit_trunc))
+        rot += kn.jit_rot * self._trunc_gauss(kn.jit_trunc)
+        dst_my += kn.jit_dy * fs * self._trunc_gauss(kn.jit_trunc)
+        return sc, rot, dst_my
+
+    def _trunc_gauss(self, trunc: float) -> float:
+        while True:
+            z = self.rng.gauss(0.0, 1.0)
+            if abs(z) <= trunc:
+                return z
+
     def _advance_motor(self) -> float:
         """Advance the AR(1) wrist-inertia state one glyph; returns this glyph's micro scale variation."""
+        # The clamps sit at ~4 stationary SDs of each AR(1) process (they almost never bind); the processes are
+        # simply small and line-correlated. Per-glyph (iid) variance is the knob-controlled `_rigid_jitter`.
         self._motor_scale = max(0.96, min(1.04, 0.72 * self._motor_scale + 0.28 * self.rng.uniform(0.96, 1.04)))
         self._motor_rot = max(-0.014, min(0.014, 0.72 * self._motor_rot + 0.28 * self.rng.uniform(-0.015, 0.015)))
         self._motor_shear = max(-0.035, min(0.035, 0.75 * self._motor_shear + 0.25 * self.rng.uniform(-0.038, 0.038)))

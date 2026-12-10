@@ -968,7 +968,7 @@ class TeXBoxRenderer:
 
     def _render_ligature(self, lig: str, fs: float) -> Box:
         eff_fs = max(fs, self.base_fs * 0.58) if fs < self.base_fs * 0.85 else fs
-        chosen = self.bank.pick_size_matched(lig, eff_fs * 0.65)
+        chosen = self.bank.pick_size_matched(lig, eff_fs * 0.65, eff_fs)
         if chosen is None:
             return self._render_symbol(lig[0], fs)
         # Use bank's exact calibrated transform via placer!
