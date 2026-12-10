@@ -41,6 +41,13 @@ class Knobs:
     jit_dy: float = 0.0
     jit_trunc: float = 2.5
 
+    # route1_bank + wild_bank (E3): probability that a glyph is drawn from the wild in-context bank (the user's own
+    # fast in-line glyphs harvested from harvest-split notes) instead of the card; 0 = card only (shipped behaviour).
+    p_wild: float = 0.0
+    wild_min: int = 20  # a symbol uses the wild bank only with at least this many accepted wild variants
+    wild_top: int = 0  # > 0: only the wild_top symbols with the most wild variants (0 = every eligible symbol)
+    wild_card: str = "e3_wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
+
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
             raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")

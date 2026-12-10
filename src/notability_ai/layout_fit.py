@@ -261,8 +261,10 @@ def fit_line(real_polys: list[np.ndarray], strokes: list[dict], keep_pts: bool =
             "units": out_units,
         }
     )
-    if keep_pts:  # QA only (not serialisable): fitted engine ink per unit + the engine's own unfitted ink
+    if keep_pts:  # QA / harvest only (not serialisable): fitted engine ink per unit + the engine's own unfitted ink,
+        # plus the final real-ink ownership (dense point -> unit, within cap, source stroke index) and global params
         rec["_pts"], rec["_eng"] = fit.pts, raw
+        rec["_own"], rec["_owned"], rec["_sid"], rec["_g"] = owner, owned, sid, g
     return rec
 
 
