@@ -6,7 +6,7 @@ import pytest
 from notability_ai.ntb_codec import fit_schneider_bezier, read_ntb, write_ntb
 from notability_ai.paths import DATA, FIXTURES
 from notability_ai.pdf_layout import detect_pdf_writable_regions
-from notability_ai.route2_trajectories import (
+from notability_ai.route2.trajectories import (
     sequence_6d_to_notability_strokes,
     strokes_to_6d_sequence,
     to_diffink_5d,

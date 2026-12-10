@@ -123,7 +123,7 @@ def main():
                 continue
             try:
                 label, seq = parse_inkml_bytes(f.read())
-            except Exception:
+            except (ValueError, SyntaxError, KeyError, IndexError):
                 continue
             if not label or len(seq) < 20 or len(seq) > args.max_len:
                 continue

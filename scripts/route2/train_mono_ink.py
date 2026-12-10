@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-train_mono_ink.py — Train First-Principles Architecture B (MonoInkMDN: Monotonic Window Attention 6D).
+train_mono_ink.py — Train Route 2 Architecture B (EXPERIMENTAL pretraining; MonoInkMDN: Monotonic Window Attention 6D).
 
 Trains on pure English+Math 6D Apple Pencil trajectories (with real pressure w!) and saves
 visual readability previews every 500 steps so we can compare directly against InkDiT-v2.
@@ -20,8 +20,8 @@ from PIL import Image, ImageDraw
 
 from notability_ai.paths import DATA, MODELS
 
-from notability_ai.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
-from notability_ai.mono_ink import MonoInkMDN  # noqa: E402
+from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
+from notability_ai.route2.mono_ink import MonoInkMDN  # noqa: E402
 from train_inkvae import pick_device  # noqa: E402
 
 

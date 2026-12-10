@@ -1,8 +1,7 @@
 """The handwriting agent: one task - write content in this user's handwriting - with tools for each stage.
 
-Tools are thin adapters over the `nbw` CLI (each call is a subprocess: heavy engine state, crashes and
-timeouts stay out of the agent process; the CLI's one-line JSON is the contract). Plans live in a per-session
-workspace. Publishing to Notability is the only effect outside the project and always needs confirmation.
+Tools are thin adapters over the `nbw` CLI, called in-process (`cli.run`; each call builds its own engine state,
+so nothing is shared between calls). Plans live in a per-session workspace. Publishing to Notability is the only effect outside the project and always needs confirmation.
 
 Stages the model drives:
   adapt  style_status, adapt_layout, sync_template, audit_card -> make/publish_practice_sheet -> ingest_practice
@@ -12,13 +11,13 @@ Stages the model drives:
 from __future__ import annotations
 
 import json
-import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from ..adapt import profile
-from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS, PY, ROOT
+from ..cli import CliError, run as cli_run
+from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS
 from .loop import Agent
 from .memory import MemoryStore
 from .tools import ToolRegistry, params
@@ -65,23 +64,15 @@ class NbwError(RuntimeError):
     pass
 
 
-def nbw(*args: str, timeout: float = 600.0) -> Any:
-    """Run one nbw command; return its JSON. Non-zero exit -> NbwError with the CLI's own message."""
-    r = subprocess.run([PY, "-W", "ignore", "-m", "notability_ai.cli", *args],
-                       cwd=ROOT, capture_output=True, text=True, timeout=timeout)
-    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
-    data = None
-    if lines:
-        try:
-            data = json.loads(lines[-1])
-        except json.JSONDecodeError:
-            pass
-    if r.returncode != 0:
-        msg = (data or {}).get("error") if isinstance(data, dict) else None
-        raise NbwError(msg or (r.stderr.strip().splitlines() or ["nbw failed"])[-1][:600])
-    if data is None:
-        raise NbwError(f"nbw {args[0]} printed no JSON")
-    return data
+def nbw(*args: str) -> Any:
+    """Run one nbw command in-process; return its result. A CliError -> NbwError carrying the CLI's own message."""
+    try:
+        return cli_run(list(args))
+    except CliError as e:
+        msg = e.payload.get("error") if isinstance(e.payload, dict) else None
+        raise NbwError(msg or str(e)[:600]) from e
+    except Exception as e:
+        raise NbwError(f"{type(e).__name__}: {e}"[:600]) from e
 
 
 def drop_nulls(v: Any) -> Any:
@@ -151,7 +142,7 @@ class _HandwritingTools:
 
     def describe_publish(self, name: str) -> str:
         self._built_ntb(name)
-        d = nbw("publish", str(self._plan_path(name)), "--dry", timeout=120)
+        d = nbw("publish", str(self._plan_path(name)), "--dry")
         trash = f"; moves {len(d['would_trash'])} older note(s) with this title to the trash" if d["would_trash"] else ""
         return f"import '{d['title']}' into Notability folder '{d['folder']}'{trash}"
 
@@ -160,29 +151,29 @@ class _HandwritingTools:
         return nbw("glyphs")
 
     def audit_card(self, top: int = 15) -> Any:
-        return nbw("audit", "--top", str(top), timeout=900)
+        return nbw("audit", "--top", str(top))
 
     def sync_template(self, dry: bool = True) -> Any:
-        return nbw("card-sync", *(["--dry"] if dry else []), timeout=900)
+        return nbw("card-sync", *(["--dry"] if dry else []))
 
     def ingest_practice(self, name: str, dry: bool = True) -> Any:
         f = self._practice_files(name)
         return nbw("card-sync", "--note", f["ntb"].stem, "--spec", str(f["spec"]), "--merge", "auto",
-                   *(["--dry"] if dry else []), timeout=900)
+                   *(["--dry"] if dry else []))
 
     def make_practice_sheet(self, symbols: List[str], name: str) -> Any:
-        return nbw("practice", "--name", name, "--", *symbols, timeout=300)
+        return nbw("practice", "--name", name, "--", *symbols)
 
     def publish_practice_sheet(self, name: str) -> Any:
         f = self._practice_files(name)
-        return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem, timeout=300)
+        return nbw("publish", str(f["ntb"]), "--title", f["ntb"].stem)
 
     def adapt_layout(self, refit: bool = False) -> Any:
         out: Dict[str, Any] = {}
         if refit:
-            fit = nbw("fit-layout", timeout=3600)
+            fit = nbw("fit-layout")
             out["fit"] = {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units", "units_ok", "symbols_covered", "qa")}
-        stats = nbw("layout-stats", timeout=1800)
+        stats = nbw("layout-stats")
         out["bank"] = {k: stats.get(k) for k in ("bank", "chart", "samples", "heldout", "loso_size")}
         return out
 
@@ -191,7 +182,7 @@ class _HandwritingTools:
 
     # --- write and publish ---
     def inspect_source(self, src: str) -> Any:
-        return nbw("inspect", src, timeout=300)
+        return nbw("inspect", src)
 
     def preview(self, lines: List[str], layout: bool = True, fontsize: float = 13.0) -> Any:
         flags = ["--fs", str(fontsize), *(["--layout"] if layout and LAYOUT_BANK.exists() else [])]
@@ -214,7 +205,7 @@ class _HandwritingTools:
         p = self._plan_path(name)
         if not p.exists():
             raise FileNotFoundError(f"no plan {name!r}; call save_plan first")
-        res = nbw("build", str(p), timeout=900)
+        res = nbw("build", str(p))
         if not res.get("strokes"):
             res["problem"] = "nothing was written (0 strokes): check flow page indices and regions"
         missing = (res.get("warn") or {}).get("missing")
@@ -225,7 +216,7 @@ class _HandwritingTools:
 
     def publish(self, name: str) -> Any:
         self._built_ntb(name)
-        return nbw("publish", str(self._plan_path(name)), timeout=300)
+        return nbw("publish", str(self._plan_path(name)))
 
     def remember(self, key: str, value: Any, source: str = "") -> Any:
         return self.memory.remember(key, value, source)

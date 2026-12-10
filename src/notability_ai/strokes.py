@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .route2_trajectories import sample_bezier_stroke_dense
+from .route2.trajectories import sample_bezier_stroke_dense
 
 
 def shift_stroke_xy(st: Dict[str, Any], dx: float, dy: float = 0.0) -> Dict[str, Any]:

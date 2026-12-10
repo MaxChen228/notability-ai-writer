@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-train_inkdit_v2.py — Train Route 2 v2 (Flow-Matching Cross-Attention DiT on Pure English+Math).
+train_inkdit_v2.py — Train Route 2 v2 (IN PROGRESS, not wired into inference): Flow-Matching Cross-Attention DiT on Pure English+Math.
 
 Reuses the proven InkVAE 4x latents (`models/inkdit/latents.npz`), filters to pure English+Math
 (zero CJK), tokenizes LaTeX commands atomically, and trains CrossAttnFlowDiT with periodic
@@ -26,8 +26,8 @@ sys.path.insert(0, str(DIFFINK))
 from model.vae import VAE  # noqa: E402
 from model.gmm import get_mixture_coef_max  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
-from notability_ai.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
-from notability_ai.inkdit_v2 import CrossAttnFlowDiT  # noqa: E402
+from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
+from notability_ai.route2.flow_dit_v2 import CrossAttnFlowDiT  # noqa: E402
 from train_inkvae import pick_device, load_corpus  # noqa: E402
 
 

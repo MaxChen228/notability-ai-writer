@@ -21,10 +21,23 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from .paths import (CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS,
                     notability_bin)
+
+
+class CliError(Exception):
+    """A failed command. `payload` (if set) is emitted as the JSON line on stdout, else `str(e)` goes to stderr."""
+
+    def __init__(self, msg: str, payload: Optional[dict] = None):
+        super().__init__(msg)
+        self.payload = payload
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # raise instead of exiting, so run() is safe to call in-process
+        raise CliError(message)
 
 
 def _emit(obj: Any) -> None:
@@ -34,14 +47,14 @@ def _emit(obj: Any) -> None:
 def _nb() -> str:
     exe = notability_bin()
     if exe is None:
-        sys.exit("notability CLI not found (expected ~/.cargo/bin/notability)")
+        raise CliError("notability CLI not found (expected ~/.cargo/bin/notability)")
     return exe
 
 
 def _nb_json(*args: str) -> Any:
     r = subprocess.run([_nb(), *args, "--format", "json"], capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f"notability {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:400]}")
+        raise CliError(f"notability {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:400]}")
     return json.loads(r.stdout)
 
 
@@ -56,7 +69,7 @@ def _walk(o: Any):
 
 
 # ---------------------------------------------------------------- inspect
-def cmd_inspect(a) -> None:
+def cmd_inspect(a) -> dict:
     import fitz
 
     from .pdf_layout import detect_pdf_writable_regions
@@ -81,8 +94,7 @@ def cmd_inspect(a) -> None:
             res["hint"] = "no worksheet PDF: problems are in assets/ink_pdf; use plan.compose with asset images"
             pdf = Path(res["ink_pdf"]) if res["ink_pdf"] else None
     if pdf is None:
-        _emit(res)
-        return
+        return res
     res["pdf"] = str(pdf)
     doc = fitz.open(str(pdf))
     pngs = []
@@ -100,21 +112,20 @@ def cmd_inspect(a) -> None:
         for k, b in (pg.get("inline_blanks") or {}).items():
             zones.append({"page": pg["page"], "field": k, "rect": [round(b["x0"]), round(b["y0"]), round(b["x1"]), round(b["y1"])]})
     res["zones"] = zones
-    _emit(res)
+    return res
 
 
 # ---------------------------------------------------------------- build / try
-def cmd_build(a) -> None:
+def cmd_build(a) -> dict:
     from .flow import build
 
     try:
-        _emit(build(a.plan, out=a.out, previews=not a.no_preview))
+        return build(a.plan, out=a.out, previews=not a.no_preview)
     except ValueError as e:
-        _emit({"error": str(e)})
-        sys.exit(1)
+        raise CliError(str(e), payload={"error": str(e)})
 
 
-def cmd_try(a) -> None:
+def cmd_try(a) -> dict:
     from .flow import build
 
     d = OUTPUTS / "_try"
@@ -126,9 +137,8 @@ def cmd_try(a) -> None:
     try:
         r = build(str(d / "try.json"))
     except ValueError as e:
-        _emit({"error": str(e)})
-        sys.exit(1)
-    _emit({"png": str(d / "try" / "p1.png"), "pages": r["pages"], "warn": r["warn"]})
+        raise CliError(str(e), payload={"error": str(e)})
+    return {"png": str(d / "try" / "p1.png"), "pages": r["pages"], "warn": r["warn"]}
 
 
 # ---------------------------------------------------------------- publish
@@ -137,7 +147,7 @@ def _folder_notes(folder: str) -> List[dict]:
     return [{"id": d["id"], "title": d["title"]} for d in _walk(data) if "id" in d and "title" in d]
 
 
-def cmd_publish(a) -> None:
+def cmd_publish(a) -> dict:
     target = Path(a.target).expanduser().resolve()
     if target.suffix == ".json":
         plan = json.loads(target.read_text(encoding="utf-8"))
@@ -147,32 +157,31 @@ def cmd_publish(a) -> None:
     else:
         ntb, title, folder = target, a.title, a.folder or DEFAULT_FOLDER
         if not title:
-            sys.exit("--title is required when publishing a .ntb directly")
+            raise CliError("--title is required when publishing a .ntb directly")
     if not ntb.exists():
-        sys.exit(f"{ntb} not found; run `nbw build` first")
+        raise CliError(f"{ntb} not found; run `nbw build` first")
     old = [n["id"] for n in _folder_notes(folder) if n["title"] == title]
     if a.dry:  # what a real publish would do, without doing it
-        _emit({"title": title, "folder": folder, "ntb": str(ntb), "would_trash": [] if a.keep_old else old})
-        return
+        return {"title": title, "folder": folder, "ntb": str(ntb), "would_trash": [] if a.keep_old else old}
     info = _nb_json("files", "import", "ntb", str(ntb), "--title", title, "--folder", folder)
     new_id = next((d["id"] for d in _walk(info) if "id" in d), None)
     if not new_id:
-        sys.exit(f"import returned no note id: {json.dumps(info)[:300]}")
+        raise CliError(f"import returned no note id: {json.dumps(info)[:300]}")
     trashed = []
     if not a.keep_old:
         for oid in old:
             if oid != new_id:
                 _nb_json("notes", "delete", oid, "--yes")
                 trashed.append(oid)
-    _emit({"id": new_id, "title": title, "folder": folder, "trashed": trashed})
+    return {"id": new_id, "title": title, "folder": folder, "trashed": trashed}
 
 
 # ---------------------------------------------------------------- misc
-def cmd_glyphs(a) -> None:
+def cmd_glyphs(a) -> dict:
     card = json.loads(CARD.read_text(encoding="utf-8"))["symbols"]
     singles = sorted(k for k in card if len(k) == 1)
-    _emit({"symbols": len(card), "chars": "".join(singles), "ligatures": sorted(k for k in card if len(k) > 1),
-           "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)"})
+    return {"symbols": len(card), "chars": "".join(singles), "ligatures": sorted(k for k in card if len(k) > 1),
+            "not_writable": "CJK text, '#', and any char not listed (drawn as a placeholder dash; reported in warn.missing)"}
 
 
 def _run_job(args: List[str]) -> tuple:
@@ -180,7 +189,7 @@ def _run_job(args: List[str]) -> tuple:
     return r, [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()]
 
 
-def cmd_verify(a) -> None:
+def cmd_verify(a) -> dict:
     res = {}
     tests = {"tests": "tests/test_pipeline.py", "agent": "tests/test_agent.py", "layout_apply": "tests/test_layout_apply.py",
              "studio": "tests/test_studio.py", "golden": "tests/test_golden.py"}
@@ -193,29 +202,30 @@ def cmd_verify(a) -> None:
         key = next((ln for pat in ("SCOREBOARD", "PASSED", "DONE") for ln in lines if pat in ln), lines[-1] if lines else "")
         ok = r.returncode == 0 and ("SCOREBOARD" not in key or ("FALLBACK=0" in key and "ERROR=0" in key))
         res[k] = {"ok": ok, "summary": key.strip()[:120]}
-    _emit(res)
-    sys.exit(0 if all(v["ok"] for v in res.values()) else 1)
+    if not all(v["ok"] for v in res.values()):
+        raise CliError("verify failed", payload=res)
+    return res
 
 
-def cmd_score(a) -> None:
+def cmd_score(a) -> dict:
     try:
         import torch  # noqa: F401
     except ImportError:
-        sys.exit("torch missing: run `uv sync --extra ml` in the project")
+        raise CliError("torch missing: run `uv sync --extra ml` in the project")
     from .naturalness import score
 
-    _emit(score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats))  # seed: engine rng + split; real subset is fixed
+    return score(limit=a.limit, epochs=a.epochs, seed=a.seed, repeats=a.repeats)  # seed: engine rng + split; real subset is fixed
 
 
-def cmd_fit_layout(a) -> None:
+def cmd_fit_layout(a) -> dict:
     from .layout_fit import qa_sheet, requalify, run
 
     res = requalify() if a.requalify else run(limit=a.limit, workers=a.workers)
     res["qa"] = str(qa_sheet())
-    _emit(res)
+    return res
 
 
-def cmd_layout_stats(a) -> None:
+def cmd_layout_stats(a) -> dict:
     from .layout_stats import build_all
 
     res = build_all()
@@ -223,10 +233,10 @@ def cmd_layout_stats(a) -> None:
         res["engine_vs_user"] = {q: v[:5] for q, v in res["engine_vs_user"].items()}
         res["heldout"] = {q: {k: v for k, v in d.items() if k != "levels"} for q, d in res["heldout"].items()}
         res["note"] = "heldout bias_*/mae = [engine, bank(engine+residual)(, coverage)]; lengths in line x-heights"
-    _emit(res)
+    return res
 
 
-def cmd_card_sync(a) -> None:
+def cmd_card_sync(a) -> dict:
     """Pull a filled template note (default: the master template) and ingest it into the glyph card.
     Non-dry runs back the card up first (data/penmark_card/backups/)."""
     import time
@@ -254,29 +264,29 @@ def cmd_card_sync(a) -> None:
                         "--id-prefix", "tpl" if not a.note else "prac_" + "".join(c if c.isalnum() else "_" for c in a.note)],
                        cwd=ROOT, capture_output=True, text=True)
     tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-3:]
-    _emit({"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet), "backup": str(backup) if backup else None,
-           "log": tail})
+    out = {"ok": r.returncode == 0, "ntb": str(ntb), "card": str(card), "sheet": str(sheet),
+           "backup": str(backup) if backup else None, "log": tail}
     if r.returncode != 0:
-        sys.exit(1)
+        raise CliError("card-sync failed", payload=out)
+    return out
 
 
-def cmd_audit(a) -> None:
+def cmd_audit(a) -> dict:
     from .adapt import audit
 
-    _emit(audit(top=a.top))
+    return audit(top=a.top)
 
 
-def cmd_practice(a) -> None:
+def cmd_practice(a) -> dict:
     from .adapt import make_practice_sheet
 
     try:
-        _emit(make_practice_sheet(a.symbols, a.name))
+        return make_practice_sheet(a.symbols, a.name)
     except ValueError as e:
-        _emit({"error": str(e)})
-        sys.exit(1)
+        raise CliError(str(e), payload={"error": str(e)})
 
 
-def cmd_adapt(a) -> None:
+def cmd_adapt(a) -> dict:
     """Re-learn layout habits from all past notes, then audit the card: fit-layout -> layout-stats -> audit."""
     from .adapt import audit, profile
     from .layout_fit import run
@@ -284,13 +294,13 @@ def cmd_adapt(a) -> None:
 
     fit = run(workers=a.workers)
     stats = build_all()
-    _emit({"fit": {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units_ok", "symbols_covered")},
-           "bank": stats["bank"], "chart": stats["chart"],
-           "heldout": {q: {k: v for k, v in d.items() if k.startswith("bias")} for q, d in stats["heldout"].items()},
-           "audit": audit(), "profile": profile()})
+    return {"fit": {k: fit.get(k) for k in ("lines", "fitted", "lines_ok", "units_ok", "symbols_covered")},
+            "bank": stats["bank"], "chart": stats["chart"],
+            "heldout": {q: {k: v for k, v in d.items() if k.startswith("bias")} for q, d in stats["heldout"].items()},
+            "audit": audit(), "profile": profile()}
 
 
-def cmd_agent(a) -> None:
+def cmd_agent(a) -> dict:
     from .agent.handwriting import make_agent
     from .agent.llm import make_model
 
@@ -311,7 +321,7 @@ def cmd_agent(a) -> None:
     model = make_model("openai", a.model, api=a.api, effort=a.effort)
     agent = make_agent(model, session=a.session, confirm=confirm, on_event=None if a.quiet else show, max_steps=a.max_steps)
     res = agent.run(a.task)
-    _emit({**res.summary(), "model": model.name, "trace": str(agent.trace.path)})
+    return {**res.summary(), "model": model.name, "trace": str(agent.trace.path)}
 
 
 def cmd_studio(a) -> None:
@@ -333,23 +343,22 @@ def cmd_studio(a) -> None:
         pass
 
 
-def cmd_agent_eval(a) -> None:
-    from .agent.evaluate import load_tasks, run
+def cmd_agent_eval(a) -> dict:
+    from .agent.evaluate import load_tasks, run as run_evals
     from .agent.llm import make_model
 
     tasks = load_tasks(only=a.only)
     if a.regrade:
         from .agent.evaluate import regrade
 
-        _emit(regrade(Path(a.regrade), load_tasks()))
-        return
+        return regrade(Path(a.regrade), load_tasks())
     log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr))
-    _emit(run(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k,
-              max_steps=a.max_steps, log=log))
+    return run_evals(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k,
+                     max_steps=a.max_steps, log=log)
 
 
-def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(prog="nbw", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def _parser() -> argparse.ArgumentParser:
+    ap = _Parser(prog="nbw", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("inspect", help="PDF or Notability note -> page PNGs + writable zones")
     s.add_argument("src")
@@ -435,8 +444,26 @@ def main(argv=None) -> None:
     s.add_argument("--max-steps", type=int, default=30)
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_agent_eval)
-    a = ap.parse_args(argv)
-    a.fn(a)
+    return ap
+
+
+def run(argv: List[str]) -> dict:
+    """Parse nbw arguments and run the command in-process; returns its result. Failures raise CliError."""
+    a = _parser().parse_args(argv)
+    return a.fn(a)
+
+
+def main(argv=None) -> None:
+    try:
+        res = run(sys.argv[1:] if argv is None else list(argv))
+    except CliError as e:
+        if e.payload is not None:
+            _emit(e.payload)
+        else:
+            print(str(e), file=sys.stderr)
+        sys.exit(1)
+    if res is not None:
+        _emit(res)
 
 
 if __name__ == "__main__":

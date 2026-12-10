@@ -11,6 +11,7 @@ Designed for Benchmark #2 (transcribing entire STEM papers into authentic person
   - Automatic line wrapping & multi-page pagination with headings, paragraphs, theorem/proof blocks,
     and display `$$...$$` equations.
 """
+import logging
 import math
 import random
 import re
@@ -114,6 +115,8 @@ def _token_gap(toks: List[_Tok], ti: int, word_gap: float) -> float:
         return 1.35
     return word_gap * (1.12 if (kind == "math" or toks[ti - 1][0] == "math") else 1.0)
 
+
+log = logging.getLogger(__name__)
 
 class ProseHandwritingEngine:
     def __init__(self, bank, rng: random.Random, page_idx: int = 0, base_fs: float = 11.5):
@@ -269,6 +272,7 @@ class ProseHandwritingEngine:
             self.tex.base_fs = fs
             return self.tex.render_latex_fragment(val, fs)
         except Exception:
+            log.warning("math fragment fell back to plain letters: %r", val, exc_info=True)
             return self.render_word(val, fs)
 
     def _render_tokens(self, tokens: List[Tuple[str, str, bool]], fs: float) -> List[_Tok]:

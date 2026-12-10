@@ -17,7 +17,7 @@ import numpy as np
 
 from .ntb_codec import read_ntb
 from .renderer import render_strokes_crop, stroke_bbox
-from .route2_trajectories import strokes_to_6d_sequence
+from .route2.trajectories import strokes_to_6d_sequence
 
 
 def is_clean_pen_stroke(st: Dict[str, Any]) -> bool:

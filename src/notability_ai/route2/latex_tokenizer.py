@@ -1,5 +1,5 @@
 """
-latex_tokenizer.py — Semantic LaTeX + ASCII tokenizer for pure English/Math handwriting.
+latex_tokenizer.py — Semantic LaTeX + ASCII tokenizer (CURRENT text frontend for flow_dit_v2 and mono_ink).
 
 Treats LaTeX commands (`\\frac`, `\\int`, `\\infty`, `\\lim`, `\\to`, `\\alpha`, ...) as single
 atomic tokens instead of splitting them into ASCII letters, strips purely visual spacing macros

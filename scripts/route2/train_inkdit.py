@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-train_inkdit.py — Stage B of Route 2 (DiffInk recipe): latent diffusion transformer (InkDiT).
+train_inkdit.py — Stage B of Route 2 v1 DiffInk recipe (CURRENT): latent diffusion transformer (InkDiT).
 
   1. Encode every labeled line with the frozen InkVAE (posterior mean) -> cached latents.
   2. Train a (shrunk) F5-TTS-style DiT with x0-prediction + prefix infilling:
@@ -28,7 +28,7 @@ from model.vae import VAE  # noqa: E402
 from model.dit import DiT  # noqa: E402
 from model.diffusion import Diffusion  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
-from notability_ai.route2_model import CharVocab  # noqa: E402
+from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
 from train_inkvae import pick_device, load_corpus, COMP  # noqa: E402
 
 

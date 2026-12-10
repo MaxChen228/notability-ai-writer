@@ -119,7 +119,7 @@ def make_practice_sheet(symbols: List[str], name: str, copies: int = FULL_ROW) -
     d = PRACTICE / name
     d.mkdir(parents=True, exist_ok=True)
     # The master template's cell geometry and spec format (the ingester reads it); loaded by path, no sys.path edits.
-    spec_mod = importlib.util.spec_from_file_location("make_template_ntb", SCRIPTS / "make_template_ntb.py")
+    spec_mod = importlib.util.spec_from_file_location("make_template_ntb", SCRIPTS / "templates" / "make_template_ntb.py")
     mt = importlib.util.module_from_spec(spec_mod)
     spec_mod.loader.exec_module(mt)
 

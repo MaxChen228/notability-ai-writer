@@ -1,8 +1,10 @@
 """
-route2_model.py — Route 2 main generative model: text-conditioned, style-conditioned
-autoregressive online-trajectory Transformer.
+ar_transformer.py — Route 2 autoregressive InkTransformer (EXPERIMENTAL, never trained: no models/route2).
+Exports CharVocab, which is also the vocab of the current v1 DiffInk pipeline (generate_route2 uses it).
 
-Per-step target (matches route2_trajectories 6D): [dx, dy, w, p_down(cont), p_up(lift), p_eos]
+Text-conditioned, style-conditioned autoregressive online-trajectory Transformer.
+
+Per-step target (matches route2/trajectories 6D): [dx, dy, w, p_down(cont), p_up(lift), p_eos]
   - (dx, dy): mixture of K diagonal Gaussians in signed-log space (invertible, tames pen-lift jumps)
   - w       : Gaussian (pressure / width ratio), trained with Huber on mean
   - pen     : 3-way categorical (0 = keep drawing, 1 = lift after this point, 2 = end of line)

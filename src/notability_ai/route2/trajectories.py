@@ -1,5 +1,5 @@
 """
-route2_trajectories.py — Route 2 Formal Online Generative AI Trajectory Codec.
+trajectories.py — Route 2 trajectory codec (CURRENT; shared by Route 1 layout/naturalness/strokes).
 
 Provides lossless conversion between Notability Type 15 cubic Bezier strokes and
 normalized ML training tensors:
@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 from scipy.signal import savgol_filter
 
-from .ntb_codec import fit_schneider_bezier
+from ..ntb_codec import fit_schneider_bezier
 
 
 def sample_bezier_stroke_dense(st: Dict[str, Any], step_pt: float = 1.5) -> np.ndarray:

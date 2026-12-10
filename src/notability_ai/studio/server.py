@@ -1,6 +1,7 @@
 """Local web server for the studio (stdlib only; binds 127.0.0.1).
 
   GET  /                 the page            GET  /events     server-sent events (state, chat, block, ...)
+  GET  /static/app.{css,js}  page assets
   GET  /bg/<page>.png    page background     GET  /export     download the paper as .ntb
   POST /chat {text}      start a user turn   POST /stop       stop the running turn
   POST /confirm {id,ok}  answer a publish confirmation
@@ -18,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .session import Studio, safe_name
 
 STATIC = Path(__file__).parent / "static"
+STATIC_TYPES = {"app.css": "text/css; charset=utf-8", "app.js": "application/javascript; charset=utf-8"}
 MAX_UPLOAD = 64 * 1024 * 1024
 
 
@@ -51,6 +53,11 @@ def make_handler(studio: Studio):
             u = urlparse(self.path)
             if u.path == "/":
                 return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if u.path.startswith("/static/"):
+                name = u.path[len("/static/"):]
+                if name not in STATIC_TYPES:
+                    return self._send(404, b"")
+                return self._send(200, (STATIC / name).read_bytes(), STATIC_TYPES[name])
             if u.path == "/events":
                 return self._events()
             if u.path.startswith("/bg/"):

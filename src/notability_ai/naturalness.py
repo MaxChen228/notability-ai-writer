@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import logging
 import random
 import re
 import time
@@ -29,7 +30,7 @@ from scipy.stats import rankdata
 
 from .paths import CARD, OUTPUTS, ROUTE2_SEQ
 from .route1_bank import LosslessPersonalBank
-from .route2_trajectories import sample_bezier_stroke_dense
+from .route2.trajectories import sample_bezier_stroke_dense
 from .strokes import stroke_as_segs
 from .tex_box_engine import layout_latex_line_texbox
 CACHE = OUTPUTS / "_naturalness"
@@ -163,6 +164,9 @@ def real_lines(limit: int = 4000) -> List[dict]:
     return out
 
 
+log = logging.getLogger(__name__)
+
+
 def synth_lines(real: List[dict], seed: int = 0, fontsize: float = 13.0) -> List[Tuple[Optional[dict], str]]:
     """Engine rendering of each real line's label -> ({img, aspect} | None, reason)."""
     bank = LosslessPersonalBank(str(CARD), seed=seed)
@@ -174,6 +178,7 @@ def synth_lines(real: List[dict], seed: int = 0, fontsize: float = 13.0) -> List
             sts, _, _ = layout_latex_line_texbox(engine_latex(r["label"], r["kind"]), 0.0, 0.0, bank, rng,
                                                  fontsize=fontsize, max_width=1e9)
         except Exception:
+            log.warning("render failed for label=%r", r.get("label"), exc_info=True)
             out.append((None, "render_error"))
             continue
         if sum(bank.missing.values()) > before:

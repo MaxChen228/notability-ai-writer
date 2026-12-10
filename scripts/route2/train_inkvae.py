@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-train_inkvae.py — Stage A of Route 2 (DiffInk recipe): train InkVAE on the user's own ink.
+train_inkvae.py — Stage A of Route 2 v1 DiffInk recipe (CURRENT): train InkVAE on the user's own ink.
 
 InkVAE = conv encoder -> latent z (4x compressed) -> conv+Transformer decoder with GMM/pen head,
 regularised by (i) CTC OCR loss on z (keeps glyph/content info in the latent)
@@ -27,7 +27,7 @@ from model.vae import VAE  # noqa: E402
 from model.gmm import get_mixture_coef_max, get_loss  # noqa: E402
 from utils.mask import downsample_mask  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
-from notability_ai.route2_model import CharVocab  # noqa: E402
+from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
 
 STRIDES = (2, 2, 1)  # total compression 4x (8x makes CTC infeasible for dense LaTeX lines)
 COMP = int(np.prod(STRIDES))

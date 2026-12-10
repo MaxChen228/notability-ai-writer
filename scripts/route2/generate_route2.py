@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-generate_route2.py — Route 2 inference: text (+ a style-reference line) -> editable Notability strokes.
+generate_route2.py — Route 2 CURRENT inference (v1 DiffInk: models/inkvae + models/inkdit): text (+ a style-reference
+line) -> editable Notability strokes.
 
   1. Style prompt  = latent of a real line of yours (same note/session preferred); content = ref_text + target_text
   2. InkDiT DDIM sampling in latent space with prefix infilling + classifier-free guidance
   3. InkVAE decode -> GMM sampling -> 5D trajectory
-  4. Pressure from pen speed -> 6D -> Savitzky-Golay + Schneider cubic Bezier (route2_trajectories) -> Type 15 strokes
+  4. Pressure from pen speed -> 6D -> Savitzky-Golay + Schneider cubic Bezier (route2/trajectories) -> Type 15 strokes
 """
 import os
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -17,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from notability_ai.paths import DIFFINK, MODELS, OUTPUTS
+from notability_ai.paths import DATA, DIFFINK, MODELS, OUTPUTS
 sys.path.insert(0, str(DIFFINK))
 
 from model.vae import VAE  # noqa: E402
@@ -25,8 +26,8 @@ from model.dit import DiT  # noqa: E402
 from model.diffusion import Diffusion  # noqa: E402
 from model.gmm import get_mixture_coef_max  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
-from notability_ai.route2_model import CharVocab  # noqa: E402
-from notability_ai.route2_trajectories import sequence_6d_to_notability_strokes  # noqa: E402
+from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
+from notability_ai.route2.trajectories import sequence_6d_to_notability_strokes  # noqa: E402
 from train_inkvae import pick_device  # noqa: E402
 
 
@@ -98,9 +99,15 @@ def seq5_to_seq6(seq5: np.ndarray) -> np.ndarray:
     return out
 
 
-def render_strokes_png(strokes, path, pad=12, scale=3.0):
-    xs = [p[0] for s in strokes for p in s["pts"]] if "pts" in strokes[0] else []
-    return None
+def load_rows(lat, max_len=1100, min_len=48):
+    """Labeled lines that have an InkVAE latent (the DiT's training set). Needs no trajectory npz."""
+    rows = {}
+    for line in open(DATA / "route2_seq" / "lines_labeled.jsonl", encoding="utf-8"):
+        if line.strip():
+            r = json.loads(line)
+            if r.get("label") and r.get("kind") != "junk" and r["id"] in lat and min_len <= r["seq_len"] <= max_len:
+                rows[r["id"]] = r
+    return list(rows.values())
 
 
 def main():
@@ -118,9 +125,7 @@ def main():
 
     g = InkGenerator(a.vae, a.dit)
     lat = dict(np.load(Path(a.dit) / "latents.npz"))
-    from train_inkvae import load_corpus
-    rows, _ = load_corpus(1100, 48)
-    rows = [r for r in rows if r["id"] in lat]
+    rows = load_rows(lat)
     ref = next((r for r in rows if r["id"] == a.ref_id), None) or rows[len(rows) // 2]
     fpc = g.frames_per_char(lat, rows)
     s5 = g.generate(lat[ref["id"]], ref["label"], a.text, fpc, steps=a.steps, cfg=a.cfg, temp=a.temp, seed=a.seed)

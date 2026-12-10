@@ -184,8 +184,8 @@ def build_template(out_pdf: Path, out_ntb: Path, out_spec: Path, copies: int = 1
     out_spec.parent.mkdir(parents=True, exist_ok=True)
     try:
         doc.subset_fonts()
-    except Exception:
-        pass
+    except RuntimeError as e:
+        print(f"subset_fonts skipped: {e}")
     doc.save(str(out_pdf), deflate=True, garbage=4)
     doc.close()
 

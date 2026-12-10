@@ -1,5 +1,5 @@
 """
-mono_ink.py — First-Principles Architecture B: Monotonic Window-Attention 6D Handwriting MDN.
+mono_ink.py — Route 2 Architecture B (EXPERIMENTAL pretraining, not wired into inference): Monotonic Window-Attention 6D MDN.
 
 Combines Graves's strictly monotonic Gaussian window attention (guaranteed diagonal text-to-ink
 alignment even on small ~6.5k-line personal datasets!) with:

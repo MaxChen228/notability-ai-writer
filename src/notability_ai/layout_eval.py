@@ -11,6 +11,7 @@ spread ratio IQR(engine) / IQR(user) (does the engine vary as much as the user?)
 from __future__ import annotations
 
 import json
+import logging
 import random
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,6 +27,7 @@ from .paths import OUTPUTS
 from .strokes import stroke_pts
 from .tex_box_engine import layout_latex_line_texbox
 
+log = logging.getLogger(__name__)
 OUT = OUTPUTS / "layout_qa"
 
 
@@ -36,6 +38,7 @@ def _render(row: dict, layout) -> Optional[List[dict]]:
         sts, _, _ = layout_latex_line_texbox(N.engine_latex(row["label"], row["kind"]), 0.0, 0.0, bank,
                                              random.Random(row["id"]), fontsize=13.0, max_width=1e9, layout=layout)
     except Exception:
+        log.warning("render failed for id=%s", row["id"], exc_info=True)
         return None
     return sts
 

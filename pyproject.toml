@@ -19,6 +19,10 @@ dependencies = [
 [project.optional-dependencies]
 ml = [
     "torch>=2.15.0",
+    "x-transformers>=1.42",  # third_party/DiffInk model code (Route 2 v1 InkVAE/InkDiT)
+    "einops",
+    "pyyaml",
+    "tqdm",
 ]
 
 [tool.setuptools.packages.find]

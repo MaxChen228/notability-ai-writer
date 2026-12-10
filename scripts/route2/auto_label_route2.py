@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-auto_label_route2.py — Tiled Vertical-Stack Gemini Flash Vision Auto-Labeler for Route 2 6D Lines!
+auto_label_route2.py — CURRENT Route 2 labeler: tiled vertical-stack Gemini Flash vision auto-labeler for 6D lines.
 
 Renders clean white-background line images directly from data/route2_seq/trajectories_6d.npz in memory
 (zero disk bloat), stacks 6 lines vertically with [0]..[5] badges into 1 image, and calls Gemini Flash
@@ -73,7 +73,6 @@ def render_6d_line_image(seq_6d: np.ndarray, scale_y: float, target_w: int = 760
 
     ox = pad
     oy = (H - bh * sc) * 0.5
-    pen_down = True
     for i in range(len(seq_6d) - 1):
         if seq_6d[i, 4] > 0.5 or seq_6d[i, 5] > 0.5:
             continue  # pen-up jump

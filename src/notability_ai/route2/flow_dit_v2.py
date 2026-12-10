@@ -1,5 +1,6 @@
 """
-inkdit_v2.py — Route 2 v2: Flow-Matching Cross-Attention DiT for English + Math Handwriting.
+flow_dit_v2.py — Route 2 v2 (IN PROGRESS, not wired into inference): Flow-Matching Cross-Attention DiT
+for English + Math handwriting; successor to the v1 DiffInk InkDiT (third_party/DiffInk).
 
 Key upgrades over DiffInk v1:
   1. Explicit Cross-Attention to LaTeX/English text encoder in EVERY DiT block (10x faster text-ink alignment).

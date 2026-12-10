@@ -193,3 +193,21 @@ def test_handwriting_tools_offline(tmp_path):
     assert not r.ok and "changed after the last build" in r.data
     assert not reg.call("save_plan", json.dumps({"name": "../x", "plan": plan})).ok
     assert not reg.call("build", '{"name": "missing"}').ok
+
+
+def test_nbw_tools_run_in_process(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    from notability_ai.agent.handwriting import NbwError, nbw
+    from notability_ai.cli import run
+
+    def no_spawn(*a, **k):
+        raise AssertionError("agent tool spawned a subprocess")
+
+    monkeypatch.setattr(subprocess, "run", no_spawn)
+    assert nbw("glyphs")["symbols"] > 0
+    assert run(["glyphs"])["symbols"] == nbw("glyphs")["symbols"]
+    with pytest.raises(NbwError, match="--title is required"):
+        nbw("publish", "/nonexistent/x.ntb")

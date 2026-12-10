@@ -32,7 +32,7 @@ from scipy.spatial import cKDTree
 from . import naturalness as N
 from .paths import CARD, LAYOUT_FIT, ROUTE2_SEQ
 from .route1_bank import LosslessPersonalBank
-from .route2_trajectories import sample_bezier_stroke_dense
+from .route2.trajectories import sample_bezier_stroke_dense
 from .strokes import stroke_as_segs
 from .tex_box_engine import layout_latex_line_texbox
 

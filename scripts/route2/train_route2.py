@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-train_route2.py — train the Route 2 InkTransformer on auto-labeled lines (resumable, MPS/CUDA/CPU).
+train_route2.py — train the Route 2 InkTransformer (EXPERIMENTAL, never run: no models/route2) on auto-labeled lines (resumable, MPS/CUDA/CPU).
 
 Reads data/route2_seq/lines_labeled.jsonl (+ trajectories_6d.npz), splits by NOTE (no style leakage),
 writes models/route2/{ckpt.pt,vocab.json,log.jsonl}. Re-run to resume from ckpt.pt.
@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from notability_ai.paths import DATA, MODELS
-from notability_ai.route2_model import (CharVocab, InkTransformer, LineDataset, collate, loss_fn)  # noqa: E402
+from notability_ai.route2.ar_transformer import (CharVocab, InkTransformer, LineDataset, collate, loss_fn)  # noqa: E402
 
 
 def pick_device():
