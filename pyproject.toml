@@ -28,6 +28,9 @@ ml = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+notability_ai = ["*.json"]
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
 

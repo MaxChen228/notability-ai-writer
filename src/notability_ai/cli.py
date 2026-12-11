@@ -6,6 +6,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw build plan.json                 -> .ntb + p<N>.png + sheet.png + warnings
   nbw publish plan.json               -> import into Notability folder, trash older same-title notes
   nbw score                           -> naturalness AUC (0.5 = indistinguishable from real)
+  nbw fidelity [--knobs J]            -> line-level fidelity gate: does the ink still read as the LaTeX? (vision + glyphs)
   nbw glyphs | nbw verify | nbw card-sync [--dry]
   nbw adapt | nbw audit | nbw practice <syms> --name N   -> learn layout habits, find weak glyphs, practice sheet
   nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI API)
@@ -233,6 +234,49 @@ def cmd_verify(a) -> dict:
     return res
 
 
+def _knobs_arg(arg: str | None):
+    """--knobs value (inline JSON object, or a path to a JSON file) on top of env NBW_KNOBS -> Knobs."""
+    from . import engine_knobs
+
+    if not arg:
+        return engine_knobs.current()
+    txt = arg
+    if not arg.lstrip().startswith("{"):
+        p = Path(arg).expanduser()
+        if not p.is_file():
+            raise CliError(f"--knobs is neither a JSON object nor an existing file: {arg!r}")
+        txt = p.read_text(encoding="utf-8")
+    try:
+        return engine_knobs.from_json(txt, base=engine_knobs.current())
+    except ValueError as e:
+        raise CliError(str(e)) from e
+
+
+def cmd_fidelity(a) -> dict:
+    try:
+        import torch  # noqa: F401
+    except ImportError as e:
+        raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
+    from . import engine_knobs
+    from .fidelity import run as fidelity_run
+
+    with engine_knobs.use(_knobs_arg(a.knobs)):
+        overrides = engine_knobs.overrides()
+    return fidelity_run(
+        overrides,
+        layout=a.layout,
+        n=a.n,
+        seed=a.seed,
+        seeds=a.seeds,
+        votes=a.votes,
+        vision=not a.no_vision,
+        model=a.model,
+        effort=a.effort,
+        batch=a.batch,
+        legib=not a.no_legib,
+    )
+
+
 def cmd_score(a) -> dict:
     try:
         import torch  # noqa: F401
@@ -241,10 +285,7 @@ def cmd_score(a) -> dict:
     from . import engine_knobs
     from .naturalness import score, score_v2
 
-    try:
-        knobs = engine_knobs.from_json(a.knobs, base=engine_knobs.current()) if a.knobs else engine_knobs.current()
-    except ValueError as e:
-        raise CliError(str(e)) from e
+    knobs = _knobs_arg(a.knobs)
     with engine_knobs.use(knobs):
         v2 = any(x is not None for x in (a.seeds, a.note_split, a.pairs_file, a.layout)) or a.diag_feats or a.no_label_fix or a.no_augment
         if not v2:  # legacy protocol; seed: engine rng + split; real subset is fixed
@@ -474,6 +515,19 @@ def _parser() -> argparse.ArgumentParser:
     v2.add_argument("--no-label-fix", action="store_true", help="raw OCR labels (old baseline)")
     v2.add_argument("--no-augment", action="store_true", help="no pen-width/blur training augmentation")
     s.set_defaults(fn=cmd_score)
+    s = sub.add_parser("fidelity", help="line-level fidelity gate: baseline vs --knobs on the fixed probe set (vision verdicts + glyph legibility)")
+    s.add_argument("--knobs", help="engine knobs (inline JSON object or JSON file path) on top of env NBW_KNOBS")
+    s.add_argument("--layout", type=float, metavar="VARIABILITY", help="render with the production layout bank")
+    s.add_argument("--n", type=int, help="first N probes only (stress lines first; default all)")
+    s.add_argument("--seed", type=int, default=0, help="first CRN seed (line key f'{seed}:{id}', as in nbw score)")
+    s.add_argument("--seeds", type=int, default=3, help="CRN seeds seed..seed+N-1 (3 = ship decision; 1 = quick look)")
+    s.add_argument("--votes", type=int, default=3, help="independent vision verdicts per line (majority)")
+    s.add_argument("--effort", default="low", choices=["none", "low", "medium", "high"], help="vision model reasoning effort")
+    s.add_argument("--model", help="vision model id (default: provider default / $NBW_LLM_MODEL)")
+    s.add_argument("--batch", type=int, default=8, help="lines per vision request")
+    s.add_argument("--no-vision", action="store_true", help="render + legibility + sheet only (no API calls)")
+    s.add_argument("--no-legib", action="store_true", help="skip the glyph classifier")
+    s.set_defaults(fn=cmd_fidelity)
     s = sub.add_parser("fit-layout", help="fit engine layout onto every real line -> data/layout_fit/fits.jsonl + qa.png")
     s.add_argument("--limit", type=int)
     s.add_argument("--workers", type=int, default=8)
