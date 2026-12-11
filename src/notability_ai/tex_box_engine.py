@@ -15,19 +15,24 @@ Guarantees by construction:
 import math
 import random
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from matplotlib._mathtext import (
+    Accent,
     AutoHeightChar,
     Char,
     Glue,
+    Hbox,
     HCentered,
     Hlist,
     Kern,
     Parser,
     Rule,
     StixFonts,
+    Vbox,
     Vlist,
 )
 from matplotlib.font_manager import FontProperties
@@ -330,6 +335,19 @@ def _is_accent_box(node) -> str | None:
     if len(chars) == 1 and chars[0] in ACCENT_NAMES:
         return _norm_char(chars[0])
     return None
+
+
+def _wild_free_vlist(node: Vlist) -> bool:
+    """A fraction ([above..., Rule, below...]) or an accent over a base: no wild glyphs inside (knob wild_ctx).
+    Spacing boxes (Kern, Glue, empty Hbox / Vbox) do not count."""
+    vis = [ch for ch in node.children if not isinstance(ch, (Kern, Glue)) and type(ch) not in (Hbox, Vbox)]
+    rules = [i for i, ch in enumerate(vis) if isinstance(ch, Rule)]
+    if len(rules) == 1 and 0 < rules[0] < len(vis) - 1:
+        return True
+    if len(vis) != 2 or rules:
+        return False
+    head = vis[0]  # \vec / \hat / ... or a stretched accent (\overrightarrow{OA})
+    return _is_accent_box(head) is not None or (isinstance(head, HCentered) and any(isinstance(c, Accent) for c in head.children))
 
 
 def _node_text(node) -> str:
@@ -973,6 +991,22 @@ class TeXBoxRenderer:
         self.ligatures = sorted([k for k in bank.bank.keys() if k in _math_lig_set], key=len, reverse=True)
         self.english_ligatures = sorted([k for k in bank.bank.keys() if len(k) >= 2 and k.isalpha() and k.islower()], key=len, reverse=True)
 
+    @contextmanager
+    def _no_wild(self, on: bool = True) -> Iterator[None]:
+        """While `on`, the bank draws no wild glyphs if knob wild_ctx="base" (scripts, fraction parts, accent bases)."""
+        if not on:
+            yield
+            return
+        self.bank.wild_block = getattr(self.bank, "wild_block", 0) + 1
+        try:
+            yield
+        finally:
+            self.bank.wild_block -= 1
+
+    def _small(self, fs: float) -> bool:
+        """Script font size (first-level scripts and mathtext fraction parts are 0.7 x the base size)."""
+        return fs < self.base_fs * 0.85
+
     def _render_symbol(self, sym: str, fs: float) -> Box:
         # Keep prime `'` crisp and legible, and REMOVE the 0.82 double-shrink on scripts!
         # matplotlib already scales 1st-level scripts to 0.70*base_fs and 2nd-level to 0.50*base_fs;
@@ -983,7 +1017,8 @@ class TeXBoxRenderer:
             eff_fs = max(fs, self.base_fs * 0.58)
         else:
             eff_fs = fs
-        sts, bb = self.placer(sym, 0.0, 0.0, eff_fs, max(eff_fs * 0.48, 4.0), eff_fs * 0.7, 0.0, 0.0)
+        with self._no_wild(self._small(fs)):
+            sts, bb = self.placer(sym, 0.0, 0.0, eff_fs, max(eff_fs * 0.48, 4.0), eff_fs * 0.7, 0.0, 0.0)
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.4, 0.0, sym=sym)
         # Shift horizontally so minx == 0.0 (pure relative local coordinates!)
@@ -993,11 +1028,12 @@ class TeXBoxRenderer:
 
     def _render_ligature(self, lig: str, fs: float) -> Box:
         eff_fs = max(fs, self.base_fs * 0.58) if fs < self.base_fs * 0.85 else fs
-        chosen = self.bank.pick_size_matched(lig, eff_fs * 0.65, eff_fs)
-        if chosen is None:
-            return self._render_symbol(lig[0], fs)
-        # Use bank's exact calibrated transform via placer!
-        sts, bb = self.placer(lig, 0.0, 0.0, eff_fs, eff_fs * 0.52 * len(lig), eff_fs * 0.7, 0.0, 0.0)
+        with self._no_wild(self._small(fs)):
+            chosen = self.bank.pick_size_matched(lig, eff_fs * 0.65, eff_fs)
+            if chosen is None:
+                return self._render_symbol(lig[0], fs)
+            # Use bank's exact calibrated transform via placer!
+            sts, bb = self.placer(lig, 0.0, 0.0, eff_fs, eff_fs * 0.52 * len(lig), eff_fs * 0.7, 0.0, 0.0)
         if not sts:
             return Box([], 0.0, -eff_fs * 0.5, eff_fs * 0.5 * len(lig), 0.0, sym=lig)
         dx = -bb[0]
@@ -1072,7 +1108,8 @@ class TeXBoxRenderer:
         )
 
     def _render_vlist(self, node: Vlist) -> Box | None:
-        meaningful = self._collect_vlist_items(node)
+        with self._no_wild(_wild_free_vlist(node)):
+            meaningful = self._collect_vlist_items(node)
         if not meaningful:
             return None
         fraction = self._try_fraction_layout(meaningful)
@@ -1786,8 +1823,9 @@ class TeXBoxRenderer:
     def _render_cfrac(self, num_tex: str, den_tex: str, fs: float) -> Box:
         """Render \\cfrac at display size (never shrinking 5-level continued fractions to dust!)."""
         sub_fs = max(fs * 0.90, 9.5)
-        num = self.render_latex_fragment(num_tex, sub_fs)
-        den = self.render_latex_fragment(den_tex, sub_fs)
+        with self._no_wild():
+            num = self.render_latex_fragment(num_tex, sub_fs)
+            den = self.render_latex_fragment(den_tex, sub_fs)
         if not num or not den:
             return num or den or Box([], 0, -fs, fs, 0)
         bar_y = -math_axis(fs)
@@ -1805,8 +1843,9 @@ class TeXBoxRenderer:
 
     def _render_binom(self, top_tex: str, bot_tex: str, fs: float) -> Box:
         sub_fs = fs * 0.86
-        tb = self.render_latex_fragment(top_tex, sub_fs)
-        bb = self.render_latex_fragment(bot_tex, sub_fs)
+        with self._no_wild():
+            tb = self.render_latex_fragment(top_tex, sub_fs)
+            bb = self.render_latex_fragment(bot_tex, sub_fs)
         if not tb or not bb:
             return tb or bb or Box([], 0, -fs, fs, 0)
         w = max(tb.w, bb.w, 8.0)

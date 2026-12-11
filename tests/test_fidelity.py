@@ -125,3 +125,26 @@ def test_knobs_arg_inline_or_file(tmp_path):
         _knobs_arg(str(tmp_path / "missing.json"))
     with pytest.raises(CliError):
         _knobs_arg('{"no_such_knob": 1}')
+
+
+def test_blind_plan_shuffles_all_rows_into_labelled_sheets():
+    plan = F.blind_plan(1160, 10)
+    assert len(plan) == 1160 and sorted(j for j, _ in plan) == list(range(1160))
+    ids = [r for _, r in plan]
+    assert len(set(ids)) == 1160 and ids[0] == "S001-01" and ids[9] == "S001-10" and ids[10] == "S002-01" and ids[-1] == "S116-10"
+    assert plan == F.blind_plan(1160, 10)  # fixed RNG
+    assert [j for j, _ in plan[:10]] != list(range(10))  # shuffled
+    assert [r for _, r in F.blind_plan(25, 10)][-1] == "S03-05"
+
+
+def test_blind_key_maps_rows_without_leaking_into_ids():
+    probes = F.load_probes(3)
+    rows = [{"config": c, "seed": s, "probe": p, "strokes": None if (c, s) == ("B", 1) else [{}], "reason": ""} for c in "AB" for s in (0, 1) for p in probes]
+    plan = F.blind_plan(len(rows), 5)
+    key = F.blind_key(rows, plan)
+    assert [k["row"] for k in key] == [r for _, r in plan]
+    assert {(k["config"], k["seed"], k["probe"]) for k in key} == {(r["config"], r["seed"], r["probe"]["id"]) for r in rows}
+    assert all(k["render_fail"] == ((k["config"], k["seed"]) == ("B", 1)) for k in key)
+    k0 = key[0]
+    assert set(k0) == {"row", "config", "seed", "probe", "latex", "kind", "stratum", "render_fail", "reason"}
+    assert all(k["config"] not in k["row"] for k in key)

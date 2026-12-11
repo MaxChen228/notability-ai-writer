@@ -362,6 +362,8 @@ class LosslessPersonalBank:
         self._wild_key: tuple | None = None
         # True while the tex engine writes a \text run (prose knobs text_wild / text_jit / text_deslant_deg)
         self.text_run: bool = False
+        # > 0 while the tex engine writes a script, fraction part or accent base (knob wild_ctx="base": no wild glyphs)
+        self.wild_block: int = 0
         # The card file this bank was loaded from (variant_filter is keyed by its content; None = no filtering)
         self._card_path: Path | None = None
         if labeled_bank_path and Path(labeled_bank_path).exists():
@@ -662,7 +664,8 @@ class LosslessPersonalBank:
         if kn.p_wild <= 0.0:
             return None
         pool = self._wild_pool(kn).get(key)
-        if not pool or self.rng.random() >= p_wild:
+        # the draw comes first so the random stream stays aligned across wild_ctx settings (paired comparisons)
+        if not pool or self.rng.random() >= p_wild or (self.wild_block and kn.wild_ctx == "base"):
             return None
         recent = self._recent_ids.get(key, [])
         chosen = self.rng.choice([v for v in pool if v["id"] not in recent] or pool)
@@ -1585,7 +1588,9 @@ class LosslessPersonalBank:
         x0, x1 = c.gx - 1.5, c.gx + max(6.5, c.fs * 0.52)
         kn = engine_knobs.current()
         if kn.hbar("rules"):
-            shaft = [(x, y, 0.85 * w) for x, y, w in hbar_bank.hand_rule(x0, ay, x1, ay, self.rng, amp=kn.hbar_amp)]
+            shaft = [
+                (x, y, 0.85 * w) for x, y, w in hbar_bank.hand_rule(x0, ay, x1, ay, self.rng, amp=kn.hbar_amp, max_dev=kn.vec_dev_pt or hbar_bank.MAX_DEV_PT)
+            ]
         else:
             shaft = [(x0, ay, 0.85), (0.5 * (x0 + x1), ay - 0.3, 0.95), (x1, ay, 0.90)]
         head = [(x1 - 2.2, ay - 1.7, 0.85), (x1, ay, 1.0), (x1 - 2.2, ay + 1.6, 0.85)]

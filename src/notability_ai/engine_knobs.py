@@ -64,6 +64,10 @@ class Knobs:
     wild_min: int = 20  # a symbol uses the wild bank only with at least this many accepted wild variants
     wild_top: int = 0  # > 0: only the wild_top symbols with the most wild variants (0 = every eligible symbol)
     wild_card: str = "wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
+    # where wild glyphs may be drawn: "all" | "base" = not in scripts or fraction numerators / denominators (any glyph
+    # at script font size, \cfrac / \binom parts) nor in accent bases (\vec B, \hat x): a fast in-line glyph shrunk
+    # or stacked there reads as another symbol / a script
+    wild_ctx: str = "all"
 
     # E2 hand-drawn horizontal bars (hbar_bank): "off" | "bank" (harvested real bar residuals)
     hbar_mode: str = "off"
@@ -71,6 +75,8 @@ class Knobs:
     hbar_amp: float = 1.0
     # where bank bars apply: "all" | "rules" (fraction bar, radical overbar, overline, arrow shafts) | "glyphs" (card = - + ...)
     hbar_scope: str = "all"
+    # > 0: bank-drawn \vec shafts stay within this many pt of their chord (a 2pt bow on a 7pt shaft reads as ~)
+    vec_dev_pt: float = 0.0
 
     # route1_bank._letter_scale (E5 vertical proportions): letter height ratio (to the x-height) =
     # (1 - letter_spring) * clip(card ratio, letter_clamp * ideal) + letter_spring * ideal, then the scale is kept
@@ -122,6 +128,10 @@ class Knobs:
     flicks_scale: float = 0.0
     hooks_size: float = 1.0
     text_flat_hooks: float = 1.0  # multiplier on both probabilities for flat strokes inside \text runs
+    # multiplier on both probabilities inside scripts and fraction numerators / denominators (a flick on a small
+    # fraction digit reads as a subscript: 2 -> 2_1); 0 = none there
+    hook_small: float = 1.0
+    hook_brackets: bool = True  # False: no hooks / flicks on ( ) [ ] { } (a curled ')' reads as J)
     # F1 math-rule fidelity (a hook must never turn a bar into an arrow, '<-' or '≈'):
     # hook_rules=False: no fitted hooks on synthetic rules (fraction / overline / radical bars, arrow shafts) nor
     # on \vec arrows; hook_flat=False: none on any flat stroke either (= - + bars, the bars of E F T L)
@@ -183,6 +193,10 @@ class Knobs:
                 raise ValueError(f"knob {name} must be in [0.3, 2.0], got {getattr(self, name)!r}")
         if self.frac_w_sd < 0.0 or self.frac_min_w < 0.0:
             raise ValueError("knobs frac_w_sd and frac_min_w must be >= 0")
+        if self.wild_ctx not in ("all", "base"):
+            raise ValueError(f"knob wild_ctx must be 'all' or 'base', got {self.wild_ctx!r}")
+        if self.vec_dev_pt < 0.0 or self.hook_small < 0.0:
+            raise ValueError("knobs vec_dev_pt and hook_small must be >= 0")
         if self.hbar_hooks not in ("stretch", "abs"):
             raise ValueError(f"knob hbar_hooks must be 'stretch' or 'abs', got {self.hbar_hooks!r}")
 

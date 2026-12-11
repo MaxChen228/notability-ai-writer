@@ -7,6 +7,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw publish plan.json               -> import into Notability folder, trash older same-title notes
   nbw score                           -> naturalness AUC (0.5 = indistinguishable from real)
   nbw fidelity [--knobs J]            -> line-level fidelity gate: does the ink still read as the LaTeX? (vision + glyphs)
+  nbw fidelity --export-blind DIR --configs NAME=J ...   -> shuffled blind sheets + key.json for human/agent readers
   nbw glyphs | nbw verify | nbw card-sync [--dry]
   nbw adapt | nbw audit | nbw practice <syms> --name N   -> learn layout habits, find weak glyphs, practice sheet
   nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI API)
@@ -258,8 +259,20 @@ def cmd_fidelity(a) -> dict:
     except ImportError as e:
         raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
     from . import engine_knobs
+    from .fidelity import export_blind
     from .fidelity import run as fidelity_run
 
+    if a.export_blind:
+        if not a.configs:
+            raise CliError("--export-blind needs --configs NAME=KNOBS ...")
+        configs: dict[str, dict] = {}
+        for spec in a.configs:
+            name, sep, val = spec.partition("=")
+            if not sep or not name or name in configs:
+                raise CliError(f"--configs entries are unique NAME=KNOBS (JSON object, file path or LEGACY), got {spec!r}")
+            val = json.dumps(engine_knobs.LEGACY) if val == "LEGACY" else val
+            configs[name] = engine_knobs.overrides(_knobs_arg(val) if val.strip() else engine_knobs.current())
+        return export_blind(configs, Path(a.export_blind).expanduser(), seeds=a.seeds, seed=a.seed, layout=a.layout, n=a.n, per_sheet=a.per_sheet)
     with engine_knobs.use(_knobs_arg(a.knobs)):
         overrides = engine_knobs.overrides()
     return fidelity_run(
@@ -527,6 +540,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--batch", type=int, default=8, help="lines per vision request")
     s.add_argument("--no-vision", action="store_true", help="render + legibility + sheet only (no API calls)")
     s.add_argument("--no-legib", action="store_true", help="skip the glyph classifier")
+    s.add_argument("--export-blind", metavar="DIR", help="no gate: write shuffled blind sheets (DIR/sheets) + DIR/key.json")
+    s.add_argument("--configs", nargs="+", metavar="NAME=KNOBS", help="--export-blind configs (knobs: JSON, file path or LEGACY)")
+    s.add_argument("--per-sheet", type=int, default=10, help="--export-blind rows per sheet")
     s.set_defaults(fn=cmd_fidelity)
     s = sub.add_parser("fit-layout", help="fit engine layout onto every real line -> data/layout_fit/fits.jsonl + qa.png")
     s.add_argument("--limit", type=int)

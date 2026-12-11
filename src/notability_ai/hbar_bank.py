@@ -193,9 +193,11 @@ def bar_points(
     return [(mx + p * ca - q * sa, my + p * sa + q * ca) for p, q in zip(a, b)]
 
 
-def hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0) -> list[tuple[float, float, float]]:
+def hand_rule(
+    x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0, max_dev: float = MAX_DEV_PT
+) -> list[tuple[float, float, float]]:
     """Drop-in for strokes.synthesize_hand_rule in bank mode: (x, y, pressure) points."""
-    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True, max_dev=MAX_DEV_PT, hook_scale=engine_knobs.current().hbar_rule_hooks)
+    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True, max_dev=max_dev, hook_scale=engine_knobs.current().hbar_rule_hooks)
     n = len(pts)
     return [(x, y, max(0.55, pressure_env(i / (n - 1)) + rng.uniform(-0.04, 0.04))) for i, (x, y) in enumerate(pts)]
 

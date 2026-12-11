@@ -15,6 +15,10 @@ stress lines; LaTeX only) under the baseline (shipped defaults) and under a conf
 misread_rate = lines the majority verdict rejects; defect_rate = lines with a layout/structure category (DEFECT_CATS:
 bar-as-arrow, split/merged words, script level, collision, structure); render failures count as both. Ship rule: see
 THRESHOLD (paired non-inferiority vs the baseline on the same keys, 3 seeds = 348 lines by default).
+
+Blind export (`--export-blind DIR --configs NAME=KNOBS ...`, export_blind): the same CRN renders for several configs,
+all (config, seed, probe) rows shuffled together with a fixed RNG onto sheets of row-id + ink only (no target, no
+config), plus DIR/key.json mapping each row id back; for readers (people, agents) when the vision API is unavailable.
 """
 
 from __future__ import annotations
@@ -721,3 +725,122 @@ def run(
         res["lines_file"] = str(lines_file)
     res["secs"] = round(time.time() - t0, 1)
     return res
+
+
+# ------------------------------------------------------------------ blind export (human / agent readers)
+BLIND_PX_PER_PT = 6.0  # sheet ink scale: x-height ~44px, a comma's tail and a 0/O aspect stay visible
+BLIND_MAX_W = 2000  # line images wider than this are scaled down to fit (long prose lines only)
+BLIND_LABEL_W = 190
+BLIND_SHUFFLE_SEED = 20261211
+
+
+def blind_plan(n_rows: int, per_sheet: int = 10, shuffle_seed: int = BLIND_SHUFFLE_SEED) -> list[tuple[int, str]]:
+    """Shuffle rows 0..n-1 with a fixed RNG and cut them into sheets -> [(row index, row id)] in sheet order.
+    Row ids are 'S<sheet>-<slot>' (1-based, zero-padded), e.g. S003-07."""
+    order = list(range(n_rows))
+    random.Random(shuffle_seed).shuffle(order)
+    n_sheets = max(1, math.ceil(n_rows / per_sheet))
+    w = max(2, len(str(n_sheets)))
+    return [(j, f"S{k // per_sheet + 1:0{w}d}-{k % per_sheet + 1:02d}") for k, j in enumerate(order)]
+
+
+def blind_key(rows: list[dict], plan: list[tuple[int, str]]) -> list[dict]:
+    """The answer key: one entry per sheet row, in sheet order. `rows` are {config, seed, probe, strokes, reason}."""
+    out = []
+    for j, rid in plan:
+        r = rows[j]
+        p = r["probe"]
+        out.append(
+            {
+                "row": rid,
+                "config": r["config"],
+                "seed": r["seed"],
+                "probe": p["id"],
+                "latex": p["latex"],
+                "kind": p["kind"],
+                "stratum": p["stratum"],
+                "render_fail": r["strokes"] is None,
+                "reason": r["reason"],
+            }
+        )
+    return out
+
+
+def _blind_row_image(sts: list[dict] | None) -> Image.Image:
+    if sts is None:
+        im = Image.new("L", (360, 90), 255)
+        ImageDraw.Draw(im).text((12, 26), "(blank)", fill=0, font=_font(30))
+        return im
+    im = line_image(stroke_polys(sts), px_per_pt=BLIND_PX_PER_PT)
+    if im.width > BLIND_MAX_W:
+        im = im.resize((BLIND_MAX_W, max(1, round(im.height * BLIND_MAX_W / im.width))), Image.LANCZOS)
+    return im
+
+
+def blind_sheet(rows: list[tuple[str, list[dict] | None]], path: Path) -> Path:
+    """One sheet: row id at left, the line ink (or '(blank)') at a fixed physical scale; no target, no config."""
+    font = _font(30)
+    cells = [(rid, _blind_row_image(sts)) for rid, sts in rows]
+    hs = [max(110, im.height + 24) for _, im in cells]
+    W_ = BLIND_LABEL_W + max(im.width for _, im in cells) + 30
+    sheet = Image.new("L", (W_, sum(hs) + 2), 255)
+    d = ImageDraw.Draw(sheet)
+    y = 0
+    for (rid, im), h in zip(cells, hs):
+        d.text((12, y + h // 2 - 18), rid, fill=0, font=font)
+        sheet.paste(im, (BLIND_LABEL_W, y + (h - im.height) // 2))
+        y += h
+        d.line([(0, y), (W_, y)], fill=170, width=2)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(path, optimize=True)
+    return path
+
+
+def export_blind(
+    configs: dict[str, dict],
+    out: Path,
+    seeds: int = 2,
+    seed: int = 0,
+    layout: float | None = None,
+    n: int | None = None,
+    per_sheet: int = 10,
+    shuffle_seed: int = BLIND_SHUFFLE_SEED,
+) -> dict:
+    """Render every (config, seed, probe) line with the gate's CRN keys, shuffle all rows together and write blind
+    sheets (out/sheets/S###.png) plus the answer key (out/key.json). `configs` maps a name to knob overrides of the
+    engine defaults ({} = shipped)."""
+    t0 = time.time()
+    logging.getLogger("notability_ai").setLevel(logging.ERROR)
+    probes = load_probes(n)
+    seed_list = list(range(seed, seed + seeds))
+    rows = []
+    for name, knobs in configs.items():
+        rows += [{**r, "config": name} for r in render_set(probes, knobs, seed_list, layout, images=False)]
+    plan = blind_plan(len(rows), per_sheet, shuffle_seed)
+    key = blind_key(rows, plan)
+    sheets = []
+    for k in range(0, len(plan), per_sheet):
+        chunk = plan[k : k + per_sheet]
+        sheet_id = chunk[0][1].split("-")[0]
+        sheets.append(str(blind_sheet([(rid, rows[j]["strokes"]) for j, rid in chunk], out / "sheets" / f"{sheet_id}.png")))
+    meta = {
+        "configs": {k: dict(v) for k, v in configs.items()},
+        "seeds": seed_list,
+        "probes": len(probes),
+        "layout": layout,
+        "per_sheet": per_sheet,
+        "shuffle_seed": shuffle_seed,
+        "px_per_pt": BLIND_PX_PER_PT,
+        "sheets": sheets,
+        "rows": key,
+    }
+    (out / "key.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {
+        "export": "blind",
+        "rows": len(key),
+        "sheets": len(sheets),
+        "render_fail": {c: sum(r["render_fail"] for r in key if r["config"] == c) for c in configs},
+        "key": str(out / "key.json"),
+        "sheet_dir": str(out / "sheets"),
+        "secs": round(time.time() - t0, 1),
+    }

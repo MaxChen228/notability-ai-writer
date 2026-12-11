@@ -120,3 +120,63 @@ def test_hook_rules_and_flat_modes():
         assert any(stroke_hooks.apply([bar], 13.0, random.Random(k))[0] is not bar for k in range(5))
     with engine_knobs.use({**big, "hook_flat": False}):
         assert all(stroke_hooks.apply([bar], 13.0, random.Random(k))[0] is bar for k in range(5))
+
+
+def test_safe_knobs_default_off_and_validated():
+    k = engine_knobs.DEFAULT
+    assert k.wild_ctx == "all" and k.vec_dev_pt == 0.0 and k.hook_small == 1.0 and k.hook_brackets
+    for bad in ('{"wild_ctx": "none"}', '{"vec_dev_pt": -1}', '{"hook_small": -0.5}'):
+        with pytest.raises(ValueError):
+            engine_knobs.from_json(bad)
+
+
+def test_vec_dev_pt_caps_bank_vec_shafts(monkeypatch):
+    wavy = {"len": 8.0, "tilt": 0.0, "uv": np.c_[np.linspace(0.0, 1.0, 12), 0.2 * np.sin(np.linspace(0.0, 2 * np.pi, 12))].tolist()}
+    monkeypatch.setattr(hbar_bank, "load", lambda *a: hbar_bank.Bank([wavy]))
+    bank = LosslessPersonalBank(None)
+    cell = SimpleNamespace(gx=0.0, g_base_y=0.0, fs=13.0, pen_width=lambda f: 0.6, stroke=lambda pts, w: {"pts": pts, "width": w})
+
+    def dev(knobs):
+        with engine_knobs.use({"hbar_mode": "bank", "hbar_amp": 1.5, **knobs}):
+            sts, _ = bank._draw_vec_arrow("⃗", cell)
+        y = np.asarray([p[1] for p in sts[0]["pts"]])
+        return float(np.abs(y - y[0]).max())
+
+    assert dev({}) > 1.0
+    assert dev({"vec_dev_pt": 0.4}) <= 0.4 + 0.05
+
+
+@pytest.mark.skipif(not HOOK_TABLE.exists(), reason="fitted hook table (gitignored data/) not present")
+def test_hook_small_and_brackets_drop_hooks_only_there():
+    curve = {"pts": [(float(np.sin(t) * 3.0), float(-6.0 + 12.0 * t / np.pi), 1.0) for t in np.linspace(0.0, np.pi, 24)], "width": 0.58}
+    big = {"hooks_scale": 50.0, "flicks_scale": 50.0}
+    paren = {**curve, "gid": 1, "sym": ")"}
+    small = {**curve, "gid": 2, "sym": "2", "lvl": "d"}
+    for s in (paren, small):
+        with engine_knobs.use(big):
+            assert any(stroke_hooks.apply([s], 13.0, random.Random(k))[0] is not s for k in range(8))
+    with engine_knobs.use({**big, "hook_brackets": False, "hook_small": 0.0}):
+        for s in (paren, small):
+            assert all(stroke_hooks.apply([s], 13.0, random.Random(k))[0] is s for k in range(8))
+        plain = {**curve, "gid": 3, "sym": "2"}
+        assert any(stroke_hooks.apply([plain], 13.0, random.Random(k))[0] is not plain for k in range(8))
+
+
+@pytest.mark.parametrize(
+    "latex,want",
+    [(r"\frac{1}{2}", True), (r"\vec{B}", True), (r"\hat{x}", True), (r"\overrightarrow{OA}", True), (r"\overline{AB}", False)],
+)
+def test_wild_free_vlists(latex, want):
+    from notability_ai import tex_box_engine as T
+
+    root = T._mt_parser.parse(f"${latex}$", T._mt_fonts, 13.0, dpi=72)
+    found = []
+
+    def walk(n):
+        if isinstance(n, T.Vlist):
+            found.append(T._wild_free_vlist(n))
+        for ch in getattr(n, "children", None) or []:
+            walk(ch)
+
+    walk(root)
+    assert any(found) == want

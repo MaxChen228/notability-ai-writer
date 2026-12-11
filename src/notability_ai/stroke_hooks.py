@@ -45,6 +45,8 @@ NO_HOOK_SYMS = frozenset("|+‖∣∥")  # bare vertical bars: a curl at the end
 GAP_FRAC = 0.15  # drop a hook that runs within 15% of the glyph size of its glyph's other ink (c -> o, u -> o) ...
 GAP_KEEP = 0.5  # ... and closer than half the clearance its anchor point already had
 RULE_ACCENTS = frozenset("⃗")  # accents drawn as rules (knob hook_rules=False leaves them unhooked)
+BRACKETS = frozenset("()[]{}")  # knob hook_brackets=False: a curl at the end of ')' reads as J, of '(' as C / L
+SMALL_ROLES = frozenset("^_nd")  # scripts and fraction numerators / denominators (knob hook_small)
 
 
 @lru_cache(maxsize=4)
@@ -174,16 +176,21 @@ def apply(strokes: list[dict[str, Any]], fontsize: float, rng: random.Random) ->
         k = kn.hooks_size / g
         # knob text_flat_hooks: hooks/flicks on flat strokes of \text runs (E/F/T/I bars, t crossbars) read as arrows
         gain = kn.text_flat_hooks if c == "flat" and "t" in st.get("lvl", "") else 1.0
+        # knobs hook_small / hook_brackets: a zero gain still draws (the hook stream stays aligned), then drops
+        keep = kn.hook_brackets or st.get("sym") not in BRACKETS
+        if SMALL_ROLES.intersection(st.get("lvl", "")):
+            keep = keep and kn.hook_small > 0.0
+            gain *= kn.hook_small or 1.0
         pre = post = None
         u0 = _unit(_at_arc(q, cum, 2 * step) - q[0], np.array([1.0, 0.0]))
         hook = _pick(tb["cells"]["start"].get(f"{c}:{_bin(u0)}"), kn.hooks_scale * gain, hr)
-        if hook is not None:
+        if hook is not None and keep:
             pre = _fit_bbox(q[0], *_limit(q[0], *_graft_pts(q[0], u0, hook, k), cap), bb)
             if _closes_gap(q[0], *pre, np.vstack([q[cum > 3 * step], *others]), size):
                 pre = None
         u1 = _unit(_at_arc(q, cum, arc - 2 * step) - q[-1], np.array([-1.0, 0.0]))
         flick = _pick(tb["cells"]["end"].get(f"{c}:{_bin(u1)}"), kn.flicks_scale * gain, hr)
-        if flick is not None:
+        if flick is not None and keep:
             post = _fit_bbox(q[-1], *_limit(q[-1], *_graft_pts(q[-1], u1, flick, k), cap), bb)
             if _closes_gap(q[-1], *post, np.vstack([q[cum < arc - 3 * step], *others]), size):
                 post = None
