@@ -22,6 +22,15 @@ def shift_stroke_xy(st: dict[str, Any], dx: float, dy: float = 0.0) -> dict[str,
     return {**st, "pts": [(x + dx, y + dy, w) for x, y, w in st["pts"]]}
 
 
+def scale_stroke_xy(st: dict[str, Any], sf: float, ax: float, ay: float) -> dict[str, Any]:
+    """Uniform scale by `sf` about (ax, ay); Bezier control points scale exactly (lossless), pen width is kept."""
+    if "raw_bezier" in st:
+        ox, oy, cmds = st["raw_bezier"]
+        ncmds = [(c[0], *(v * sf for v in c[1:-1]), c[-1]) for c in cmds]
+        return {**st, "raw_bezier": (ax + (ox - ax) * sf, ay + (oy - ay) * sf, ncmds)}
+    return {**st, "pts": [(ax + (x - ax) * sf, ay + (y - ay) * sf, w) for x, y, w in st["pts"]]}
+
+
 def shift_stroke_x(st: dict[str, Any], dx: float) -> dict[str, Any]:
     return shift_stroke_xy(st, dx, 0.0)
 

@@ -39,6 +39,7 @@ from .stroke_hooks import apply as _apply_hooks
 from .strokes import (
     ink_bbox,
     sample_bezier_stroke_arclen,
+    scale_stroke_xy,
     shift_stroke_xy,
     synthesize_answer_box,
     synthesize_hand_rule,
@@ -46,6 +47,14 @@ from .strokes import (
 
 _mt_parser = Parser()
 _mt_fonts = StixFonts(FontProperties(size=18.0), LoadFlags.NO_HINTING)
+FRAC_MIN_COVER = 0.85  # a knob-fitted fraction bar never spans less than this share of its widest num/den
+SCRIPT_HOST_FS = 0.85  # an hlist whose glyphs are below this share of the base size is itself a script
+
+
+def math_axis(fs: float) -> float:
+    """Height of the math axis above the baseline (knob math_axis, a share of the font size)."""
+    return engine_knobs.current().math_axis * fs
+
 
 WIDE_OPS = {
     "=",
@@ -278,6 +287,20 @@ class Box:
             )
         sts = [shift_stroke_xy(s, dx, dy) for s in self.strokes]
         return Box(sts, self.minx + dx, self.miny + dy, self.maxx + dx, self.maxy + dy, sym=self.sym, is_block=self.is_block, is_script=self.is_script)
+
+    def scaled(self, sf: float, ax: float, ay: float) -> "Box":
+        """Uniform scale about (ax, ay): strokes (lossless) and extents."""
+        sts = [scale_stroke_xy(s, sf, ax, ay) for s in self.strokes]
+        return Box(
+            sts,
+            ax + (self.minx - ax) * sf,
+            ay + (self.miny - ay) * sf,
+            ax + (self.maxx - ax) * sf,
+            ay + (self.maxy - ay) * sf,
+            sym=self.sym,
+            is_block=self.is_block,
+            is_script=self.is_script,
+        )
 
 
 def _norm_char(c: str) -> str:
@@ -1096,13 +1119,26 @@ class TeXBoxRenderer:
             return self._overbar_box(below[0])
         return None
 
-    def _fraction_box(self, num: Box, den: Box) -> Box:
-        bar_y = -0.34 * self.base_fs  # exact math axis!
-        frac_w = max(num.w, den.w, 12.0) + 7.0
+    def _frac_stack(self, num: Box, den: Box, bar_y: float) -> tuple[Box, Box, float]:
+        """Numerator / denominator centred over a bar starting at x=0 -> (num, den, bar width).
+
+        Default (TeX-like): bar = max(content, 12pt) + 2 x 3.5pt, clearances 4.0pt above / 4.6pt below. The F3 knobs
+        fit the bar to the content like the user's ink (real bars span ~0.9-1.0x the wider part) with lognormal spread,
+        never shorter than FRAC_MIN_COVER of the content so the stacking stays unambiguous."""
+        kn = engine_knobs.current()
+        content_w = max(num.w, den.w)
+        frac_w = max(content_w, kn.frac_min_w) + 2.0 * kn.frac_pad
+        if kn.frac_w_sd:
+            frac_w *= math.exp(kn.frac_w_sd * max(-2.0, min(2.0, self.rng.gauss(0.0, 1.0))))
+            frac_w = max(frac_w, FRAC_MIN_COVER * content_w)
         cx = 0.5 * frac_w
-        # Guaranteed >= 4.0pt clearance ABOVE bar and >= 4.6pt BELOW bar!
-        num_s = num.shifted(cx - 0.5 * (num.minx + num.maxx), (bar_y - 4.0) - num.maxy)
-        den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
+        num_s = num.shifted(cx - 0.5 * (num.minx + num.maxx), (bar_y - 4.0 * kn.frac_gap) - num.maxy)
+        den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6 * kn.frac_gap) - den.miny)
+        return num_s, den_s, frac_w
+
+    def _fraction_box(self, num: Box, den: Box) -> Box:
+        bar_y = -math_axis(self.base_fs)
+        num_s, den_s, frac_w = self._frac_stack(num, den, bar_y)
         bar_st = {
             "page": self.page_idx,
             "pts": [(px, py, pw * 1.24) for px, py, pw in synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng)],
@@ -1157,6 +1193,9 @@ class TeXBoxRenderer:
         ):  # mathtext wraps only over/under limits in HCentered
             return None
         up_b, lo_b = boxes[0][1], boxes[1][1]
+        sf = self._script_sf(self.base_fs)
+        if sf != 1.0:
+            up_b, lo_b = up_b.scaled(sf, up_b.minx, up_b.maxy), lo_b.scaled(sf, lo_b.minx, lo_b.miny)
         up_s = up_b.shifted(-up_b.minx, (-self.base_fs * 0.48) - up_b.maxy)
         lo_s = lo_b.shifted(-lo_b.minx, (-self.base_fs * 0.14) - lo_b.miny)
         sts = self._role(up_s.strokes, "^") + self._role(lo_s.strokes, "_")
@@ -1172,6 +1211,10 @@ class TeXBoxRenderer:
         )
         res_box._script_pair = (up_b, lo_b)
         return res_box
+
+    def _script_sf(self, host_fs: float) -> float:
+        """Knob script_scale for scripts of a base-level host; scripts of scripts are left as mathtext sized them."""
+        return engine_knobs.current().script_scale if host_fs >= SCRIPT_HOST_FS * self.base_fs else 1.0
 
     def _stacked_operator_box(self, boxes: list[tuple]) -> Box:
         """Stacked operator (\\sum_{i=1}^n, \\lim_{n->inf}, \\prod): limits stacked around the anchor."""
@@ -1287,6 +1330,7 @@ class TeXBoxRenderer:
         # Scale spacing gently with the local Hlist font size so subscript expressions (i=1, k-1) stay crisp!
         local_fs = next((float(getattr(c, "fontsize", self.base_fs)) for c in ch_list if isinstance(c, Char)), self.base_fs)
         gap_scale = min(1.05, max(0.66, local_fs / max(6.0, self.base_fs)))
+        script_sf = self._script_sf(local_fs)
         out_boxes: list[Box] = []
         cur_x = 0.0
         prev_sym = ""
@@ -1302,6 +1346,8 @@ class TeXBoxRenderer:
 
             is_sup = (not b.is_script) and (sy < -1.2)
             is_sub = (not b.is_script) and (sy > 1.0)
+            if (is_sup or is_sub) and script_sf != 1.0:
+                b = b.scaled(script_sf, b.minx, b.miny if is_sub else b.maxy)
             if b.is_script and out_boxes and out_boxes[-1].sym in ("∫", "∬", "∮") and hasattr(b, "_script_pair"):
                 bs = self._integral_limit_pair_box(out_boxes[-1], b._script_pair)
                 out_boxes.append(bs)
@@ -1431,7 +1477,7 @@ class TeXBoxRenderer:
         g_maxy = max(b.maxy for b in placed)
         # Vertically center matrices/cases on math axis; keep aligned top-anchored cleanly
         if env_kind != "aligned":
-            dy_center = (-0.34 * fs) - 0.5 * (g_miny + g_maxy)
+            dy_center = (-math_axis(fs)) - 0.5 * (g_miny + g_maxy)
             placed = [b.shifted(0.0, dy_center) for b in placed]
             g_miny += dy_center
             g_maxy += dy_center
@@ -1744,11 +1790,8 @@ class TeXBoxRenderer:
         den = self.render_latex_fragment(den_tex, sub_fs)
         if not num or not den:
             return num or den or Box([], 0, -fs, fs, 0)
-        bar_y = -0.34 * fs
-        frac_w = max(num.w, den.w, 12.0) + 7.0
-        cx = 0.5 * frac_w
-        num_s = num.shifted(cx - 0.5 * (num.minx + num.maxx), (bar_y - 4.0) - num.maxy)
-        den_s = den.shifted(cx - 0.5 * (den.minx + den.maxx), (bar_y + 4.6) - den.miny)
+        bar_y = -math_axis(fs)
+        num_s, den_s, frac_w = self._frac_stack(num, den, bar_y)
         bar_st = {"page": self.page_idx, "pts": synthesize_hand_rule(0.0, bar_y, frac_w, bar_y, self.rng), "width": 0.58}
         return Box(
             self._role(num_s.strokes, "n") + [bar_st] + self._role(den_s.strokes, "d"),
@@ -1768,7 +1811,7 @@ class TeXBoxRenderer:
             return tb or bb or Box([], 0, -fs, fs, 0)
         w = max(tb.w, bb.w, 8.0)
         cx = 0.5 * w
-        ym = -0.34 * fs
+        ym = -math_axis(fs)
         ts = tb.shifted(cx - 0.5 * (tb.minx + tb.maxx), (ym - 2.5) - tb.maxy)
         bs = bb.shifted(cx - 0.5 * (bb.minx + bb.maxx), (ym + 2.5) - bb.miny)
         y_top, y_bot = ts.miny - 2.0, bs.maxy + 2.0
@@ -1785,7 +1828,7 @@ class TeXBoxRenderer:
     def _render_xrightarrow(self, label_tex: str, fs: float) -> Box:
         lb = self.render_latex_fragment(label_tex, fs * 0.72) if label_tex.strip() else None
         aw = max(18.0, (lb.w + 10.0) if lb else 18.0)
-        ay = -0.34 * fs
+        ay = -math_axis(fs)
         shaft = synthesize_hand_rule(0.0, ay, aw, ay, self.rng)
         head = [(aw - 3.6, ay - 2.5, 0.88), (aw, ay, 1.05), (aw - 3.6, ay + 2.5, 0.88)]
         sts = self._tag([{"page": self.page_idx, "pts": shaft, "width": 0.54}, {"page": self.page_idx, "pts": head, "width": 0.54}], "→")
@@ -2257,21 +2300,7 @@ def layout_latex_line_texbox(
         if stats is not None:
             stats["scale"] = sf
         w_comp = sf**0.45
-        shrunk = []
-        for st in all_strokes:
-            new_w = float(st.get("width", 0.56)) * w_comp
-            if "raw_bezier" in st:
-                ox, oy, cmds = st["raw_bezier"]
-                nox = start_x + (ox - start_x) * sf
-                noy = baseline_y + (oy - baseline_y) * sf
-                ncmds = [
-                    ("M", c[1] * sf, c[2] * sf, c[3]) if c[0] == "M" else ("C", c[1] * sf, c[2] * sf, c[3] * sf, c[4] * sf, c[5] * sf, c[6] * sf, c[7])
-                    for c in cmds
-                ]
-                shrunk.append({**st, "width": new_w, "raw_bezier": (nox, noy, ncmds)})
-            else:
-                shrunk.append({**st, "width": new_w, "pts": [(start_x + (x - start_x) * sf, baseline_y + (y - baseline_y) * sf, w) for x, y, w in st["pts"]]})
-        all_strokes = shrunk
+        all_strokes = [{**scale_stroke_xy(st, sf, start_x, baseline_y), "width": float(st.get("width", 0.56)) * w_comp} for st in all_strokes]
         minx = start_x + (minx - start_x) * sf
         maxx = start_x + (maxx - start_x) * sf
         miny = baseline_y + (miny - baseline_y) * sf
