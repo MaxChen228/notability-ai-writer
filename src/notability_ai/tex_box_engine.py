@@ -1890,6 +1890,14 @@ class TeXBoxRenderer:
         """
         if not text:
             return Box([], 0, -fs * 0.6, 0, 0)
+        prev_run = getattr(self.bank, "text_run", False)
+        self.bank.text_run = True
+        try:
+            return self._text_run_box(text, fs)
+        finally:
+            self.bank.text_run = prev_run
+
+    def _text_run_box(self, text: str, fs: float) -> Box:
         lead_sp = text.startswith(" ")
         trail_sp = text.endswith(" ")
         words = text.strip().split()
@@ -1910,6 +1918,8 @@ class TeXBoxRenderer:
                     if word.startswith(lig, i):
                         matched_lig = lig
                         break
+                if matched_lig is not None and kn.text_lig < 1.0 and self.rng.random() >= kn.text_lig:
+                    matched_lig = None  # knob text_lig: write this letter group as separate card letters
                 if matched_lig is not None:
                     cb = self._render_ligature(matched_lig, fs)
                     first_ch, last_ch = matched_lig[0], matched_lig[-1]
@@ -1925,8 +1935,12 @@ class TeXBoxRenderer:
                         cur_x = out_boxes[-1].maxx + 1.55 + self.rng.uniform(-0.10, 0.14)
                     else:
                         base_gap = 0.68 if first_ch in ".,;:!?)']\"" else 0.90
-                        cur_x = optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
-                        cur_x = max(cur_x, out_boxes[-1].maxx + self._prose_min_gap(kn, fs))
+                        if kn.prose_gap_mode == "contour":
+                            g = max(0.0, self._prose_min_gap(kn, fs))
+                            cur_x = optical_x_target(out_boxes[-1], cb, word_dy, base_gap + g, mode="prose") + self.rng.uniform(-0.08, 0.10)
+                        else:
+                            cur_x = optical_x_target(out_boxes[-1], cb, word_dy, base_gap, mode="prose") + self.rng.uniform(-0.08, 0.10)
+                            cur_x = max(cur_x, out_boxes[-1].maxx + self._prose_min_gap(kn, fs))
                 bs = cb.shifted(cur_x - cb.minx, word_dy)
                 out_boxes.append(bs)
                 cur_x = max(cur_x, bs.maxx)
@@ -1950,8 +1964,11 @@ class TeXBoxRenderer:
         """Sampled minimum clear ink gap between consecutive \\text glyphs (-inf = kerning only; draws no rng then)."""
         if kn.prose_gap_xh <= 0 or (kn.prose_gap_p < 1.0 and self.rng.random() >= kn.prose_gap_p):
             return -math.inf
-        g = kn.prose_gap_xh * fs * kn.xh_frac
-        return g * math.exp(self.rng.gauss(0.0, kn.prose_gap_sigma)) if kn.prose_gap_sigma > 0 else g
+        xh = fs * kn.xh_frac
+        g = kn.prose_gap_xh * xh
+        if kn.prose_gap_sigma > 0:
+            g *= math.exp(self.rng.gauss(0.0, kn.prose_gap_sigma))
+        return min(g, kn.prose_gap_cap_xh * xh) if kn.prose_gap_cap_xh > 0 else g
 
     def _render_underbrace(self, expr_tex: str, sub_tex: str, fs: float) -> Box:
         eb = self.render_latex_fragment(expr_tex, fs)
