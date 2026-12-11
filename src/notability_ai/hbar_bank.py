@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import engine_knobs
 from .paths import PENMARK
 
 BANK_PATH = PENMARK / "e2_hbar_bank.json"
@@ -32,6 +33,8 @@ MAX_DEV_PT = 2.0  # rules: max distance (pt) of a bank rule from its chord (tilt
 STEP_PT = 0.8  # output sampling step (engine pt); real ink is sampled at 2pt of note scale (~1.1 engine pt)
 
 
+CORE_DEG = 60.0  # hbar_hooks="abs": an end segment > 60 deg off the chord belongs to a hook ...
+HOOK_MAX_ARC = 0.35  # ... up to 35% of the stroke's arc per end
 MAX_BACKTRACK = 0.45  # bar: total leftward travel (hooks) <= this * extent; above = loops / Z strokes
 MAX_WIGGLE = 0.03  # bar: core (12-88% arc) |dv| total - 2 * core v-range <= this; above = waves, cursive runs
 
@@ -60,12 +63,12 @@ class Bank:
         med = float(np.median(tilts))
         self.tilt = [t - med for t in tilts]
 
-    def pick(self, length: float, rng: random.Random) -> tuple[np.ndarray, float]:
-        """A bank stroke of similar length: (uv, tilt)."""
+    def pick(self, length: float, rng: random.Random) -> tuple[np.ndarray, float, float]:
+        """A bank stroke of similar length: (uv, tilt, x-extent in engine pt)."""
         i = bisect.bisect_left(self.loglen, math.log(max(length, 1e-3)))
         lo = max(0, min(i - K_NEAREST // 2, len(self.loglen) - K_NEAREST))
         j = lo + rng.randrange(min(K_NEAREST, len(self.loglen)))
-        return self.uv[j], self.tilt[j]
+        return self.uv[j], self.tilt[j], math.exp(self.loglen[j])
 
 
 @lru_cache(maxsize=2)
@@ -94,8 +97,62 @@ def pressure_env(t: float) -> float:
     return 1.10
 
 
+def split_hooks(uv: np.ndarray) -> tuple[int, int]:
+    """(i0, i1): the bar core uv[i0 : i1 + 1] between the pen-landing hook and the lift-off flick.
+
+    An end segment belongs to a hook while it runs more than CORE_DEG off the chord direction (a reversal or a
+    tick); each hook may take at most HOOK_MAX_ARC of the stroke's arc. (0, len - 1) when no core is left."""
+    d = np.diff(uv, axis=0)
+    seg = np.linalg.norm(d, axis=1)
+    off = np.abs(np.degrees(np.arctan2(d[:, 1], d[:, 0]))) > CORE_DEG
+    budget = HOOK_MAX_ARC * float(seg.sum())
+    i0 = 0
+    while i0 < len(off) and off[i0] and seg[: i0 + 1].sum() <= budget:
+        i0 += 1
+    i1 = len(uv) - 1
+    while i1 > 0 and off[i1 - 1] and seg[i1 - 1 :].sum() <= budget:
+        i1 -= 1
+    return (i0, i1) if i1 - i0 >= 2 else (0, len(uv) - 1)
+
+
+def _cap_reach(h: np.ndarray, cap: float) -> np.ndarray:
+    r = float(np.linalg.norm(h, axis=1).max()) if len(h) else 0.0
+    return h * (cap / r) if cap > 0.0 and r > cap else h
+
+
+def _abs_hooks(uv: np.ndarray, ext: float, length: float, n: int, amp: float, scale: float, cap: float) -> tuple[np.ndarray, np.ndarray, slice]:
+    """hbar_hooks="abs": the core stretched to the chord (0..length, residual * amp), hooks at real absolute size.
+
+    Returns (a, b) along / off the chord with a in [0, length] for the core, and the core's index slice."""
+    i0, i1 = split_hooks(uv)
+    pa, pb = uv[i0], uv[i1]
+    span = float(pb[0] - pa[0])
+    if span < 0.2:  # degenerate core: whole stroke stretched as before
+        i0, i1, pa, pb, span = 0, len(uv) - 1, uv[0], uv[-1], max(1e-6, float(uv[-1, 0] - uv[0, 0]))
+    core = _resample(uv[i0 : i1 + 1], n)
+    cu = (core[:, 0] - pa[0]) / span
+    cv = (core[:, 1] - (pa[1] + (pb[1] - pa[1]) * cu)) / span  # residual about the core's own chord
+    a_core = cu * length
+    b_core = amp * cv * length
+    th = math.atan2(float(pb[1] - pa[1]), span)  # core chord angle in the bank frame -> hooks rotate with it
+    rot = np.array([[math.cos(th), math.sin(th)], [-math.sin(th), math.cos(th)]])
+    pre = _cap_reach(((uv[:i0] - pa) * ext) @ rot.T * scale, cap)
+    post = _cap_reach(((uv[i1 + 1 :] - pb) * ext) @ rot.T * scale, cap)
+    a = np.r_[pre[:, 0], a_core, length + post[:, 0]]
+    b = np.r_[pre[:, 1], b_core, post[:, 1]]
+    return a, b, slice(len(pre), len(pre) + n)
+
+
 def bar_points(
-    x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0, keep_tilt: bool = True, max_dev: float | None = None
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    rng: random.Random,
+    amp: float = 1.0,
+    keep_tilt: bool = True,
+    max_dev: float | None = None,
+    hook_scale: float | None = None,
 ) -> list[tuple[float, float]]:
     """A harvested bar stretched so its x-extent spans (x1, y1) -> (x2, y2).
 
@@ -104,22 +161,30 @@ def bar_points(
     max_dev (pt) scales the off-chord displacement down so no point leaves the chord by more than that (the
     residual is stored relative to the extent, so a hook or bow on a long fraction bar / vinculum would otherwise
     grow with the bar and reach into its content).
+    Knob hbar_hooks="abs" stretches only the core and keeps the end hooks at their real size (see _abs_hooks)
+    times hook_scale (None = knob hbar_hook_scale).
     """
+    kn = engine_knobs.current()
     dx, dy = x2 - x1, y2 - y1
     length = max(1.0, math.hypot(dx, dy))
-    uv, tilt = load().pick(length, rng)
+    uv, tilt, ext = load().pick(length, rng)
     n = max(8, min(400, int(length * 1.15 / STEP_PT)))
-    uv = _resample(uv, n)
-    straight = np.c_[np.linspace(0.0, 1.0, n), np.zeros(n)]
-    uv = straight + amp * (uv - straight)
-    # chord frame (tilt rotates about the midpoint): a along the chord, b off it
     t = amp * tilt if keep_tilt else 0.0
-    u0 = (uv[:, 0] - 0.5) * length
-    v0 = uv[:, 1] * length
+    core = slice(None)  # the points max_dev measures: all of them, or the core only when the hooks are absolute
+    if kn.hbar_hooks == "abs":
+        a_c, v0, core = _abs_hooks(uv, ext, length, n, amp, kn.hbar_hook_scale if hook_scale is None else hook_scale, kn.hbar_hook_pt)
+        u0 = a_c - 0.5 * length
+    else:
+        uv = _resample(uv, n)
+        straight = np.c_[np.linspace(0.0, 1.0, n), np.zeros(n)]
+        uv = straight + amp * (uv - straight)
+        u0 = (uv[:, 0] - 0.5) * length
+        v0 = uv[:, 1] * length
+    # chord frame (tilt rotates about the midpoint): a along the chord, b off it
     a = u0 * math.cos(t) - v0 * math.sin(t)
     b = u0 * math.sin(t) + v0 * math.cos(t)
-    if max_dev is not None:
-        dev = float(np.abs(b).max())
+    if max_dev is not None:  # tilt + bow (+ hooks unless absolute) stay within max_dev of the chord
+        dev = float(np.abs(b[core]).max())
         if dev > max_dev:
             b = b * (max_dev / dev)
     ang = math.atan2(dy, dx)
@@ -130,7 +195,7 @@ def bar_points(
 
 def hand_rule(x1: float, y1: float, x2: float, y2: float, rng: random.Random, amp: float = 1.0) -> list[tuple[float, float, float]]:
     """Drop-in for strokes.synthesize_hand_rule in bank mode: (x, y, pressure) points."""
-    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True, max_dev=MAX_DEV_PT)
+    pts = bar_points(x1, y1, x2, y2, rng, amp=amp, keep_tilt=True, max_dev=MAX_DEV_PT, hook_scale=engine_knobs.current().hbar_rule_hooks)
     n = len(pts)
     return [(x, y, max(0.55, pressure_env(i / (n - 1)) + rng.uniform(-0.04, 0.04))) for i, (x, y) in enumerate(pts)]
 

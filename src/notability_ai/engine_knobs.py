@@ -86,6 +86,27 @@ class Knobs:
     hooks_scale: float = 0.0
     flicks_scale: float = 0.0
     hooks_size: float = 1.0
+    # F1 math-rule fidelity (a hook must never turn a bar into an arrow, '<-' or '≈'):
+    # hook_rules=False: no fitted hooks on synthetic rules (fraction / overline / radical bars, arrow shafts) nor
+    # on \vec arrows; hook_flat=False: none on any flat stroke either (= - + bars, the bars of E F T L)
+    hook_rules: bool = True
+    hook_flat: bool = True
+    # hbar_bank end hooks: "stretch" (hooks scale with the bar: a 1pt pen-landing curl on a 6pt real bar becomes
+    # a 5pt barb on a 30pt fraction bar) | "abs" (only the bar core is stretched; the landing hook / lift-off flick
+    # keep their real absolute size times hbar_hook_scale on glyph bars (= - +) and hbar_rule_hooks on rules
+    # (fraction / radical / overline bars, \vec shafts); each end's reach capped at hbar_hook_pt engine pt if > 0).
+    hbar_hooks: str = "stretch"
+    hbar_hook_scale: float = 1.0
+    hbar_hook_pt: float = 0.0
+    hbar_rule_hooks: float = 1.0
+    # multi-bar glyphs (= ≡ ⇒): max off-chord deviation of each bar's core as a fraction of the gap between the
+    # bars (0 = off). Two bars bowing / waving the same way read as ≈ (hooks: see hbar_hook_pt)
+    hbar_multi_dev: float = 0.0
+    # = - + ± ≡: also redraw hooked / bowed bars (route1_bank._hand_drawn_bars), not only near-straight ones
+    hbar_loose: bool = False
+    # layout_apply: an accent (\vec, \hat, \bar, ...) follows its base glyph's size residual (keeps its clearance
+    # above the rescaled base); off = the base grows into a fixed accent (a \vec arrow cutting through B / E)
+    accent_follow: bool = False
 
     # F3 math geometry (defaults = shipped TeX-like layout). Calibrated against the user's real glyph boxes
     # (data/layout_fit fits, harvest notes): real fraction bars span about the content width, not content + 2x3.5pt.
@@ -118,6 +139,8 @@ class Knobs:
                 raise ValueError(f"knob {name} must be in [0.3, 2.0], got {getattr(self, name)!r}")
         if self.frac_w_sd < 0.0 or self.frac_min_w < 0.0:
             raise ValueError("knobs frac_w_sd and frac_min_w must be >= 0")
+        if self.hbar_hooks not in ("stretch", "abs"):
+            raise ValueError(f"knob hbar_hooks must be 'stretch' or 'abs', got {self.hbar_hooks!r}")
 
     def hbar(self, scope: str) -> bool:
         """Bank bars are on for `scope` ("rules" or "glyphs")."""

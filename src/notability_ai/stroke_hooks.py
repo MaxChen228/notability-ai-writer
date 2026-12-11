@@ -13,7 +13,8 @@ Table (`HOOK_TABLE`, built by `fit` from HARVEST-split notes only, never opt/aud
 (flat|other x 8 bins of the body direction next to the end) the add-probability = deficit of P(turn > 60 deg)
 between real and engine ink, and real hook shapes (q0 - q2, q1 - q2) in the (u, n) frame of the body direction
 u = unit(q4 - q2), in engine units at fontsize 13. Knobs: hooks_scale / flicks_scale multiply the probabilities
-(0 = off), hooks_size multiplies the hook size.
+(0 = off), hooks_size multiplies the hook size. hook_rules=False / hook_flat=False keep hooks off synthetic rules and
+\\vec arrows / off every flat stroke (a curl or flick on a bar reads as '<-', an arrowhead or a vector arrow).
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ BBOX_CAP = 0.10  # a hook may stick out of its glyph's ink bbox by at most 10% o
 NO_HOOK_SYMS = frozenset("|+‖∣∥")  # bare vertical bars: a curl at the end reads as ] [ J or + -> t / f
 GAP_FRAC = 0.15  # drop a hook that runs within 15% of the glyph size of its glyph's other ink (c -> o, u -> o) ...
 GAP_KEEP = 0.5  # ... and closer than half the clearance its anchor point already had
+RULE_ACCENTS = frozenset("⃗")  # accents drawn as rules (knob hook_rules=False leaves them unhooked)
 
 
 @lru_cache(maxsize=4)
@@ -54,6 +56,11 @@ def table() -> dict:
     if not HOOK_TABLE.exists():
         raise FileNotFoundError(f"hooks_scale/flicks_scale > 0 needs the fitted hook table {HOOK_TABLE} (stroke_hooks.fit)")
     return _table(str(HOOK_TABLE))
+
+
+def _is_rule(st: dict[str, Any], cls: str) -> bool:
+    """Synthetic rule (fraction / overline / radical bar, \\xrightarrow parts) or a \\vec arrow stroke."""
+    return st.get("sym") in RULE_ACCENTS or ("pts" in st and (cls == "flat" or st.get("sym") == "→"))
 
 
 def _bin(u: np.ndarray) -> int:
@@ -155,6 +162,9 @@ def apply(strokes: list[dict[str, Any]], fontsize: float, rng: random.Random) ->
             out.append(st)
             continue
         c = _cls(q, tb["flat_dx_pt"] / km / g, tb["flat_ratio"])
+        if (not kn.hook_rules and _is_rule(st, c)) or (not kn.hook_flat and c == "flat"):
+            out.append(st)
+            continue
         cap = min(MAX_ARC_FS * fs_eff, MAX_ARC_STROKE * arc)
         bb = glyph_bb.get(st.get("gid"), np.r_[q.min(0), q.max(0)])
         size = float(max(bb[2] - bb[0], bb[3] - bb[1]))

@@ -27,6 +27,7 @@ import random
 
 import numpy as np
 
+from . import engine_knobs
 from . import layout_stats as S
 from .strokes import stroke_pts
 
@@ -113,6 +114,7 @@ def apply(strokes: list[dict], bank: S.LayoutBank, fontsize: float, report: dict
     if not xe:
         return strokes
     n_moves = {"size": 0, "gap": 0, "script": 0}
+    follow = engine_knobs.current().accent_follow
 
     def est(q: str, ctx: list[str]) -> float | None:
         v, _ = bank.estimate(q + "_res", ctx)
@@ -132,11 +134,15 @@ def apply(strokes: list[dict], bank: S.LayoutBank, fontsize: float, report: dict
         if r is None or abs(r) < 1e-3:
             continue
         k = float(np.exp(np.clip(r, -0.4, 0.4)))
-        b = u["eng_box"]
+        b = list(u["eng_box"])
         old_w = b[2] - b[0]
         line.move([u["i"]], k=k, cx=b[0], cy=0.0 if sub in S.LETTER_SUBS else (b[1] + b[3]) / 2)
         if u["i"] + 1 < len(U):
             line.move(list(range(u["i"] + 1, len(U))), dx=old_w * (k - 1.0))
+        if follow and u["i"] + 1 < len(U) and S.subclass(U[u["i"] + 1]["sym"]) == "accent":
+            # the base's accent (\vec, \hat, ...) keeps its clearance above the rescaled base and stays centred on it
+            nb = u["eng_box"]
+            line.move([u["i"] + 1], dx=0.5 * (nb[0] + nb[2] - b[0] - b[2]) - old_w * (k - 1.0), dy=nb[1] - b[1])
         n_moves["size"] += 1
 
     rels = list(S._relations(U))  # structural: depends on level paths only, so computed once

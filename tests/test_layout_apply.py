@@ -74,3 +74,32 @@ def test_join_rate_scales_word_gaps():
 def test_variability_mixes_in_samples():
     assert abs(_word_shift(GapBank(sample=3.0, variability=0.5)) - 2.0) < 0.02  # 1 + 0.5 * (3 - 1)
     assert abs(_word_shift(GapBank(sample=3.0, variability=0.0)) - 1.0) < 0.02
+
+
+class SizeBank(StubBank):
+    """Only base-glyph size residuals: every glyph grows by exp(0.3)."""
+
+    def estimate(self, q, ctx):
+        return (0.3, "*") if q == "size_res" else (None, "none")
+
+
+def _centre(box):
+    return 0.5 * (box[0] + box[2])
+
+
+def test_accent_follows_its_rescaled_base():
+    from notability_ai import engine_knobs
+
+    before = Line(sts := _render(r"\vec B = 0")).units
+    acc = next(i for i, u in enumerate(before) if u["sym"] == "⃗")
+    clearance = before[acc - 1]["eng_box"][1] - before[acc]["eng_box"][3]
+    offset = _centre(before[acc]["eng_box"]) - _centre(before[acc - 1]["eng_box"])
+    for follow in (False, True):
+        with engine_knobs.use({"accent_follow": follow}):
+            after = Line(apply(sts, SizeBank(), 13.0)).units
+        b, a = after[acc - 1]["eng_box"], after[acc]["eng_box"]
+        if follow:  # same clearance above the grown base, same offset from its centre
+            assert b[1] - a[3] == pytest.approx(clearance, abs=0.15)  # (re-sampled ink)
+            assert _centre(a) - _centre(b) == pytest.approx(offset, abs=0.15)
+        else:  # legacy: the base grows up into the fixed arrow
+            assert b[1] - a[3] < clearance - 1.0
