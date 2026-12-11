@@ -38,15 +38,16 @@ def _frac_renderer():
     return r
 
 
-def test_frac_stack_default_is_tex_and_fit_tracks_content():
+def test_frac_stack_legacy_is_tex_and_fit_tracks_content():
     r = _frac_renderer()
     num, den = Box([], 0.0, -6.0, 4.0, 0.0), Box([], 0.0, -6.0, 20.0, 0.0)
     state = r.rng.getstate()
-    _, _, w = r._frac_stack(num, den, -4.4)
-    assert w == 20.0 + 7.0 and r.rng.getstate() == state  # default: no rng draw
-    _, _, w = r._frac_stack(Box([], 0.0, -6.0, 3.0, 0.0), num, -4.4)
-    assert w == 12.0 + 7.0  # minimum width
-    with engine_knobs.use({"frac_pad": 0.0, "frac_min_w": 0.0, "frac_gap": 0.5}):
+    with engine_knobs.use(engine_knobs.LEGACY):
+        _, _, w = r._frac_stack(num, den, -4.4)
+        assert w == 20.0 + 7.0 and r.rng.getstate() == state  # TeX-like: no rng draw
+        _, _, w = r._frac_stack(Box([], 0.0, -6.0, 3.0, 0.0), num, -4.4)
+        assert w == 12.0 + 7.0  # minimum width
+    with engine_knobs.use({"frac_pad": 0.0, "frac_min_w": 0.0, "frac_w_sd": 0.0, "frac_gap": 0.5}):
         n_s, d_s, w = r._frac_stack(num, den, -4.4)
         assert w == 20.0
         assert n_s.maxy == pytest.approx(-4.4 - 2.0) and d_s.miny == pytest.approx(-4.4 + 2.3)
@@ -70,10 +71,10 @@ def _render(latex, kn):
 @pytest.mark.parametrize(
     "latex,knobs",
     [
-        (r"\frac{1}{2}=x", {"frac_pad": 0.0, "frac_min_w": 6.0}),
+        (r"\frac{1}{2}=x", {"frac_pad": 3.5, "frac_min_w": 12.0}),
         (r"x_1+y^2", {"script_scale": 0.85}),
-        (r"a=b-c", {"math_axis": 0.27}),
-        (r"(a+b)", {"bracket_h": 0.8, "plus_h": 0.85}),
+        (r"a=b-c", {"math_axis": 0.34}),
+        (r"(a+b)", {"bracket_h": 1.0, "plus_h": 1.0}),
         (r"\int f\,dx", {"tall_op_h": 0.7}),
     ],
 )
@@ -92,8 +93,8 @@ def _unit(units, sym, lvl=""):
 
 @needs_card
 def test_script_scale_shrinks_subscript_and_keeps_its_top():
-    _, u0 = _render(r"x_2", {})
-    _, u1 = _render(r"x_2", {"script_scale": 0.8})
+    _, u0 = _render(r"x_2", {**engine_knobs.LEGACY, "script_scale": 1.0})
+    _, u1 = _render(r"x_2", {**engine_knobs.LEGACY, "script_scale": 0.8})
     a, b = _unit(u0, "2", "_"), _unit(u1, "2", "_")
     assert np.ptp(b[:, 1]) == pytest.approx(0.8 * np.ptp(a[:, 1]), rel=0.03)
     assert b[:, 1].min() == pytest.approx(a[:, 1].min(), abs=0.05)
@@ -107,6 +108,6 @@ def test_math_axis_moves_operators_and_fraction_bar():
         bar = next(stroke_pts(s) for s in sts if "gid" not in s and np.ptp(stroke_pts(s)[:, 0]) > 4.0)
         return 0.5 * (eq[:, 1].min() + eq[:, 1].max()), float(np.median(bar[:, 1]))
 
-    (c0, b0), (c1, b1) = centre_and_bar({}), centre_and_bar({"math_axis": 0.24})
+    (c0, b0), (c1, b1) = centre_and_bar({"math_axis": 0.34}), centre_and_bar({"math_axis": 0.24})
     assert c1 - c0 == pytest.approx(0.10 * 13.0, abs=0.6)  # y down: a lower axis = larger y
     assert b1 - b0 == pytest.approx(0.10 * 13.0, abs=0.6)

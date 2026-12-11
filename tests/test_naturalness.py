@@ -46,9 +46,9 @@ def test_note_split_pinned():
 
 def test_knobs_default_scope_and_validation():
     base = engine_knobs.current()
-    with engine_knobs.use({"damp_gain": 1}) as k:
-        assert k.damp_gain == 1.0 and isinstance(k.damp_gain, float)
-        assert engine_knobs.overrides(k)["damp_gain"] == 1.0
+    with engine_knobs.use({"damp_gain": 2}) as k:
+        assert k.damp_gain == 2.0 and isinstance(k.damp_gain, float)
+        assert engine_knobs.overrides(k)["damp_gain"] == 2.0
     assert engine_knobs.current() == base
     with pytest.raises(ValueError):
         engine_knobs.from_json('{"no_such_knob": 1}')
@@ -65,11 +65,12 @@ def test_size_match_modes():
     bank.x_height_guide = 13.0
     pool = [{"id": str(i), "h": float(h)} for i, h in enumerate((6, 7, 8, 9, 10, 11, 12, 13, 14, 15))]
     # legacy compares the page-pt target (fs 13 -> 7.5 pt) with card-unit heights: the smallest variants win
-    assert {v["h"] for v in bank._size_preferred(pool, 7.5, 13.0)} == {5 + i for i in range(1, 7)}
+    with engine_knobs.use({"size_match_fix": "off"}):
+        assert {v["h"] for v in bank._size_preferred(pool, 7.5, 13.0)} == {5 + i for i in range(1, 7)}
     with engine_knobs.use({"size_match_fix": "units"}):  # 7.5 pt / (0.56 * 13 / 13) = 13.4 card units
         assert {v["h"] for v in bank._size_preferred(pool, 7.5, 13.0)} == {10.0, 11.0, 12.0, 13.0, 14.0, 15.0}
-    with engine_knobs.use({"size_match_fix": "uniform"}):
-        assert bank._size_preferred(pool, 7.5, 13.0) == pool
+    assert engine_knobs.DEFAULT.size_match_fix == "uniform"  # shipped
+    assert bank._size_preferred(pool, 7.5, 13.0) == pool
 
 
 def test_rigid_jitter_truncated_and_off_by_default():
@@ -79,7 +80,7 @@ def test_rigid_jitter_truncated_and_off_by_default():
         sc, rot, dy = bank._rigid_jitter(kn, 1.0, 0.0, 0.0, 10.0)
         assert abs(np.log(sc)) <= 0.15 + 1e-12 and abs(rot) <= 0.075 + 1e-12 and abs(dy) <= 0.75 + 1e-12
     d = engine_knobs.DEFAULT
-    assert not (d.jit_ls or d.jit_rot or d.jit_dy) and d.size_match_fix == "off"
+    assert not (d.jit_ls or d.jit_rot or d.jit_dy)
 
 
 def test_line_feats_finite_on_simple_line():
@@ -133,3 +134,9 @@ def test_hbar_rule_stays_near_its_chord(monkeypatch):
     monkeypatch.setattr(hbar_bank, "load", lambda: hbar_bank.Bank([{"len": 60.0, "tilt": 0.1, "uv": deep_bow.tolist()}]))
     p = np.asarray([q[:2] for q in hbar_bank.hand_rule(0.0, 5.0, 60.0, 5.0, random.Random(0), amp=1.5)])
     assert np.abs(p[:, 1] - 5.0).max() <= hbar_bank.MAX_DEV_PT + 1e-9 and np.ptp(p[:, 0]) > 55.0
+
+
+def test_legacy_knobs_are_the_changed_defaults():
+    """LEGACY names exactly the fields whose shipped default differs from the pre-ship engine."""
+    leg = engine_knobs.from_mapping(engine_knobs.LEGACY)
+    assert set(engine_knobs.overrides(leg)) == set(engine_knobs.LEGACY)

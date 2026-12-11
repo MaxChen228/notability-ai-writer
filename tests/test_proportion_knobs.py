@@ -54,12 +54,12 @@ def test_ideal_ratio_table_overrides(tmp_path):
 @pytest.mark.parametrize(
     "latex,knobs",
     [
-        (r"\text{pygmy quickly}", {"desc_stretch": 1.5}),
+        (r"\text{pygmy quickly}", {"desc_stretch": 1.0}),
         (r"\text{the hill}", {"deslant": 1.0, "slant_target_deg": 0.0}),
         (r"\text{a little word}", {"prose_gap_xh": 0.4}),
         (r"\text{two words}", {"word_gap_scale": 2.0}),
         (r"x+y=z", {"op_gap_scale": 0.5}),
-        (r"\text{balloon}", {"letter_spring": 0.0, "letter_clamp": [0.5, 1.6], "letter_band": [0.5, 1.6]}),
+        (r"\text{balloon}", {"letter_spring": 0.48, "letter_clamp": [0.78, 1.28], "letter_band": [0.76, 1.24]}),
     ],
 )
 def test_knobs_change_output_and_defaults_do_not(latex, knobs):

@@ -471,7 +471,7 @@ def _legib_net():
     xh = float(card["x_height_guide"])
     rng = random.Random(0)
     X, Z, y = [], [], []
-    wild = W.load_symbols(wild_path)
+    wild = W.load_symbols(wild_path) if wild_path.exists() else {}
     for sym, vs in card["symbols"].items():
         for v in vs + wild.get(sym, []):
             pl = W._variant_polys(v)

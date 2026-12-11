@@ -2,7 +2,8 @@
 
 Hashes the strokes produced for fixed inputs + seeds (Boss-100 formulas, the same with the user layout
 bank, the 3-paper prose benchmark, and an .ntb write/read round trip). A behaviour-preserving refactor
-keeps every hash; an intended output change (or a card-sync) regenerates them:
+keeps every hash; an intended output change (or a card-sync) regenerates them. The same snapshot under
+engine_knobs.LEGACY pins that the pre-ship engine stays reachable by knobs (render_hashes_legacy.json):
 
     NBW_UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py
 """
@@ -21,6 +22,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = Path(__file__).parent / "golden" / "render_hashes.json"
+GOLDEN_LEGACY = Path(__file__).parent / "golden" / "render_hashes_legacy.json"
 CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
 LAYOUT_BANK = ROOT / "data" / "layout_fit" / "layout_bank.json"
 SEED = 20261209
@@ -94,13 +96,17 @@ def _compute() -> dict:
     return res
 
 
-def test_golden_render_hashes():
-    got = _compute()
-    if os.environ.get("NBW_UPDATE_GOLDEN") or not GOLDEN.exists():
-        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        GOLDEN.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")
-        pytest.skip(f"golden written -> {GOLDEN}")
-    want = json.loads(GOLDEN.read_text())
+@pytest.mark.parametrize("golden, knobs", [(GOLDEN, None), (GOLDEN_LEGACY, "LEGACY")], ids=["shipped", "legacy"])
+def test_golden_render_hashes(golden, knobs):
+    from notability_ai import engine_knobs
+
+    with engine_knobs.use(getattr(engine_knobs, knobs) if knobs else {}):
+        got = _compute()
+    if os.environ.get("NBW_UPDATE_GOLDEN") or not golden.exists():
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        golden.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")
+        pytest.skip(f"golden written -> {golden}")
+    want = json.loads(golden.read_text())
     diffs = []
     for sect in sorted(set(want) | set(got)):
         w, g = want.get(sect), got.get(sect)

@@ -54,7 +54,9 @@ def _table(path: str) -> dict:
 
 def table() -> dict:
     if not HOOK_TABLE.exists():
-        raise FileNotFoundError(f"hooks_scale/flicks_scale > 0 needs the fitted hook table {HOOK_TABLE} (stroke_hooks.fit)")
+        raise FileNotFoundError(
+            f"hooks_scale/flicks_scale > 0 needs the fitted hook table {HOOK_TABLE}; build it with `uv run python -m notability_ai.stroke_hooks`"
+        )
     return _table(str(HOOK_TABLE))
 
 
@@ -233,3 +235,108 @@ def _cubic(h0: np.ndarray, h1: np.ndarray, s: np.ndarray, t: np.ndarray, w: floa
     if start:
         return [("C", *(h0 + (h1 - h0) / 3.0), *(h1 - b), *h1, w), ("C", *(h1 + b), *cs, *s, w)]
     return [("C", *cs, *(h1 - b), *h1, w), ("C", *(h1 + b), *(h0 - (h0 - h1) / 3.0), *h0, w)]
+
+
+# ------------------------------------------------------------------ offline fit (harvest split only)
+FIT_MAX_HOOKS = 300  # real hook shapes kept per cell
+FIT_MIN_N = 40  # a cell needs this many real AND engine stroke ends
+FIT_FLAT_DX, FIT_FLAT_RATIO = 6.0, 0.25  # flat stroke (pt): x extent > 6 and y extent < 0.25 * x extent
+
+
+def _fit_end(q: np.ndarray, rev: bool) -> tuple[int, float, list[float]]:
+    """(direction bin, turn angle at the end in degrees, hook (q0 - q2, q1 - q2) in the body's (u, n) frame)."""
+    q = q[::-1] if rev else q
+    u = q[4] - q[2]
+    un = u / max(float(np.linalg.norm(u)), 1e-9)
+    n = np.array([-un[1], un[0]])
+    a, b = q[1] - q[0], q[3] - q[2]
+    turn = float(np.degrees(abs(np.arctan2(a[0] * b[1] - a[1] * b[0], a @ b))))
+    a0, a1 = q[0] - q[2], q[1] - q[2]
+    return _bin(u), turn, [a0 @ un, a0 @ n, a1 @ un, a1 @ n]
+
+
+def harvest_lines(seed: int = 0) -> list[tuple[float, list[np.ndarray], list[np.ndarray]]]:
+    """[(k, real polylines pt, engine polylines * k)] for harvest-split lines written by the CURRENT engine with
+    hooks forced off; k = real ink height / engine ink height of the line."""
+    from . import naturalness as N
+
+    rows, _ = N.universe("harvest")
+    with engine_knobs.use({"hooks_scale": 0.0, "flicks_scale": 0.0}):
+        syn = N.synth_seeds(rows, [seed], keep_polys=True)[seed]
+    lines = []
+    for r, (o, _why) in zip(rows, syn):
+        if o is None:
+            continue
+        k = r["h_pt"] / N.ink_height(o["polys"])
+        lines.append((k, [np.asarray(p, float) for p in r["polys"]], [np.asarray(p, float) * k for p in o["polys"]]))
+    return lines
+
+
+def fit(out: Path | None = HOOK_TABLE, seed: int = 0, lines: list | None = None) -> dict:
+    """Fit the hook table from harvest-split real ink vs the current engine (`harvest_lines`) writing the same labels.
+    Hook shapes are stored in engine units at fontsize 13 (real pt / k). Writes `out` (refuses to overwrite) unless
+    out is None."""
+    if out is not None and Path(out).exists():
+        raise FileExistsError(f"refusing to overwrite {out}")
+    lines = harvest_lines(seed) if lines is None else lines
+    k_med = float(np.median([k for k, _, _ in lines]))
+    rng = np.random.RandomState(0)
+
+    def cls(q: np.ndarray) -> str:
+        return _cls(q, FIT_FLAT_DX, FIT_FLAT_RATIO)
+
+    res: dict[str, Any] = {
+        "version": 1,
+        "source": "data/route2_seq/trajectories_6d.npz, harvest note split only (naturalness.note_split)",
+        "units": "engine units at fontsize 13 (real pt / per-line real-to-engine scale)",
+        "k_med": round(k_med, 4),
+        "turn_thresh_deg": TURN_T,
+        "min_pts": 5,
+        "step_pt": 2.0,
+        "flat_dx_pt": FIT_FLAT_DX,
+        "flat_ratio": FIT_FLAT_RATIO,
+        "cells": {},
+    }
+    for side, rev in (("start", False), ("end", True)):
+        real: dict[str, list] = {}
+        eng: dict[str, list] = {}
+        for k, rq, eq in lines:
+            kl = k if 1.0 <= k <= 3.2 else k_med
+            for q in rq:
+                if len(q) >= 5:
+                    b, t, h = _fit_end(q, rev)
+                    real.setdefault(f"{cls(q)}:{b}", []).append((t, [v / kl for v in h]))
+            for q in eq:
+                if len(q) >= 5:
+                    b, t, _h = _fit_end(q, rev)
+                    eng.setdefault(f"{cls(q)}:{b}", []).append(t)
+        pooled = {}
+        for c in sorted(set(real) | set(eng)):
+            rc, ec = real.get(c, []), eng.get(c, [])
+            if len(rc) < FIT_MIN_N or len(ec) < FIT_MIN_N:
+                continue
+            rr = float(np.mean([t > TURN_T for t, _ in rc]))
+            re_ = float(np.mean([t > TURN_T for t in ec]))
+            hk = [h for t, h in rc if t > TURN_T]
+            sel = rng.choice(len(hk), min(FIT_MAX_HOOKS, len(hk)), replace=False) if hk else []
+            pooled[c] = {
+                "p": round(max(0.0, (rr - re_) / max(1.0 - re_, 1e-6)), 4),
+                "r_real": round(rr, 4),
+                "r_eng": round(re_, 4),
+                "n_real": len(rc),
+                "n_eng": len(ec),
+                "mean_turn_real": round(float(np.mean([t for t, _ in rc])), 1),
+                "mean_turn_eng": round(float(np.mean(ec)), 1),
+                "hooks": [[round(float(v), 3) for v in hk[i]] for i in sel],
+            }
+        res["cells"][side] = pooled
+    if out is not None:
+        Path(out).write_text(json.dumps(res, separators=(",", ":")), encoding="utf-8")
+    return res
+
+
+if __name__ == "__main__":
+    import sys
+
+    tb = fit(Path(sys.argv[1]) if len(sys.argv) > 1 else HOOK_TABLE)
+    print(json.dumps({"k_med": tb["k_med"], "cells": {s: len(c) for s, c in tb["cells"].items()}}))

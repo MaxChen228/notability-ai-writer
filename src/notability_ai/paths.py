@@ -23,7 +23,11 @@ DIFFINK = THIRD_PARTY / "DiffInk"
 PENMARK = DATA / "penmark_card"
 CARD = PENMARK / "personal_card.json"
 CARD_SHEET = PENMARK / "personal_card_sheet.png"
-HOOK_TABLE = PENMARK / "e1_hooks.json"  # stroke_hooks.fit (harvest-split real ink)
+# Fitted engine tables (harvest-split real ink; never opt/audit). Generators: see the loader of each.
+HOOK_TABLE = PENMARK / "hooks.json"  # pen-landing hooks / end flicks: python -m notability_ai.stroke_hooks
+HBAR_BANK = PENMARK / "hbar_bank.json"  # hand-drawn bar residuals: python -m notability_ai.hbar_bank
+WILD_CARD = PENMARK / "wild_card.json"  # in-context wild glyph variants: python -m notability_ai.wild_bank build
+GLYPH_RATIOS = PENMARK / "glyph_ratios.json"  # in-context letter height ratios: python -m notability_ai.glyph_ratios <out>
 LAYOUT_FIT = DATA / "layout_fit"
 LAYOUT_BANK = LAYOUT_FIT / "layout_bank.json"
 STUDIO_DATA = DATA / "studio"

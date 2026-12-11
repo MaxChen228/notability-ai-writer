@@ -1,7 +1,12 @@
 """Process-global engine knobs: tunable constants that experiments / `nbw score --knobs` override.
 
-Every field's default reproduces the shipped engine exactly (tests/test_golden.py pins that), so a knob
-only changes output when someone sets it. Engine code reads `current()` at call time, never caches it.
+Defaults = the shipped engine (tests/test_golden.py pins its output). Shipped 2026-12 (naturalness round 2): the
+fidelity-gated config of the round-1/2 research (E4 size-matched variants with the user's own variance, E5 letter
+proportions + descender stretch, F3 math geometry); opt AUC 0.9489 -> 0.9159, audit 0.9255 -> 0.8814, `nbw
+fidelity` PASS. The pre-ship engine stays reachable: `LEGACY` holds its values for every changed field
+(`nbw score --knobs '<LEGACY as JSON>'`; tests/test_golden.py pins it too). Research knobs that did not pass the
+fidelity gate (hooks, bank bars, wild glyphs, jitter, prose gaps, F1/F2) default off. Engine code reads `current()`
+at call time, never caches it.
 
 Sources, in increasing precedence:
   1. defaults (the dataclass)
@@ -27,12 +32,12 @@ SIZE_MATCH_MODES = ("off", "units", "uniform")
 class Knobs:
     # route1_bank: intra-symbol variant height variation kept around the symbol median
     # (scale = 1 + damp_gain * (variant_h / median_h - 1), clipped to 1 +- damp_clip)
-    damp_gain: float = 0.25
-    damp_clip: float = 0.05
+    damp_gain: float = 1.0
+    damp_clip: float = 0.15
     # route1_bank pick_size_matched variant preference. "off": legacy (page-pt target height vs card-unit variant
     # height, so in practice always the 6 smallest variants); "units": target converted to card units
     # (target_h / sc_global); "uniform": no size preference (any variant outside the LRU window).
-    size_match_fix: str = "off"
+    size_match_fix: str = "uniform"
     # route1_bank per-glyph rigid jitter, iid per bank glyph, truncated at jit_trunc SDs (0 = off):
     # log-scale SD, rotation SD (rad, about the glyph anchor), vertical offset SD (em = font size).
     # Horizontal offsets are not jittered here: tex_box_engine re-anchors every glyph box at its ink minx.
@@ -47,7 +52,7 @@ class Knobs:
     p_wild: float = 0.0
     wild_min: int = 20  # a symbol uses the wild bank only with at least this many accepted wild variants
     wild_top: int = 0  # > 0: only the wild_top symbols with the most wild variants (0 = every eligible symbol)
-    wild_card: str = "e3_wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
+    wild_card: str = "wild_card.json"  # wild card file (relative to data/penmark_card, or absolute)
 
     # E2 hand-drawn horizontal bars (hbar_bank): "off" | "bank" (harvested real bar residuals)
     hbar_mode: str = "off"
@@ -59,14 +64,14 @@ class Knobs:
     # route1_bank._letter_scale (E5 vertical proportions): letter height ratio (to the x-height) =
     # (1 - letter_spring) * clip(card ratio, letter_clamp * ideal) + letter_spring * ideal, then the scale is kept
     # within letter_band (single glyphs) / lig_band (ligatures) times the card's global scale.
-    letter_spring: float = 0.48
-    letter_clamp: tuple[float, float] = (0.78, 1.28)
-    letter_band: tuple[float, float] = (0.76, 1.24)
+    letter_spring: float = 0.0
+    letter_clamp: tuple[float, float] = (0.5, 1.6)
+    letter_band: tuple[float, float] = (0.5, 1.6)
     lig_band: tuple[float, float] = (0.86, 1.14)
     # ideal ratios: "" = symbols.IDEAL_HEIGHT_RATIO; else a glyph_ratios table (per-symbol, then per-class medians)
     ratio_table: str = ""
     # stretch of the ink below the baseline for glyphs that dip under it (descenders); 1 = card shape
-    desc_stretch: float = 1.0
+    desc_stretch: float = 1.5
     # engine x-height as a fraction of the font size
     xh_frac: float = 0.56
     # deslant (E5): add deslant * max(0, tan(symbol's median card lean) - tan(slant_target_deg)) to the glyph shear
@@ -128,22 +133,22 @@ class Knobs:
     # above the rescaled base); off = the base grows into a fixed accent (a \vec arrow cutting through B / E)
     accent_follow: bool = False
 
-    # F3 math geometry (defaults = shipped TeX-like layout). Calibrated against the user's real glyph boxes
+    # F3 math geometry (LEGACY = the old TeX-like layout). Calibrated against the user's real glyph boxes
     # (data/layout_fit fits, harvest notes): real fraction bars span about the content width, not content + 2x3.5pt.
     # tex_box_engine fraction bar: width = max(widest of num/den, frac_min_w) + 2 * frac_pad (pt), times
     # lognormal(frac_w_sd) (never below FRAC_MIN_COVER of the content); num/den clearances (4.0 / 4.6pt) * frac_gap
-    frac_pad: float = 3.5
-    frac_min_w: float = 12.0
-    frac_w_sd: float = 0.0
-    frac_gap: float = 1.0
+    frac_pad: float = 0.0
+    frac_min_w: float = 6.0
+    frac_w_sd: float = 0.12
+    frac_gap: float = 0.85
     # tex_box_engine: first-level sub/superscript boxes scaled by this about their anchor (sub top, sup bottom)
-    script_scale: float = 1.0
+    script_scale: float = 0.86
     # math axis height (fraction of the font size) for centred glyphs (= + - brackets, big operators, fraction bars)
-    math_axis: float = 0.34
+    math_axis: float = 0.27
     # route1_bank glyph heights: brackets (1.12 fs), big operators (1.42 / 1.78 fs), '+' / '±' (0.58 fs)
-    bracket_h: float = 1.0
-    tall_op_h: float = 1.0
-    plus_h: float = 1.0
+    bracket_h: float = 0.8
+    tall_op_h: float = 0.72
+    plus_h: float = 0.85
 
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
@@ -172,6 +177,27 @@ class Knobs:
 
 
 DEFAULT = Knobs()
+
+# The pre-ship engine (before 2026-12): its value for every field whose default changed when the research config
+# shipped. `use(LEGACY)` / `nbw score --knobs '<json.dumps(LEGACY)>'` writes exactly as the old engine did.
+LEGACY: dict[str, Any] = {
+    "damp_gain": 0.25,
+    "damp_clip": 0.05,
+    "size_match_fix": "off",
+    "letter_spring": 0.48,
+    "letter_clamp": (0.78, 1.28),
+    "letter_band": (0.76, 1.24),
+    "desc_stretch": 1.0,
+    "frac_pad": 3.5,
+    "frac_min_w": 12.0,
+    "frac_w_sd": 0.0,
+    "frac_gap": 1.0,
+    "script_scale": 1.0,
+    "math_axis": 0.34,
+    "bracket_h": 1.0,
+    "tall_op_h": 1.0,
+    "plus_h": 1.0,
+}
 
 
 def from_mapping(d: Mapping[str, Any] | None, base: Knobs = DEFAULT) -> Knobs:

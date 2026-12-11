@@ -64,7 +64,10 @@ def fit(fits: Path = LAYOUT_FIT / "fits.jsonl", labeled: Path = ROUTE2_SEQ / "li
 def load(path: str) -> tuple[dict[str, float], dict[str, float]]:
     """(per-symbol, per-class) ratios from a fitted table; a relative path is taken from the repo root."""
     p = Path(path)
-    d = json.loads((p if p.is_absolute() else ROOT / p).read_text(encoding="utf-8"))
+    p = p if p.is_absolute() else ROOT / p
+    if not p.exists():
+        raise FileNotFoundError(f"glyph ratio table {p} missing; build it with `uv run python -m notability_ai.glyph_ratios {p}`")
+    d = json.loads(p.read_text(encoding="utf-8"))
     return d["symbol"], d["class"]
 
 

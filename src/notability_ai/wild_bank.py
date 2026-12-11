@@ -17,7 +17,7 @@ Harvest (build time, `python -m notability_ai.wild_bank build`):
      never judged by a model that saw it) must agree with the label; confusable sets need a higher probability.
      `refilter` re-applies (tightened) thresholds to a built card without re-harvesting.
 Runtime: route1_bank.LosslessPersonalBank._pick_wild (knobs p_wild, wild_min, wild_top, wild_card).
-Output: data/penmark_card/e3_wild_card.json, same variant schema as personal_card.json plus provenance
+Output: data/penmark_card/wild_card.json, same variant schema as personal_card.json plus provenance
 (line_id, note, pos B/M/E, left/right neighbours, fit residuals, classifier probability).
 """
 
@@ -35,11 +35,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .paths import CARD, PENMARK, ROUTE2_SEQ
+from .paths import CARD, PENMARK, ROUTE2_SEQ, WILD_CARD
 
 log = logging.getLogger(__name__)
 
-WILD_CARD = PENMARK / "e3_wild_card.json"
 ENGINE_FS = 13.0  # layout_fit renders at this font size
 ENGINE_XH_PT = ENGINE_FS * 0.56  # x-height the bank targets at that size (route1_bank._render_variant x_h_target)
 MIN_IOU = 0.6  # padded IoU between the harvested whole-stroke ink box and the fitted engine glyph box
@@ -466,16 +465,14 @@ _POOL_CACHE: dict[str, dict[str, list[dict]]] = {}
 
 
 def load_symbols(path: str | Path) -> dict[str, list[dict]]:
-    """Wild variants per bank key (raw, uncalibrated; cached per path). Missing file -> empty pool."""
+    """Wild variants per bank key (raw, uncalibrated; cached per path). Missing file -> FileNotFoundError."""
     p = Path(path)
     p = p if p.is_absolute() else PENMARK / p
     k = str(p)
     if k not in _POOL_CACHE:
         if not p.exists():
-            log.warning("wild card %s not found; p_wild has no effect", p)
-            _POOL_CACHE[k] = {}
-        else:
-            _POOL_CACHE[k] = {s: vs for s, vs in json.loads(p.read_text(encoding="utf-8")).get("symbols", {}).items() if vs}
+            raise FileNotFoundError(f"wild card {p} missing; build it with `uv run python -m notability_ai.wild_bank build --out {p}`")
+        _POOL_CACHE[k] = {s: vs for s, vs in json.loads(p.read_text(encoding="utf-8")).get("symbols", {}).items() if vs}
     return _POOL_CACHE[k]
 
 

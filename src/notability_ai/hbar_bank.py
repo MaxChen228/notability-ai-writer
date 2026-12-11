@@ -6,7 +6,7 @@ backtracking and a bow; the card's '=' / '-' and the synthesized rules are nearl
 (never opt/audit), de-tilted and normalized to unit x-extent; a bar of any length is drawn by picking a
 bank stroke of similar length and stretching it along the target chord.
 
-Bank file (`data/penmark_card/e2_hbar_bank.json`, built by `python -m notability_ai.hbar_bank`):
+Bank file (`data/penmark_card/hbar_bank.json`, built by `python -m notability_ai.hbar_bank`):
   entries[i] = {len: x-extent in engine pt (fontsize 13), tilt: fitted angle (rad, y down), uv: [[u, v], ...]}
   u = position along the fitted line / extent (0..1, may overshoot on backtracks), v = offset / extent.
 """
@@ -23,9 +23,9 @@ from pathlib import Path
 import numpy as np
 
 from . import engine_knobs
-from .paths import PENMARK
+from .paths import HBAR_BANK
 
-BANK_PATH = PENMARK / "e2_hbar_bank.json"
+BANK_PATH = HBAR_BANK
 FLAT_YX = 0.25  # flat stroke: y extent < FLAT_YX * x extent (same rule as the naturalness flat-stroke feature)
 MIN_W_OVER_H = 0.25  # ... and x extent > MIN_W_OVER_H * line ink height
 K_NEAREST = 24  # sample among the K bank strokes nearest in log length
