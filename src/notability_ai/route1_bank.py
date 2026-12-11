@@ -285,6 +285,11 @@ def _merge_bbox(a: tuple[float, float, float, float], b: tuple[float, float, flo
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
+def _axis(fs: float) -> float:
+    """Math axis height above the baseline (knob math_axis x font size): centre of = + - brackets and big operators."""
+    return engine_knobs.current().math_axis * fs
+
+
 def _clamp_scale(value: float, clamp: tuple[float, float]) -> float:
     return min(max(value, clamp[0]), clamp[1])
 
@@ -1009,10 +1014,10 @@ class LosslessPersonalBank:
         mid_y = 0.5 * (ink["ink_y0"] + ink["ink_y1"])
         if key in ("-", "−"):
             target_w = fs * 0.48 * micro_var
-            return _clamp_scale(target_w / src_w, clamp), mid_y, g_base_y - 0.34 * fs
+            return _clamp_scale(target_w / src_w, clamp), mid_y, g_base_y - _axis(fs)
         if key in ("·", "⋅"):
             target_dim = x_h_target * 0.24 * micro_var
-            return _clamp_scale(target_dim / max(src_w, src_h), clamp), mid_y, g_base_y - 0.34 * fs
+            return _clamp_scale(target_dim / max(src_w, src_h), clamp), mid_y, g_base_y - _axis(fs)
         if key == ".":
             target_dim = x_h_target * 0.20 * micro_var
             return _clamp_scale(target_dim / max(src_w, src_h), clamp), ink["ink_y1"], g_base_y
@@ -1027,16 +1032,16 @@ class LosslessPersonalBank:
             return _clamp_scale(target_h_eff / src_h, clamp), ink["ink_y1"] - 0.24 * src_h, g_base_y
         if key in TALL_OPS:
             # Proper commanding display scale for \sum, \prod, \int!
-            ideal_h = fs * (1.78 if key in ("∫", "∬", "∮") else 1.42)
+            ideal_h = fs * (1.78 if key in ("∫", "∬", "∮") else 1.42) * engine_knobs.current().tall_op_h
             sc = _clamp_scale((ideal_h * fit.damped_var * micro_var) / src_h, clamp)
-            return sc, mid_y, g_base_y - 0.34 * fs
+            return sc, mid_y, g_base_y - _axis(fs)
         if key in MATH_OPS:
             sc = self._math_op_scale(key, fit, c, micro_var)
-            return sc, mid_y, g_base_y - 0.34 * fs
+            return sc, mid_y, g_base_y - _axis(fs)
         if key in BRACKETS:
-            ideal_h = fs * 1.12
+            ideal_h = fs * 1.12 * engine_knobs.current().bracket_h
             sc = _clamp_scale((ideal_h * fit.damped_var * micro_var) / src_h, clamp)
-            return sc, mid_y, g_base_y - 0.34 * fs
+            return sc, mid_y, g_base_y - _axis(fs)
         if key in PUNCT_HIGH:
             ideal_h = x_h_target * 0.44
             return _clamp_scale((ideal_h * micro_var) / src_h, clamp), mid_y, g_base_y - 0.74 * fs
@@ -1060,6 +1065,8 @@ class LosslessPersonalBank:
         ideal_h = fs * (
             0.58 if key in ("+", "±", "×", "≤", "≥", "≠", "≈", "≡", "∈", "∉", "⊂", "⊆", "∪", "∩", "⊗", "⊕", "⪰", "⪯", "≻", "≺", "≅", "≃", "≪", "≫") else 0.52
         )
+        if key in ("+", "±"):
+            ideal_h *= engine_knobs.current().plus_h
         raw_h_scaled = fit.sym_med_h * (fit.x_h_target / fit.xh_guide)
         blended_h = 0.82 * ideal_h + 0.18 * min(ideal_h * 1.25, max(ideal_h * 0.78, raw_h_scaled))
         return _clamp_scale((blended_h * fit.damped_var * micro_var) / src_h, clamp)
@@ -1193,7 +1200,7 @@ class LosslessPersonalBank:
         """… (baseline) and ⋯ (centered) ellipsis."""
         pen = c.pen_width(0.74)
         fs = c.fs
-        ym = c.g_base_y - (0.34 * fs if key == "⋯" else 0.08 * fs)
+        ym = c.g_base_y - (_axis(fs) if key == "⋯" else 0.08 * fs)
         x0 = c.gx + 1.0
         d = max(3.5, fs * 0.28)
         sts = [c.stroke([(x0 + k * d - 0.4, ym, 1.1), (x0 + k * d + 0.4, ym + 0.3, 1.1)], pen) for k in range(3)]
@@ -1261,7 +1268,7 @@ class LosslessPersonalBank:
         """⊗ (\\otimes) and ⊕ (\\oplus): ring with a cross or plus."""
         pen = c.pen_width(0.74)
         fs = c.fs
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(fs)
         r = max(4.0, fs * 0.30)
         ring = [(cx + r * math.cos(2 * math.pi * k / 14), cy + r * math.sin(2 * math.pi * k / 14), 0.96) for k in range(15)]
         if key == "⊗":
@@ -1277,7 +1284,7 @@ class LosslessPersonalBank:
         """≪ (\\ll) and ≫ (\\gg): two stacked chevrons."""
         pen = c.pen_width(0.74)
         fs = c.fs
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(fs)
         w, h = max(4.2, fs * 0.32), max(3.6, fs * 0.28)
         sgn = -1.0 if key == "≪" else 1.0
         sts = []
@@ -1295,7 +1302,7 @@ class LosslessPersonalBank:
             s_op, b_op = self._place_glyph(base_op, replace(c, g_base_y=g_base_y - 0.08 * fs, fs=fs * 0.92))
             bar_y = b_op[3] + 2.2
             if "-" in self.bank:
-                s_bar, b_bar = self._place_glyph("-", replace(c, g_base_y=bar_y + 0.34 * fs * 0.78, fs=fs * 0.78))
+                s_bar, b_bar = self._place_glyph("-", replace(c, g_base_y=bar_y + _axis(fs) * 0.78, fs=fs * 0.78))
                 # Center bar horizontally under base_op
                 dx_b = 0.5 * (b_op[0] + b_op[2]) - 0.5 * (b_bar[0] + b_bar[2])
                 s_bar = [shift_stroke_xy(st, dx_b, 0.0) for st in s_bar]
@@ -1327,7 +1334,7 @@ class LosslessPersonalBank:
         pen = c.pen_width(0.74)
         gx, fs = c.gx, c.fs
         x0, x1 = gx + 1.0, gx + max(11.5, fs * 0.90)
-        cy = c.g_base_y - 0.34 * fs
+        cy = c.g_base_y - _axis(fs)
         gap = max(1.6, fs * 0.12)
         return [
             c.stroke([(x0 + 2.2, cy - gap, 0.95), (x1 - 2.2, cy - gap, 0.95)], pen * 0.9),
@@ -1352,7 +1359,7 @@ class LosslessPersonalBank:
         """∴ (\\therefore) and ∵ (\\because): three dots in a triangle."""
         pen = c.pen_width(0.74)
         fs = c.fs
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(fs)
         d = max(2.6, fs * 0.21)
         coords = [(cx, cy - d), (cx - d, cy + d), (cx + d, cy + d)] if key == "∴" else [(cx - d, cy - d), (cx + d, cy - d), (cx, cy + d)]
         sts = [c.stroke([(px - 0.5, py, 1.12), (px + 0.5, py + 0.3, 1.12)], pen) for px, py in coords]
@@ -1362,7 +1369,7 @@ class LosslessPersonalBank:
         """≅ (\\cong) and ≃ (\\simeq): tilde over one or two bars."""
         pen = c.pen_width(0.74)
         fs = c.fs
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(fs)
         w = max(7.0, fs * 0.56)
         ty = cy - 2.4
         tilde = [(cx - w * 0.5, ty + 0.9, 0.9), (cx - w * 0.17, ty - 0.9, 1.02), (cx + w * 0.17, ty + 0.9, 1.02), (cx + w * 0.5, ty - 0.9, 0.9)]
@@ -1393,7 +1400,7 @@ class LosslessPersonalBank:
     def _draw_circle_op(self, key: str, c: _GlyphCell):
         """∘ (\\circ): small ring."""
         pen = c.pen_width(0.74)
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * c.fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(c.fs)
         r = max(2.0, c.fs * 0.16)
         ring = [(cx + r * math.cos(2 * math.pi * k / 10), cy + r * math.sin(2 * math.pi * k / 10), 0.98) for k in range(11)]
         return [c.stroke(ring, pen * 0.9)], (cx - r, cy - r, cx + r, cy + r)
@@ -1423,7 +1430,7 @@ class LosslessPersonalBank:
     def _draw_star(self, key: str, c: _GlyphCell):
         """⋆ (\\star): asterisk-like cross."""
         pen = c.pen_width(0.74)
-        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - 0.34 * c.fs
+        cx, cy = c.gx + 0.5 * c.adv, c.g_base_y - _axis(c.fs)
         r = max(2.8, c.fs * 0.22)
         sts = [
             c.stroke([(cx, cy - r, 0.95), (cx, cy + r, 0.95)], pen * 0.88),
@@ -1474,7 +1481,7 @@ class LosslessPersonalBank:
     def _draw_overline(self, c: _GlyphCell, cx: float, ay: float, w: float):
         """¯ bar: reuses the card's real '-' when available."""
         if "-" in self.bank:
-            s_b, b_b = self._place_glyph("-", replace(c, g_base_y=ay + 0.34 * c.fs * 0.72, fs=c.fs * 0.72))
+            s_b, b_b = self._place_glyph("-", replace(c, g_base_y=ay + _axis(c.fs) * 0.72, fs=c.fs * 0.72))
             if s_b:
                 return s_b, b_b
         pen = c.pen_width(0.74)

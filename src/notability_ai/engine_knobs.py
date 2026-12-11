@@ -87,6 +87,23 @@ class Knobs:
     flicks_scale: float = 0.0
     hooks_size: float = 1.0
 
+    # F3 math geometry (defaults = shipped TeX-like layout). Calibrated against the user's real glyph boxes
+    # (data/layout_fit fits, harvest notes): real fraction bars span about the content width, not content + 2x3.5pt.
+    # tex_box_engine fraction bar: width = max(widest of num/den, frac_min_w) + 2 * frac_pad (pt), times
+    # lognormal(frac_w_sd) (never below FRAC_MIN_COVER of the content); num/den clearances (4.0 / 4.6pt) * frac_gap
+    frac_pad: float = 3.5
+    frac_min_w: float = 12.0
+    frac_w_sd: float = 0.0
+    frac_gap: float = 1.0
+    # tex_box_engine: first-level sub/superscript boxes scaled by this about their anchor (sub top, sup bottom)
+    script_scale: float = 1.0
+    # math axis height (fraction of the font size) for centred glyphs (= + - brackets, big operators, fraction bars)
+    math_axis: float = 0.34
+    # route1_bank glyph heights: brackets (1.12 fs), big operators (1.42 / 1.78 fs), '+' / '±' (0.58 fs)
+    bracket_h: float = 1.0
+    tall_op_h: float = 1.0
+    plus_h: float = 1.0
+
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
             raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")
@@ -96,6 +113,11 @@ class Knobs:
             raise ValueError(f"knob hbar_mode must be 'off' or 'bank', got {self.hbar_mode!r}")
         if self.hbar_scope not in ("all", "rules", "glyphs"):
             raise ValueError(f"knob hbar_scope must be 'all', 'rules' or 'glyphs', got {self.hbar_scope!r}")
+        for name in ("script_scale", "bracket_h", "tall_op_h", "plus_h", "frac_gap"):
+            if not 0.3 <= getattr(self, name) <= 2.0:
+                raise ValueError(f"knob {name} must be in [0.3, 2.0], got {getattr(self, name)!r}")
+        if self.frac_w_sd < 0.0 or self.frac_min_w < 0.0:
+            raise ValueError("knobs frac_w_sd and frac_min_w must be >= 0")
 
     def hbar(self, scope: str) -> bool:
         """Bank bars are on for `scope` ("rules" or "glyphs")."""
