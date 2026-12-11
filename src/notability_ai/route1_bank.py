@@ -38,6 +38,9 @@ from .symbols import (
 
 # Card glyphs whose straight horizontal strokes E2 (`hbar_mode="bank"`) redraws with harvested real bars.
 HBAR_GLYPHS = frozenset("=-−+±≠≡→⇒")
+# Glyphs told apart from a twin mostly by size (o/O/0, x/X/×, comma/apostrophe ...): knob jit_twins scales their
+# per-glyph rigid jitter, which otherwise turns a small o into O or a comma into an apostrophe.
+SIZE_TWINS = frozenset("cCoO0sSuUvVwWxX×zZpPkK,.'`;:·⋅")
 
 
 def _pts_to_catmull_bezier_stroke(pts: list[tuple[float, float, float]], dur_ms: int = 160) -> dict[str, Any]:
@@ -351,6 +354,8 @@ class LosslessPersonalBank:
         # Wild in-context variants (knob p_wild), calibrated against this card; keyed by the knobs that select them.
         self._wild: dict[str, list[dict[str, Any]]] = {}
         self._wild_key: tuple | None = None
+        # True while the tex engine writes a \text run (prose knobs text_wild / text_jit / text_deslant_deg)
+        self.text_run: bool = False
         if labeled_bank_path and Path(labeled_bank_path).exists():
             self.load(labeled_bank_path)
 
@@ -639,10 +644,11 @@ class LosslessPersonalBank:
     def _pick_wild(self, key: str) -> dict[str, Any] | None:
         """With probability p_wild, one of the user's in-context wild variants of `key` (LRU like the card)."""
         kn = engine_knobs.current()
+        p_wild = kn.p_wild * (kn.text_wild if self.text_run else 1.0)
         if kn.p_wild <= 0.0:
             return None
         pool = self._wild_pool(kn).get(key)
-        if not pool or self.rng.random() >= kn.p_wild:
+        if not pool or self.rng.random() >= p_wild:
             return None
         recent = self._recent_ids.get(key, [])
         chosen = self.rng.choice([v for v in pool if v["id"] not in recent] or pool)
@@ -862,14 +868,17 @@ class LosslessPersonalBank:
         )
         sc, src_my, dst_my = self._scale_for_glyph(key, fit, c, micro_var)
         # descender knob: lengthen only the part below the baseline anchor (g, y, p, ligatures that dip, f, Q, J)
-        below = kn.desc_stretch if stat and stat["cons_dip"] > 0.05 else 1.0
+        below = kn.desc_stretch if stat and stat["cons_dip"] > 0.05 and (kn.desc_scope == "all" or any(ch in DESCENDERS for ch in key)) else 1.0
 
         dst_mx = c.gx + 0.48 * c.adv
         # Biomechanical AR(1) rotation, shear, and aspect (smooth wrist inertia instead of IID noise!)
         rot = c.line_slope + self._motor_rot + self.rng.uniform(-0.004, 0.004)
         if kn.jit_ls or kn.jit_rot or kn.jit_dy:
-            sc, rot, dst_my = self._rigid_jitter(kn, sc, rot, dst_my, c.fs)
+            gain = (kn.text_jit if self.text_run else 1.0) * (kn.jit_twins if key in SIZE_TWINS else 1.0)
+            sc, rot, dst_my = self._rigid_jitter(kn, sc, rot, dst_my, c.fs, gain)
         shear_x = self._motor_shear + self.rng.uniform(-0.008, 0.008)
+        if self.text_run and kn.text_deslant_deg:
+            shear_x += math.tan(math.radians(kn.text_deslant_deg))
         if kn.deslant:
             shear_x += kn.deslant * max(0.0, self._symbol_lean(key) - math.tan(math.radians(kn.slant_target_deg)))
         aspect_x = self._motor_aspect * self.rng.uniform(0.99, 1.01)
@@ -927,11 +936,12 @@ class LosslessPersonalBank:
             x0, y0, x1, y1 = min(x0, *xs), min(y0, *ys), max(x1, *xs), max(y1, *ys)
         return out, (x0, y0, x1, y1)
 
-    def _rigid_jitter(self, kn: engine_knobs.Knobs, sc: float, rot: float, dst_my: float, fs: float) -> tuple[float, float, float]:
-        """Per-glyph iid rigid jitter (knobs jit_*): log-scale, rotation about the anchor, vertical offset."""
-        sc *= math.exp(kn.jit_ls * self._trunc_gauss(kn.jit_trunc))
-        rot += kn.jit_rot * self._trunc_gauss(kn.jit_trunc)
-        dst_my += kn.jit_dy * fs * self._trunc_gauss(kn.jit_trunc)
+    def _rigid_jitter(self, kn: engine_knobs.Knobs, sc: float, rot: float, dst_my: float, fs: float, gain: float = 1.0) -> tuple[float, float, float]:
+        """Per-glyph iid rigid jitter (knobs jit_*, times `gain`): log-scale, rotation about the anchor, vertical offset.
+        The draws do not depend on `gain`, so the random stream stays aligned across gains (paired comparisons)."""
+        sc *= math.exp(gain * kn.jit_ls * self._trunc_gauss(kn.jit_trunc))
+        rot += gain * kn.jit_rot * self._trunc_gauss(kn.jit_trunc)
+        dst_my += gain * kn.jit_dy * fs * self._trunc_gauss(kn.jit_trunc)
         return sc, rot, dst_my
 
     def _trunc_gauss(self, trunc: float) -> float:
@@ -1076,6 +1086,10 @@ class LosslessPersonalBank:
         spring = kn.letter_spring
         clamped_raw = min(ideal_ratio * kn.letter_clamp[1], max(ideal_ratio * kn.letter_clamp[0], raw_ratio))
         eff_ratio = (1.0 - spring) * clamped_raw + spring * ideal_ratio
+        if self.text_run and kn.text_spring:
+            # prose: pull the card's per-letter height ratios (a/e/o ~30% under c/s/x on the card) toward one x-height
+            text_ideal = _ideal_ratio(key, fit.cls, kn.text_ratio_table) if kn.text_ratio_table else ideal_ratio
+            eff_ratio = (1.0 - kn.text_spring) * eff_ratio + kn.text_spring * text_ideal
         sc_raw = (fit.x_h_target * eff_ratio * fit.damped_var * micro_var) / src_h
 
         # Safety band around sc_global so ligatures (es, ing) never shrink 40% & a/e never bloat 1.4x!

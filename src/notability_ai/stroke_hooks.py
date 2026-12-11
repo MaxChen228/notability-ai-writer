@@ -160,15 +160,17 @@ def apply(strokes: list[dict[str, Any]], fontsize: float, rng: random.Random) ->
         size = float(max(bb[2] - bb[0], bb[3] - bb[1]))
         others = [dense[j] for j in by_gid.get(st.get("gid"), []) if j != i and len(dense[j])]
         k = kn.hooks_size / g
+        # knob text_flat_hooks: hooks/flicks on flat strokes of \text runs (E/F/T/I bars, t crossbars) read as arrows
+        gain = kn.text_flat_hooks if c == "flat" and "t" in st.get("lvl", "") else 1.0
         pre = post = None
         u0 = _unit(_at_arc(q, cum, 2 * step) - q[0], np.array([1.0, 0.0]))
-        hook = _pick(tb["cells"]["start"].get(f"{c}:{_bin(u0)}"), kn.hooks_scale, hr)
+        hook = _pick(tb["cells"]["start"].get(f"{c}:{_bin(u0)}"), kn.hooks_scale * gain, hr)
         if hook is not None:
             pre = _fit_bbox(q[0], *_limit(q[0], *_graft_pts(q[0], u0, hook, k), cap), bb)
             if _closes_gap(q[0], *pre, np.vstack([q[cum > 3 * step], *others]), size):
                 pre = None
         u1 = _unit(_at_arc(q, cum, arc - 2 * step) - q[-1], np.array([-1.0, 0.0]))
-        flick = _pick(tb["cells"]["end"].get(f"{c}:{_bin(u1)}"), kn.flicks_scale, hr)
+        flick = _pick(tb["cells"]["end"].get(f"{c}:{_bin(u1)}"), kn.flicks_scale * gain, hr)
         if flick is not None:
             post = _fit_bbox(q[-1], *_limit(q[-1], *_graft_pts(q[-1], u1, flick, k), cap), bb)
             if _closes_gap(q[-1], *post, np.vstack([q[cum < arc - 3 * step], *others]), size):

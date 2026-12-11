@@ -40,6 +40,7 @@ class Knobs:
     jit_rot: float = 0.0
     jit_dy: float = 0.0
     jit_trunc: float = 2.5
+    jit_twins: float = 1.0  # jitter multiplier for size-twin glyphs (route1_bank.SIZE_TWINS: o/O/0, x/X, comma ...)
 
     # route1_bank + wild_bank (E3): probability that a glyph is drawn from the wild in-context bank (the user's own
     # fast in-line glyphs harvested from harvest-split notes) instead of the card; 0 = card only (shipped behaviour).
@@ -77,7 +78,25 @@ class Knobs:
     prose_gap_xh: float = 0.0
     prose_gap_p: float = 1.0
     prose_gap_sigma: float = 0.0
+    # "bbox": the sampled min gap is measured between glyph bounding boxes (E7); "contour": it is added to the optical
+    # (silhouette) kerning gap instead, so a letter can still tuck under an overhang (F, T, W) without a false word gap
+    prose_gap_mode: str = "bbox"
+    prose_gap_cap_xh: float = 0.0  # > 0: cap on the sampled min gap (x-height units); clips the lognormal tail
     word_gap_scale: float = 1.0  # \text inter-word gap
+    # F2 prose (\text runs) fidelity: multipliers on p_wild and on the per-glyph rigid jitter (jit_*) inside \text
+    # (the wild bank holds math-context glyphs; per-glyph iid jitter breaks words apart), an extra uniform deslant of
+    # \text glyphs (degrees, + = more upright), and where desc_stretch applies: "all" glyphs whose card ink dips under
+    # the baseline anchor, or "desc" = only glyphs containing a descender letter (not dipping ligatures like es/is/st)
+    text_wild: float = 1.0
+    text_jit: float = 1.0
+    text_deslant_deg: float = 0.0
+    # \text letters: extra spring of the height ratio toward the ideal (text_ratio_table if set, else the letter ideal)
+    text_spring: float = 0.0
+    # probability that a \text letter group with a card ligature (at, in, es, the, ing ...) is written as that
+    # connected ligature; otherwise its letters are written one by one (1 = always, shipped behaviour)
+    text_lig: float = 1.0
+    text_ratio_table: str = ""
+    desc_scope: str = "all"
     op_gap_scale: float = 1.0  # math gap around = + - etc. (WIDE_OPS / MED_OPS)
     gap_jitter: float = 1.0  # half-width scale of the math hlist gap jitter
 
@@ -86,6 +105,7 @@ class Knobs:
     hooks_scale: float = 0.0
     flicks_scale: float = 0.0
     hooks_size: float = 1.0
+    text_flat_hooks: float = 1.0  # multiplier on both probabilities for flat strokes inside \text runs
 
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
@@ -94,6 +114,10 @@ class Knobs:
             raise ValueError(f"knob jit_trunc must be > 0, got {self.jit_trunc!r}")
         if self.hbar_mode not in ("off", "bank"):
             raise ValueError(f"knob hbar_mode must be 'off' or 'bank', got {self.hbar_mode!r}")
+        if self.prose_gap_mode not in ("bbox", "contour"):
+            raise ValueError(f"knob prose_gap_mode must be 'bbox' or 'contour', got {self.prose_gap_mode!r}")
+        if self.desc_scope not in ("all", "desc"):
+            raise ValueError(f"knob desc_scope must be 'all' or 'desc', got {self.desc_scope!r}")
         if self.hbar_scope not in ("all", "rules", "glyphs"):
             raise ValueError(f"knob hbar_scope must be 'all', 'rules' or 'glyphs', got {self.hbar_scope!r}")
 
