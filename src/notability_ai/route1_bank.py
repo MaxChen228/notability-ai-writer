@@ -38,6 +38,7 @@ from .symbols import (
 
 # Card glyphs whose straight horizontal strokes E2 (`hbar_mode="bank"`) redraws with harvested real bars.
 HBAR_GLYPHS = frozenset("=-−+±≠≡→⇒")
+LOOSE_BAR_GLYPHS = frozenset("=-−+±≡")  # no arrow heads to lose: every flat-ish stroke is a bar (knob hbar_loose)
 
 
 def _pts_to_catmull_bezier_stroke(pts: list[tuple[float, float, float]], dur_ms: int = 160) -> dict[str, Any]:
@@ -882,33 +883,43 @@ class LosslessPersonalBank:
         stroke_w = c.base_width * nib_scale * p_scale
         out = self._transform_variant_strokes(chosen, src_mx, src_my, dst_mx, dst_my, sc, rot, shear_x, aspect_x, stroke_w, c, below)
         if key in HBAR_GLYPHS and kn.hbar("glyphs"):
-            return self._hand_drawn_bars(*out, kn.hbar_amp)
+            return self._hand_drawn_bars(*out, kn.hbar_amp, key=key)
         return out
 
-    def _hand_drawn_bars(self, sts: list[dict[str, Any]], bbox: tuple[float, float, float, float], amp: float):
+    def _hand_drawn_bars(self, sts: list[dict[str, Any]], bbox: tuple[float, float, float, float], amp: float, key: str = ""):
         """E2: redraw the glyph's straight horizontal strokes with harvested real bars (hbar_bank).
 
         Only clean bars are touched (x extent > 35% of the glyph, y/x < 0.25, extent/arc length > 0.85, so a
         one-stroke arrow keeps its head); with several bars (=, ≡, ⇒) the closest approach between any two
         must stay >= 0.4x the original, else amp is halved, then the card glyph is kept as is.
+        Knob hbar_loose: on arrow-free bar glyphs (LOOSE_BAR_GLYPHS) a hooked or bowed bar (y/x < 0.5, extent/arc
+        > 0.6) is redrawn too, so a wild '=' never pairs one clean bar with one curled one (reads as ≈ / ≃).
         """
         dense = [stroke_pts(st) for st in sts]
         gw = max(1e-3, bbox[2] - bbox[0])
+        kn = engine_knobs.current()
+        loose = kn.hbar_loose and key in LOOSE_BAR_GLYPHS
+        yx, straight = (0.5, 0.6) if loose else (0.25, 0.85)
         bars = []
         for i, p in enumerate(dense):
             wx, wy = np.ptp(p[:, 0]), np.ptp(p[:, 1])
             arc = float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
-            if wx > 0.35 * gw and wy < 0.25 * wx and wx / max(arc, 1e-6) > 0.85:
+            if wx > 0.35 * gw and wy < yx * wx and wx / max(arc, 1e-6) > straight:
                 bars.append(i)
         if not bars:
             return sts, bbox
         orig_gap = _min_pair_gap([dense[i] for i in bars])
+        ends = {i: (dense[i][int(np.argmin(dense[i][:, 0]))], dense[i][int(np.argmax(dense[i][:, 0]))]) for i in bars}
+        # knob hbar_multi_dev: on = / ≡ / ⇒ every bar stays within this fraction of the bar gap of its chord (two
+        # bars bowing or waving the same way read as ≈); hooks are capped separately (hbar_hook_pt)
+        max_dev = kn.hbar_multi_dev * orig_gap if orig_gap is not None and kn.hbar_multi_dev > 0.0 else None
         for a in (amp, 0.5 * amp):
             new = {}
             for i in bars:
-                p = dense[i]
-                left, right = p[int(np.argmin(p[:, 0]))], p[int(np.argmax(p[:, 0]))]
-                new[i] = hbar_bank.bar_points(float(left[0]), float(left[1]), float(right[0]), float(right[1]), self.rng, amp=a, keep_tilt=False)
+                left, right = ends[i]
+                new[i] = hbar_bank.bar_points(
+                    float(left[0]), float(left[1]), float(right[0]), float(right[1]), self.rng, amp=a, keep_tilt=False, max_dev=max_dev
+                )
             if orig_gap is None or _min_pair_gap([np.asarray(v) for v in new.values()]) >= 0.4 * orig_gap:
                 break
         else:
