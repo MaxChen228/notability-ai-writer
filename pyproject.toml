@@ -29,7 +29,7 @@ ml = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-notability_ai = ["*.json"]
+notability_ai = ["*.json", "*.swift"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]

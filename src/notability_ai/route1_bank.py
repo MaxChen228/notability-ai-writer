@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import engine_knobs, glyph_ratios, hbar_bank, wild_bank
+from . import engine_knobs, glyph_ratios, hbar_bank, variant_filter, wild_bank
 from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy, stroke_pts
 from .symbols import (
     ASCENDERS,
@@ -362,6 +362,8 @@ class LosslessPersonalBank:
         self._wild_key: tuple | None = None
         # True while the tex engine writes a \text run (prose knobs text_wild / text_jit / text_deslant_deg)
         self.text_run: bool = False
+        # The card file this bank was loaded from (variant_filter is keyed by its content; None = no filtering)
+        self._card_path: Path | None = None
         if labeled_bank_path and Path(labeled_bank_path).exists():
             self.load(labeled_bank_path)
 
@@ -370,6 +372,7 @@ class LosslessPersonalBank:
         if p.suffix == ".json":
             # Curated Penmark-style Virtual Handwriting Card (`personal_card.json`)
             obj = json.loads(p.read_text(encoding="utf-8"))
+            self._card_path = p
             self.median_x_height = float(obj.get("median_x_height", 11.0))
             self.x_height_guide = float(obj.get("x_height_guide", self.median_x_height))
             for sym, variants in obj.get("symbols", {}).items():
@@ -628,9 +631,14 @@ class LosslessPersonalBank:
     def _wild_pool(self, kn: engine_knobs.Knobs) -> dict[str, list[dict[str, Any]]]:
         """Wild variants per key, calibrated like card variants (ink metrics, anchor, pressure) with the card's
         per-symbol consensus, so a wild glyph is scaled and anchored by exactly the same rules."""
-        ck = (kn.wild_card, kn.wild_min, kn.wild_top)
+        filt = kn.variant_filter == "on" and self._card_path is not None
+        ck = (kn.wild_card, kn.wild_min, kn.wild_top, filt and variant_filter.params(kn))
         if self._wild_key != ck:
-            raw = wild_bank.select_pool(wild_bank.load_symbols(kn.wild_card), kn.wild_min, kn.wild_top)
+            syms = wild_bank.load_symbols(kn.wild_card)
+            if filt:  # before select_pool: a symbol whose filtered pool falls under wild_min is not drawn wild
+                ex, _ = variant_filter.wild_decision(self._card_path, wild_bank.resolve(kn.wild_card), kn)
+                syms = {k: [v for v in vs if v["id"] not in ex] for k, vs in syms.items()}
+            raw = wild_bank.select_pool(syms, kn.wild_min, kn.wild_top)
             pool: dict[str, list[dict[str, Any]]] = {}
             for key, vs in raw.items():
                 stat = self._sym_stats.get(key)
@@ -664,7 +672,7 @@ class LosslessPersonalBank:
     def pick_size_matched(self, key: str, target_h: float, fs: float | None = None) -> dict[str, Any] | None:
         """`target_h` is in page pt; `fs` (the glyph's font size) lets knob size_match_fix="units" compare it in
         card units (target_h / sc_global)."""
-        variants = self.bank.get(key)
+        variants = self.drawable(key)
         if not variants:
             return None
         wild = self._pick_wild(key)
@@ -690,6 +698,16 @@ class LosslessPersonalBank:
             recent = recent[-min(5, len(variants) - 1) :]
         self._recent_ids[key] = recent
         return chosen
+
+    def drawable(self, key: str) -> list[dict[str, Any]] | None:
+        """The card variants of `key` the engine may draw: all of them, or (knob variant_filter="on") those the
+        variant filter does not exclude as reading like another symbol."""
+        variants = self.bank.get(key)
+        kn = engine_knobs.current()
+        if not variants or kn.variant_filter == "off" or self._card_path is None:
+            return variants
+        ex, _ = variant_filter.card_decision(self._card_path, kn)
+        return [v for v in variants if v.get("id") not in ex] or variants
 
     def _size_preferred(self, pool: list[dict[str, Any]], target_h: float, fs: float | None) -> list[dict[str, Any]]:
         """Candidate variants (also the breeding parents): the 6 closest to the target height, or the whole pool

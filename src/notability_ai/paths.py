@@ -28,6 +28,8 @@ HOOK_TABLE = PENMARK / "hooks.json"  # pen-landing hooks / end flicks: python -m
 HBAR_BANK = PENMARK / "hbar_bank.json"  # hand-drawn bar residuals: python -m notability_ai.hbar_bank
 WILD_CARD = PENMARK / "wild_card.json"  # in-context wild glyph variants: python -m notability_ai.wild_bank build
 GLYPH_RATIOS = PENMARK / "glyph_ratios.json"  # in-context letter height ratios: python -m notability_ai.glyph_ratios <out>
+# variant confusability readers (cache of personal_card.json + wild_card.json): python -m notability_ai.variant_filter build
+VARIANT_FILTER = PENMARK / "variant_filter.npz"
 LAYOUT_FIT = DATA / "layout_fit"
 LAYOUT_BANK = LAYOUT_FIT / "layout_bank.json"
 STUDIO_DATA = DATA / "studio"

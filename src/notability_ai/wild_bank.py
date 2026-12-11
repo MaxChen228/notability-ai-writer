@@ -464,10 +464,15 @@ def refilter(src: Path, out: Path = WILD_CARD) -> dict:
 _POOL_CACHE: dict[str, dict[str, list[dict]]] = {}
 
 
+def resolve(path: str | Path) -> Path:
+    """Knob wild_card -> file (relative paths are under data/penmark_card)."""
+    p = Path(path)
+    return p if p.is_absolute() else PENMARK / p
+
+
 def load_symbols(path: str | Path) -> dict[str, list[dict]]:
     """Wild variants per bank key (raw, uncalibrated; cached per path). Missing file -> FileNotFoundError."""
-    p = Path(path)
-    p = p if p.is_absolute() else PENMARK / p
+    p = resolve(path)
     k = str(p)
     if k not in _POOL_CACHE:
         if not p.exists():

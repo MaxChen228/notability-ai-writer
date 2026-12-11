@@ -38,6 +38,17 @@ class Knobs:
     # height, so in practice always the 6 smallest variants); "units": target converted to card units
     # (target_h / sc_global); "uniform": no size preference (any variant outside the LRU window).
     size_match_fix: str = "uniform"
+    # variant_filter (card + wild glyph pools): "on" never draws a variant that the three readers of
+    # variant_filter.py (offline OCR in context, a font-trained reader, a reader of the user's own hand) read as
+    # another symbol, relative to that symbol's own variants; "off" = every variant (legacy). vf_tau: a reading B
+    # counts if log P(B) > log P(A) - vf_tau; vf_delta: ... and is > vf_delta nats more B-like than A's variants
+    # typically are; vf_ocr_ratio: OCR read rate at most this share of the symbol's best 3 (and <= 1/2); vf_min_keep:
+    # variants a symbol always keeps (its least flagged ones).
+    variant_filter: str = "on"
+    vf_tau: float = 1.0
+    vf_delta: float = 3.5
+    vf_ocr_ratio: float = 0.5
+    vf_min_keep: int = 3
     # route1_bank per-glyph rigid jitter, iid per bank glyph, truncated at jit_trunc SDs (0 = off):
     # log-scale SD, rotation SD (rad, about the glyph anchor), vertical offset SD (em = font size).
     # Horizontal offsets are not jittered here: tex_box_engine re-anchors every glyph box at its ink minx.
@@ -153,6 +164,10 @@ class Knobs:
     def __post_init__(self) -> None:
         if self.size_match_fix not in SIZE_MATCH_MODES:
             raise ValueError(f"knob size_match_fix: expected one of {SIZE_MATCH_MODES}, got {self.size_match_fix!r}")
+        if self.variant_filter not in ("off", "on"):
+            raise ValueError(f"knob variant_filter must be 'off' or 'on', got {self.variant_filter!r}")
+        if self.vf_min_keep < 1 or self.vf_tau < 0.0 or self.vf_delta < 0.0 or not 0.0 <= self.vf_ocr_ratio <= 1.0:
+            raise ValueError("knobs vf_min_keep >= 1, vf_tau / vf_delta >= 0, vf_ocr_ratio in [0, 1]")
         if self.jit_trunc <= 0.0:
             raise ValueError(f"knob jit_trunc must be > 0, got {self.jit_trunc!r}")
         if self.hbar_mode not in ("off", "bank"):
@@ -184,6 +199,7 @@ LEGACY: dict[str, Any] = {
     "damp_gain": 0.25,
     "damp_clip": 0.05,
     "size_match_fix": "off",
+    "variant_filter": "off",
     "letter_spring": 0.48,
     "letter_clamp": (0.78, 1.28),
     "letter_band": (0.76, 1.24),

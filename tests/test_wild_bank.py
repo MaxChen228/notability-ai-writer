@@ -24,7 +24,7 @@ def test_p_wild_default_off_and_on(tiny_wild):
     assert engine_knobs.DEFAULT.p_wild == 0.0
     bank = LosslessPersonalBank(str(CARD), seed=1)
     assert all(bank.pick_size_matched("x", 10.0).get("source") != "wild" for _ in range(20))
-    with engine_knobs.use({"p_wild": 1.0, "wild_min": 2, "wild_card": str(tiny_wild)}):
+    with engine_knobs.use({"p_wild": 1.0, "wild_min": 2, "wild_card": str(tiny_wild), "variant_filter": "off"}):  # pool mechanics only
         picks = [bank.pick_size_matched("x", 10.0) for _ in range(6)]
         assert all(v["source"] == "wild" and "_anchor_y" in v and "_ink" in v for v in picks)
         assert len({v["id"] for v in picks[:3]}) == 3  # LRU cycles through the pool
