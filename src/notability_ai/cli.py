@@ -221,6 +221,9 @@ def cmd_verify(a) -> dict:
         "golden": "tests/test_golden.py",
         "route2": "tests/test_route2.py",
         "diagram": "tests/test_diagram.py",
+        "circuit": "tests/test_circuit.py",
+        "course": "tests/test_course.py",
+        "extract": "tests/test_extract.py",
     }
     for k, f in tests.items():
         r, lines = _run_job(["-m", "pytest", f])  # -q and no:cacheprovider come from pyproject addopts
@@ -426,6 +429,21 @@ def _agent_cwd() -> None:
     os.chdir(ROOT)
 
 
+def cmd_course_add(a) -> dict:
+    from .course import default_index
+
+    return default_index().add([Path(p).resolve() for p in a.pdfs])
+
+
+def cmd_course_search(a) -> dict:
+    from .course import default_index
+
+    res = default_index().search(a.query, a.k)
+    for h in res["hits"]:
+        h["text"] = h["text"][:200]
+    return res
+
+
 def cmd_agent(a) -> dict:
     _agent_cwd()
     from .agent.handwriting import make_agent
@@ -445,7 +463,7 @@ def cmd_agent(a) -> dict:
         elif kind == "tool":
             print(f"[{d['step']}] {'ok ' if d['ok'] else 'ERR'} {d['name']} ({d['seconds']}s) {d['result'][:200]}", file=sys.stderr)
 
-    model = make_model("openai", a.model, api=a.api, effort=a.effort)
+    model = make_model(a.provider, a.model, api=a.api, effort=a.effort)
     agent = make_agent(model, session=a.session, confirm=confirm, on_event=None if a.quiet else show, max_steps=a.max_steps)
     res = agent.run(a.task)
     return {**res.summary(), "model": model.name, "trace": str(agent.trace.path)}
@@ -459,7 +477,8 @@ def cmd_studio(a) -> None:
     from .studio.server import serve
     from .studio.session import Studio
 
-    studio = Studio(a.session, lambda: make_model("openai", a.model, api=a.api, effort=a.effort))
+    model = lambda: make_model(a.provider, a.model, api=a.api, effort=a.effort)  # noqa: E731
+    studio = Studio(a.session, model, extractor=None if a.no_auto_memory else model)
     srv = serve(studio, a.port)
     url = f"http://127.0.0.1:{a.port}/"
     print(json.dumps({"url": url, "session": str(studio.dir)}), flush=True)
@@ -483,7 +502,7 @@ def cmd_agent_eval(a) -> dict:
 
         return regrade(Path(a.regrade), load_tasks())
     log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr))
-    return run_evals(lambda: make_model("openai", a.model, api=a.api, effort=a.effort), tasks, k=a.k, max_steps=a.max_steps, log=log)
+    return run_evals(lambda: make_model(a.provider, a.model, api=a.api, effort=a.effort), tasks, k=a.k, max_steps=a.max_steps, log=log)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -574,8 +593,16 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("adapt", help="re-learn layout habits from all past notes and audit the card (~15 min)")
     s.add_argument("--workers", type=int, default=8)
     s.set_defaults(fn=cmd_adapt)
+    s = sub.add_parser("course-add", help="index lecture PDFs for the studio agent's search_course (data/course/)")
+    s.add_argument("pdfs", nargs="+")
+    s.set_defaults(fn=cmd_course_add)
+    s = sub.add_parser("course-search", help="what search_course returns for a query")
+    s.add_argument("query")
+    s.add_argument("-k", type=int, default=4)
+    s.set_defaults(fn=cmd_course_search)
     s = sub.add_parser("agent", help="run the handwriting agent on a task (progress on stderr, summary JSON on stdout)")
     s.add_argument("task")
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai", help="model provider (keys: ~/.secrets/<provider>.env)")
     s.add_argument("--model", help="model id (default per provider, or $NBW_LLM_MODEL)")
     s.add_argument("--api", choices=["chat", "responses"], help="wire format (default: responses; gpt-6 needs it for tools + reasoning)")
     s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"], help="reasoning effort (model default if unset)")
@@ -587,15 +614,18 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("studio", help="local web studio: paper + chat, the agent writes live")
     s.add_argument("--session", default="default", help="data/studio/<session> (paper, uploads, chat)")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai", help="model provider (keys: ~/.secrets/<provider>.env)")
     s.add_argument("--model")
     s.add_argument("--api", choices=["chat", "responses"])
     s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
     s.add_argument("--no-open", action="store_true")
+    s.add_argument("--no-auto-memory", action="store_true", help="do not learn preferences from chat messages automatically")
     s.set_defaults(fn=cmd_studio)
     s = sub.add_parser("agent-eval", help="run the agent on evals/tasks.json, grade final state (never publishes)")
     s.add_argument("--k", type=int, default=1, help="attempts per task (pass^k)")
     s.add_argument("--regrade", help="re-grade a stored eval dir with the current checks (no model calls)")
     s.add_argument("--only", nargs="+", help="task ids")
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai", help="model provider (keys: ~/.secrets/<provider>.env)")
     s.add_argument("--model")
     s.add_argument("--api", choices=["chat", "responses"])
     s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])

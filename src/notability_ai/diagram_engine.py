@@ -388,6 +388,7 @@ def build(items: list[Any], rng: random.Random, default_size: float = 1.0, known
     for item in items:
         _start = len(strokes)
         _cid: str | None = None  # component id when this item is a component (its block tracks it for move)
+        _net: dict[str, Any] | None = None  # electrical meaning of the item (circuit_sim reads it back)
         if not isinstance(item, dict):
             raise ValueError(f'each item must be an object like {{"kind": "and", "at": [x, y]}}, got {item!r}')
         kind = str(item.get("kind", "")).strip().lower()
@@ -403,6 +404,7 @@ def build(items: list[Any], rng: random.Random, default_size: float = 1.0, known
             counters[kind] = counters.get(kind, 0) + 1
             cid = str(item.get("id") or f"{kind}{counters[kind]}")
             _cid = cid
+            _net = {"gate": kind}
             if cid in pins:
                 raise ValueError(f"duplicate component id {cid!r}; ids: {sorted(pins)}")
             pins[cid] = {name: list(_xf(p, at, rot, size)) for name, p in pins_local.items()}
@@ -463,6 +465,7 @@ def build(items: list[Any], rng: random.Random, default_size: float = 1.0, known
             else:
                 raise ValueError('wire needs {from, to} pin refs (e.g. "g1.out") or {points: [[x,y],...]}')
             wires.append(pts)
+            _net = {"wire": [[float(p[0]), float(p[1])] for p in pts]}
             wire_refs.append(f"{item.get('from')}->{item.get('to')}" if item.get("from") else "points")
             for p, q in zip(pts, pts[1:]):
                 if math.hypot(q[0] - p[0], q[1] - p[1]) >= 1.0:
@@ -479,7 +482,7 @@ def build(items: list[Any], rng: random.Random, default_size: float = 1.0, known
         else:
             raise ValueError(f"unknown diagram kind {kind!r}; components: {KINDS}; plus wire, path, text")
         if len(strokes) > _start:  # one item = one repair unit: its strokes become one block in the document
-            groups.append({"what": descriptions[-1], "range": [_start, len(strokes)], "cid": _cid})
+            groups.append({"what": descriptions[-1], "range": [_start, len(strokes)], "cid": _cid, "net": _net})
 
     # Deterministic defect detection (perfect coords): the geometry is all here, so wire-through-body
     # crossings are REPORTED instead of left for the model to spot by eye. Rects are shrunk 1pt so pin

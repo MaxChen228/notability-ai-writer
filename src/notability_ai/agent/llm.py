@@ -56,12 +56,22 @@ class Provider:
     secrets_file: str
     api: str = "chat"  # "chat" (/chat/completions, portable) | "responses" (/responses, OpenAI's newer endpoint)
     base_url_env: str | None = None
+    max_tokens: int | None = None  # chat api: room for reasoning + answer where the server default is small
 
 
 PROVIDERS: dict[str, Provider] = {
     # gpt-6-* reject function tools on /chat/completions unless reasoning is off -> Responses API.
     "openai": Provider("openai", None, "OPENAI_API_KEY", "gpt-6-luna", "openai.env", api="responses"),
-}  # OpenAI only for now; another OpenAI-compatible endpoint is one more entry here.
+    # build.nvidia.com (the course's models, free key): OpenAI-compatible, the omni model also reads page images.
+    "nvidia": Provider(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "NVIDIA_API_KEY",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "nvidia.env",
+        max_tokens=8192,
+    ),
+}  # another OpenAI-compatible endpoint is one more entry here.
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -89,7 +99,9 @@ class _OpenAIBase:
         key = env.get(p.key_env)
         if not key:
             raise RuntimeError(f"{p.key_env} not set (env or {SECRETS / p.secrets_file})")
-        self.name = model or env.get("NBW_LLM_MODEL") or p.default_model
+        # NBW_LLM_MODEL names a model of the default provider only: another provider would reject it
+        self.name = model or (env.get("NBW_LLM_MODEL") if provider == "openai" else None) or p.default_model
+        self.max_tokens = p.max_tokens
         self.provider = provider
         self.effort = effort
         url = base_url or (env.get(p.base_url_env) if p.base_url_env else None) or p.base_url
@@ -105,13 +117,24 @@ class OpenAIChatModel(_OpenAIBase):
             kw.update(tools=tools, tool_choice="auto")
         if self.effort:
             kw["reasoning_effort"] = self.effort
+        if self.max_tokens:
+            kw["max_tokens"] = self.max_tokens
         r = self._client.chat.completions.create(**kw)
         ch = r.choices[0]
         m = ch.message
         calls = [ToolCall(c.id, c.function.name, c.function.arguments or "{}") for c in (m.tool_calls or []) if getattr(c, "function", None) is not None]
         u = r.usage
         usage = {"prompt": u.prompt_tokens, "completion": u.completion_tokens} if u else {}
-        return AssistantTurn(m.content or "", calls, usage, ch.finish_reason or "")
+        content, reasoning = _split_thinking(m.content or "")
+        return AssistantTurn(content, calls, usage, ch.finish_reason or "", getattr(m, "reasoning_content", None) or reasoning)
+
+
+def _split_thinking(text: str) -> tuple[str, str]:
+    """Open reasoning models may inline `<think>…</think>` in the content: (answer, reasoning)."""
+    head, sep, tail = text.rpartition("</think>")
+    if not sep:
+        return text, ""
+    return tail.strip(), head.replace("<think>", "").strip()
 
 
 class OpenAIResponsesModel(_OpenAIBase):

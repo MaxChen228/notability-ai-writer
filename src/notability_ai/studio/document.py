@@ -23,7 +23,7 @@ from typing import Any
 
 import fitz
 
-from .. import diagram_engine
+from .. import circuit_sim, diagram_engine
 from ..flow import Builder, draw_grid
 from ..ntb_codec import write_ntb
 from ..pdf_layout import detect_pdf_writable_regions
@@ -53,6 +53,7 @@ class Block:
     bbox: list[float]
     strokes: list[dict] = field(default_factory=list)
     comp: str | None = None  # diagram component id when this block IS a component (pin registry follows moves)
+    net: dict | None = None  # {"gate": kind} or {"wire": [[x, y], ...]}: what the drawn item means electrically
 
 
 def stroke_path(st: dict) -> str:
@@ -157,6 +158,16 @@ class Document:
             return self.title
 
     # ------------------------------------------------------------------ pages & uploads
+    def apply_prefs(self, fontsize: float | None = None, grid: bool = False) -> None:
+        """Remembered preferences, enforced here rather than left to the model: handwriting size, and a grid on a
+        still-untouched blank note."""
+        with self.lock:
+            if fontsize and fontsize != self._cfg["fontsize"]:
+                self._cfg["fontsize"], self._builder = fontsize, None
+            if grid and not self.blocks and len(self.pages) == 1 and self.pages[0].kind == "blank" and not self.pages[0].grid:
+                self.pages = [replace(self.pages[0], grid=True)]
+                self.save()
+
     def add_page(self, after: int | None = None, grid: bool = False) -> int:
         with self.lock:
             self._checkpoint()
@@ -415,6 +426,7 @@ class Document:
                         bb,
                         [_jsonable(s) for s in sts],
                         comp=g.get("cid"),
+                        net=g.get("net"),
                     )
                 )
             for text, sts in label_strokes:
@@ -479,6 +491,14 @@ class Document:
             }
             return blocks, report
 
+    def check_circuit(self, page: int, inputs: dict, outputs: dict, steps: list | None = None) -> dict[str, Any]:
+        """Simulate the logic circuit drawn on `page` (only what is still on the paper counts)."""
+        with self.lock:
+            here = [b for b in self.blocks if b.page == page and b.net]
+            components = {b.comp: (b.net["gate"], self.pin_registry[b.comp]) for b in here if "gate" in b.net}
+            wires = [b.net["wire"] for b in here if "wire" in b.net]
+        return circuit_sim.simulate(components, wires, inputs, outputs, steps)
+
     def erase(self, block_id: str) -> Block:
         with self.lock:
             blk = next((b for b in self.blocks if b.id == block_id), None)
@@ -515,6 +535,7 @@ class Document:
             strokes=strokes,
             bbox=[b.bbox[0] + dx, b.bbox[1] + dy, b.bbox[2] + dx, b.bbox[3] + dy],
             region=[b.region[0] + dx, b.region[1] + dy, b.region[2] + dx, b.region[3] + dy],
+            net={"wire": [[x + dx, y + dy] for x, y in b.net["wire"]]} if b.net and "wire" in b.net else b.net,
         )
         if b.comp and b.comp in self.pin_registry:  # the component moved: its remembered pins move with it
             self.pin_registry[b.comp] = {p: [v[0] + dx, v[1] + dy] for p, v in self.pin_registry[b.comp].items()}
