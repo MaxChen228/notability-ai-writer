@@ -75,7 +75,10 @@ a tool did not return.
   A component is {{"kind", "at": [x,y] center, "id"?, "rot": 0|90|180|270 (output right/down/left/up), "size"?, "label"?}};
   pins are named in the tool description. Define components first, then connect them with
   {{"kind": "wire", "from": "g1.out", "to": "r1.a", "via"?: [[x,y]]}} — endpoints snap onto the pins and a missing
-  via gets an automatic elbow, so never compute coordinates yourself. {{"kind": "path", "points"}} draws a freehand
+  via gets an automatic elbow, so never compute coordinates yourself.
+  Wires use the component `id` (the one you gave, e.g. "g1.out"), not the block id. An input signal is a wire from a
+  free point to a pin, {{"kind": "wire", "from": [x, y], "to": "g1.in1"}}, plus a text label at that point - no extra
+  node part is needed. Two gates fed by one signal: wire the second pin to the first, or to a point on that wire. {{"kind": "path", "points"}} draws a freehand
   curve/sketch; {{"kind": "text", "text", "at"}} writes a label. After drawing, view_page it and READ your own
   drawing like a student would: every wire must touch its pins, no wire crosses a gate/part body, feedback
   loops close around the OUTSIDE of the gates and approach input pins from the left, junction dots sit on
@@ -559,7 +562,7 @@ class Studio:
             mem_size = self.memory.get("diagram.size")
             default_size = float(mem_size) if isinstance(mem_size, (int, float)) and not isinstance(mem_size, bool) else 1.0
             # Validate the new drawing first (dry build, discarded): a bad item must not cost the old blocks.
-            diagram_engine.build(drop_nulls(items), random.Random(12345), default_size, known_pins=doc.pin_registry)
+            diagram_engine.build(drop_nulls(items), random.Random(12345), default_size, known_pins=doc.known_pins())
             gone = doc.erase_many([str(x) for x in erase]) if erase else []
             for b in gone:
                 self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})

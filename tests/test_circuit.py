@@ -51,3 +51,12 @@ def test_combinational_truth_table(tmp_path):
     doc.draw([{"kind": "xor", "id": "x", "at": [200, 200]}])
     rows = doc.check_circuit(0, {"a": "x.in1", "b": "x.in2"}, {"y": "x.out"})["rows"]
     assert [r["y"] for r in rows] == [0, 1, 1, 0]
+
+
+def test_wire_endpoints_models_actually_write(tmp_path):
+    doc = Document(tmp_path / "s")
+    blocks, report = doc.draw([{"kind": "not", "id": "n1", "at": [200, 200]}, {"kind": "node", "id": "A", "at": [100, 200]}])
+    assert report["blocks"][0]["id"] == "n1" and report["blocks"][0]["pins"] == ["in", "out"]
+    doc.draw([{"kind": "wire", "from": "A", "to": f"{blocks[0].id}.in"}, {"kind": "wire", "from": "n1.out", "to": [300, 200]}])
+    res = doc.check_circuit(0, {"a": "A.c"}, {"y": "n1.out"})
+    assert res["problems"] == [] and [r["y"] for r in res["rows"]] == [1, 0]

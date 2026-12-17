@@ -373,9 +373,16 @@ def build(items: list[Any], rng: random.Random, default_size: float = 1.0, known
     warp = _Warp(rng)  # one coherent hand field for the whole drawing (see module docstring)
 
     def pin_ref(ref: Any) -> Pt:
-        if not (isinstance(ref, str) and "." in ref):
-            raise ValueError(f"wire endpoint {ref!r} must look like 'g1.out' (component id + pin); ids so far: {sorted(pins)}")
+        if isinstance(ref, (list, tuple)):  # a free end, e.g. where an input signal enters
+            return _pair(ref, "wire endpoint")
+        every = {**(known_pins or {}), **pins}
+        if not isinstance(ref, str):
+            raise ValueError(f"wire endpoint {ref!r} must be 'g1.out' (component id + pin) or [x, y]")
         cid, _, pin = ref.rpartition(".")
+        if not cid and ref in every and len(every[ref]) == 1:  # a one-pin part (node, ground) needs no pin name
+            cid, pin = ref, next(iter(every[ref]))
+        if not cid:
+            raise ValueError(f"wire endpoint {ref!r} must be 'g1.out' (component id + pin) or [x, y]; component ids: {sorted(every)}")
         for src in (pins, known_pins or {}):  # this call first, then the page registry from earlier draws
             if cid in src:
                 if pin not in src[cid]:

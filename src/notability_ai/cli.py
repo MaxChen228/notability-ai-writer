@@ -490,6 +490,15 @@ def cmd_studio(a) -> None:
         pass
 
 
+def cmd_studio_eval(a) -> dict:
+    _agent_cwd()
+    from .agent.llm import make_model
+    from .studio.evaluate import run as run_evals
+
+    log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr, flush=True))
+    return run_evals(lambda: make_model(a.provider, a.model, effort=a.effort), a.only, log=log)
+
+
 def cmd_agent_eval(a) -> dict:
     _agent_cwd()
     from .agent.evaluate import load_tasks
@@ -621,6 +630,13 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--no-open", action="store_true")
     s.add_argument("--no-auto-memory", action="store_true", help="do not learn preferences from chat messages automatically")
     s.set_defaults(fn=cmd_studio)
+    s = sub.add_parser("studio-eval", help="run the studio agent on evals/studio_tasks.json, grade the paper (never publishes)")
+    s.add_argument("--only", nargs="+", help="task ids")
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai")
+    s.add_argument("--model")
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_studio_eval)
     s = sub.add_parser("agent-eval", help="run the agent on evals/tasks.json, grade final state (never publishes)")
     s.add_argument("--k", type=int, default=1, help="attempts per task (pass^k)")
     s.add_argument("--regrade", help="re-grade a stored eval dir with the current checks (no model calls)")

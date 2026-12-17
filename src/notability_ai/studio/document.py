@@ -359,7 +359,7 @@ class Document:
                 raise ValueError(f"page {page} out of range (0..{len(self.pages) - 1})")
             rng = random.Random(self._cfg["seed"] * 7919 + self._draw_seq)
             self._draw_seq += 1
-            built = diagram_engine.build(items, rng, default_size, known_pins=self.pin_registry)
+            built = diagram_engine.build(items, rng, default_size, known_pins=self.known_pins())
             strokes: list[dict] = list(built["strokes"])
             b = self._get_builder()
             b.warn = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
@@ -473,7 +473,11 @@ class Document:
             _pg = self.pages[page]
             report = {
                 "block": blocks[0].id,
-                "blocks": [{"block": blk.id, "what": blk.lines[0] if blk.lines else "", "bbox": [round(v) for v in blk.bbox]} for blk in blocks],
+                "blocks": [
+                    {"block": blk.id, "what": blk.lines[0] if blk.lines else "", "bbox": [round(v) for v in blk.bbox]}
+                    | ({"id": blk.comp, "pins": sorted(built["pins"][blk.comp])} if blk.comp else {})
+                    for blk in blocks
+                ],
                 "page": page,
                 "bbox": [round(v) for v in bb_all],
                 "view_region": [
@@ -498,6 +502,11 @@ class Document:
             components = {b.comp: (b.net["gate"], self.pin_registry[b.comp]) for b in here if "gate" in b.net}
             wires = [b.net["wire"] for b in here if "wire" in b.net]
         return circuit_sim.simulate(components, wires, inputs, outputs, steps)
+
+    def known_pins(self) -> dict[str, dict[str, list[float]]]:
+        """Pins by component id, and by the block id of the component too (models refer to either)."""
+        by_block = {b.id: self.pin_registry[b.comp] for b in self.blocks if b.comp in self.pin_registry}
+        return {**by_block, **self.pin_registry}
 
     def erase(self, block_id: str) -> Block:
         with self.lock:
