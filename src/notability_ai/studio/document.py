@@ -96,6 +96,7 @@ class Document:
         self.pages: list[Page] = [Page("blank")]
         self.blocks: list[Block] = []
         self.uploads: list[str] = []
+        self.cloud: dict | None = None  # the Notability note this paper is editing (see notability_ai.cloud)
         self.title = "Untitled"
         self._cfg = {"layout": layout, "fontsize": fontsize, "seed": seed}
         self._builder = None
@@ -115,6 +116,7 @@ class Document:
         self.blocks = [Block(**b) for b in d["blocks"]]  # old files lack `comp`: dataclass default covers it
         self.pin_registry = d.get("pins", {}) or {}
         self.uploads = d.get("uploads", [])
+        self.cloud = d.get("cloud")
 
     def save(self) -> None:
         with self.lock:
@@ -124,6 +126,7 @@ class Document:
                 "blocks": [asdict(b) for b in self.blocks],
                 "uploads": self.uploads,
                 "pins": self.pin_registry,
+                "cloud": self.cloud,
             }
             tmp = self.root / "doc.json.tmp"
             tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
@@ -189,6 +192,17 @@ class Document:
                 self.pages = [Page("blank")]
             self.save()
             return len(self.pages)
+
+    def open_cloud(self, note_id: str, title: str, pdf: bytes) -> None:
+        """Replace the paper with a render of a cloud note. Not undoable: undo must not detach ink already saved."""
+        with self.lock:
+            name = f"cloud-{uuid.uuid4().hex[:8]}.pdf"
+            (self.root / "uploads" / name).write_bytes(pdf)
+            self.pages = [Page("pdf", name, i, w=pg.rect.width, h=pg.rect.height) for i, pg in enumerate(fitz.open(stream=pdf, filetype="pdf"))]
+            self.blocks, self.pin_registry, self._undo, self.title = [], {}, [], title
+            self.uploads.append(name)
+            self.cloud = {"note_id": note_id, "title": title, "source": name, "base_pages": len(self.pages), "remote_pages": len(self.pages), "sent": {}}
+            self.save()
 
     def add_upload(self, name: str, data: bytes) -> dict[str, Any]:
         """Store a file; PDFs and images become pages (replacing a still-empty first blank page)."""

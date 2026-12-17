@@ -53,6 +53,12 @@ class MemoryStore:
         key = key.strip()
         if not key:
             raise ValueError("empty key")
+        if key.startswith("plan.") and isinstance(value, str):  # code enforces these: "True" must mean True
+            text = value.strip()
+            if text.lower() in ("true", "false"):
+                value = text.lower() == "true"
+            elif text.replace(".", "", 1).isdigit():
+                value = float(text)
         with self._locked():
             prev = self.entries.get(key, {}).get("value")
             self.entries[key] = {"value": value, "source": source, "updated": time.strftime("%Y-%m-%d %H:%M")}

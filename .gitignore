@@ -24,3 +24,4 @@ __pycache__/
 
 # Compiled local Swift binaries
 scripts/vision_ocr
+tools/*/target/

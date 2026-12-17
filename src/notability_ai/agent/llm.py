@@ -69,7 +69,7 @@ PROVIDERS: dict[str, Provider] = {
         "NVIDIA_API_KEY",
         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         "nvidia.env",
-        max_tokens=8192,
+        max_tokens=32768,  # reasoning tokens count too: 8192 was spent before the first tool call
     ),
 }  # another OpenAI-compatible endpoint is one more entry here.
 

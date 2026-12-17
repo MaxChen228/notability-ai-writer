@@ -1,0 +1,15 @@
+# Appends a batch of edit ops to an existing Notability note (the CLI only writes one stroke per call, as straight
+# segments). Built on the notability CLI's own crates, at the revision installed here.
+[package]
+name = "nb-append"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nb-domain = { git = "https://github.com/Zpankz/notability-cli", rev = "d49dc458f845c775b973f21a0ca6c87f3effd0c1" }
+nb-api = { git = "https://github.com/Zpankz/notability-cli", rev = "d49dc458f845c775b973f21a0ca6c87f3effd0c1" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[workspace]
