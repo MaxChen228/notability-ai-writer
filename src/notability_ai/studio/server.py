@@ -3,8 +3,10 @@
 GET  /                 the page            GET  /events     server-sent events (state, chat, block, ...)
 GET  /static/app.{css,js}  page assets
 GET  /bg/<page>.png    page background     GET  /export     download the paper as .ntb
+GET  /memory           remembered facts    GET  /trace      recent agent trace events
 POST /chat {text}      start a user turn   POST /stop       stop the running turn
 POST /confirm {id,ok}  answer a publish confirmation
+POST /memory {op,...}  remember {key,value,source?} | forget {key}
 POST /upload?name=...  raw file body       POST /page       add a blank page
 POST /edit {op, ...}   user edit: erase {block} | move {block,dx,dy} | undo | delete_page {page} | title {title}
 """
@@ -67,6 +69,12 @@ def make_handler(studio: Studio):
                 except (ValueError, IndexError):
                     png = None
                 return self._send(200, png.read_bytes(), "image/png") if png else self._send(404, b"")
+            if u.path == "/memory":
+                return self._json(200, {"entries": studio.memory.items()})
+            if u.path == "/trace":
+                return self._json(200, {"events": studio.trace_events()})
+            if u.path == "/replay":
+                return self._json(200, {"events": studio.replay_events()})
             if u.path == "/export":
                 out = studio.doc.export_ntb(studio.dir / "export" / f"{safe_name(studio.doc.title)}.ntb")
                 return self._send(
@@ -97,6 +105,15 @@ def make_handler(studio: Studio):
                 if u.path == "/edit":
                     op = str(data.pop("op", ""))
                     return self._json(200, studio.edit(op, **data))
+                if u.path == "/memory":
+                    op = str(data.pop("op", ""))
+                    if op == "remember":
+                        r = studio.memory_remember(str(data["key"]), data.get("value"), str(data.get("source") or "user (studio)"))
+                    elif op == "forget":
+                        r = studio.memory_forget(str(data["key"]))
+                    else:
+                        raise ValueError(f"unknown memory op {op!r}")
+                    return self._json(200, {**r, "entries": studio.memory.items()})
             except Exception as e:
                 return self._json(400, {"error": f"{type(e).__name__}: {e}"})
             self._send(404, b"")

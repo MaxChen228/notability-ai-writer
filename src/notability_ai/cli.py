@@ -220,6 +220,7 @@ def cmd_verify(a) -> dict:
         "studio": "tests/test_studio.py",
         "golden": "tests/test_golden.py",
         "route2": "tests/test_route2.py",
+        "diagram": "tests/test_diagram.py",
     }
     for k, f in tests.items():
         r, lines = _run_job(["-m", "pytest", f])  # -q and no:cacheprovider come from pyproject addopts

@@ -35,7 +35,7 @@ from .paths import CARD
 from .renderer import render_ntb_page_hq
 from .route1_bank import LosslessPersonalBank
 from .strokes import shift_stroke_xy
-from .tex_box_engine import layout_latex_line_texbox
+from .tex_box_engine import SUPPORTED_ENVS, layout_latex_line_texbox
 
 W, H = 612.0, 792.0
 BLANK_REGION = [62.0, 58.0, W - 50.0, H - 48.0]
@@ -121,6 +121,13 @@ class Builder:
                 self.warn["stripped"].append(f"{label}#{idx}:{name}")
         # The engine splits at top-level \left; a dangling "\ " before it breaks mathtext.
         tex = re.sub(r"(?:\\ )+\s*(?=\\left)", "", tex)
+        for _m in re.finditer(r"\\begin\{([a-zA-Z*]+)\}", tex):  # teach, don't explode inside the parser
+            _env = _m.group(1).rstrip("*")
+            if _env not in SUPPORTED_ENVS:
+                raise ValueError(
+                    f"[{label} line {idx}] unsupported environment '{_m.group(1)}': write it as plain lines "
+                    f"(one row per line) or use one of {', '.join(sorted(SUPPORTED_ENVS))}. Nothing was written."
+                )
         stats: dict = {}
         try:
             sts, bb, _ = layout_latex_line_texbox(
@@ -136,8 +143,9 @@ class Builder:
                 stats=stats,
                 layout=self.layout,
             )
-        except Exception as e:  # surface the offending line instead of a stack trace
-            raise ValueError(f"[{label} line {idx}] {type(e).__name__}: {str(e).splitlines()[0][:160]} :: {spec['t']}") from None
+        except Exception as e:  # surface the offending line instead of a stack trace (first NON-EMPTY detail line)
+            _detail = next((ln.strip() for ln in str(e).splitlines() if ln.strip()), "")
+            raise ValueError(f"[{label} line {idx}] {type(e).__name__}: {_detail[:160]} :: {spec['t']}") from None
         if stats.get("scale", 1.0) < SHRINK_WARN:
             self.warn["shrunk"].append(f"{label}#{idx}:x{stats['scale']:.2f}")
         return sts, bb, fs

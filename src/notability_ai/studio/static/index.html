@@ -10,9 +10,16 @@
 <main id="paper"></main>
 <aside id="side">
   <div id="head"><span id="title" contenteditable="plaintext-only" spellcheck="false" title="rename">untitled</span>
+    <button id="memBtn" title="what the agent remembers">memory<span id="memCount"></span></button>
+    <button id="traceBtn" title="agent trace: steps, tools, tokens, time">trace</button>
+    <button id="replayBtn" title="re-play the recorded run: tool calls + drawing, stroke by stroke">▶ replay</button>
     <button id="undo" title="undo (⌘Z)">undo</button>
     <button id="addpage" title="add a blank page">+ page</button>
     <a id="export" href="/export" title="download .ntb">.ntb</a></div>
+  <div id="panel" hidden>
+    <div id="panelHead"><span id="panelTitle"></span><button id="panelClose" title="close">×</button></div>
+    <div id="panelBody"></div>
+  </div>
   <div id="agent" data-state="idle">
     <svg id="face" viewBox="0 0 26 26"><circle class="head" cx="13" cy="13" r="11.5" fill="none" stroke="#111" stroke-width="1.2"/>
       <circle class="eye" cx="9.5" cy="12" r="1.5" fill="#111"/><circle class="eye" cx="16.5" cy="12" r="1.5" fill="#111"/></svg>

@@ -67,6 +67,11 @@ class MemoryStore:
         e = self.entries.get(key)
         return e["value"] if e else default
 
+    def items(self) -> list[dict[str, Any]]:
+        """All entries as {key, value, source, updated}, sorted by key (for the studio memory panel)."""
+        self.entries = self._read()
+        return [{"key": k, **e} for k, e in sorted(self.entries.items())]
+
     def render(self) -> str:
         """Prompt block, stable ordering (keys sorted) so the prefix stays cache-friendly."""
         if not self.entries:

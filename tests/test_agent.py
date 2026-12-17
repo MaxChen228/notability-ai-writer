@@ -78,6 +78,7 @@ def test_memory_persists_and_renders(tmp_path):
     m2 = MemoryStore(p)
     assert m2.get("default_fontsize") == 13
     assert m2.render().splitlines()[0].startswith("- default_fontsize: 13")
+    assert [i["key"] for i in m2.items()] == ["default_fontsize", "folder"]
     assert m2.forget("folder")["removed"] and not MemoryStore(p).forget("folder")["removed"]
 
 
@@ -159,13 +160,26 @@ def test_tool_images():
 
 
 def test_trace_written(tmp_path):
-    from notability_ai.agent.trace import Trace
+    from notability_ai.agent.trace import Trace, read_events
 
     tp = tmp_path / "t.jsonl"
     model = ScriptedModel([AssistantTurn("", [_call("add", {"a": 1, "b": 1})]), AssistantTurn("2")])
     Agent(model, _registry([]), "I", trace=Trace(tp)).run("t")
     kinds = [json.loads(l)["kind"] for l in tp.read_text().splitlines()]
     assert kinds == ["start", "model_call", "turn", "tool", "model_call", "turn", "end"]
+    evs = read_events(tp)
+    assert [e["kind"] for e in evs] == kinds and read_events(tp, limit=2)[-1]["kind"] == "end"
+    assert read_events(tmp_path / "missing.jsonl") == []
+
+
+def test_turn_event_carries_usage(tmp_path):
+    from notability_ai.agent.trace import Trace, read_events
+
+    tp = tmp_path / "t.jsonl"
+    turn = AssistantTurn("", [_call("add", {"a": 1, "b": 1})], usage={"total_tokens": 42, "input_tokens": 30, "output_tokens": 12})
+    Agent(ScriptedModel([turn, AssistantTurn("2")]), _registry([]), "I", trace=Trace(tp)).run("t")
+    turns = [e for e in read_events(tp) if e["kind"] == "turn"]
+    assert turns[0]["usage"] == {"total_tokens": 42, "input_tokens": 30, "output_tokens": 12}
 
 
 def test_handwriting_tools_offline(tmp_path):
@@ -229,3 +243,56 @@ def test_nbw_tools_run_in_process(monkeypatch):
     assert run(["glyphs"])["symbols"] == nbw("glyphs")["symbols"]
     with pytest.raises(NbwError, match="--title is required"):
         nbw("publish", "/nonexistent/x.ntb")
+
+
+def test_completion_gate_requires_confirm_after_edit():
+    """An edit followed by a bare finish is not done: the loop must demand the confirming tool first."""
+    log = []
+    reg = ToolRegistry()
+
+    @reg.tool("draw", params([]))
+    def draw():
+        log.append("draw")
+        return "drawn"
+
+    @reg.tool("view_page", params([]))
+    def view_page():
+        log.append("view")
+        return "seen"
+
+    kw = dict(confirm_tool="view_page", edit_tools=frozenset({"draw"}))
+    turns = [
+        AssistantTurn("", [_call("draw", {}, "d1")]),
+        AssistantTurn("premature done"),
+        AssistantTurn("", [_call("view_page", {}, "v1")]),
+        AssistantTurn("confirmed done"),
+    ]
+    res = Agent(ScriptedModel(turns), reg, "I", **kw).run("t")
+    assert res.status == "done" and res.answer == "confirmed done" and log == ["draw", "view"]
+    # Two reminders max: a model that insists on finishing without confirming is eventually let go.
+    stubborn = [AssistantTurn("", [_call("draw", {}, "d1")]), AssistantTurn("x"), AssistantTurn("y"), AssistantTurn("z done")]
+    res2 = Agent(ScriptedModel(stubborn), reg, "I", **kw).run("t")
+    assert res2.status == "done" and res2.answer == "z done" and log == ["draw", "view", "draw"]
+
+
+def test_compact_history_elides_old_tool_results():
+    from notability_ai.agent.loop import compact_history
+
+    msgs = [{"role": "system", "content": "s"}] + [{"role": "tool", "content": "x" * 5000} for _ in range(10)]
+    compact_history(msgs, keep_full=2, cap_chars=10_000)
+    tool = [m for m in msgs if m["role"] == "tool"]
+    assert len(tool[0]["content"]) < 1000 and "elided" in tool[0]["content"]
+    assert tool[-1]["content"] == "x" * 5000 and tool[-2]["content"] == "x" * 5000  # newest untouched
+    before = [len(m["content"]) for m in tool]
+    compact_history(msgs, keep_full=2, cap_chars=10_000)  # idempotent: stubs are not re-elided
+    assert [len(m["content"]) for m in tool] == before
+
+
+def test_conversation_system_prompt_refreshes_memory(tmp_path):
+    mem = MemoryStore(tmp_path / "m.json")
+    model = ScriptedModel([AssistantTurn("one"), AssistantTurn("two")])
+    conv = Agent(model, _registry([]), "INSTR", memory=mem).conversation()
+    conv.send("first")
+    mem.remember("diagram.size", 2.0)  # learned mid-session must reach the NEXT turn's system prompt
+    conv.send("second")
+    assert "diagram.size" in model.seen[1][0]["content"]

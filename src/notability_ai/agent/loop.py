@@ -58,6 +58,8 @@ class Agent:
     trace: Trace = field(default_factory=lambda: Trace(None))
     on_event: OnEvent | None = None
     keep_images: int = 2  # image messages kept in full; older ones become their captions (context cost)
+    confirm_tool: str | None = None  # verifying tool (e.g. "view_page"): a turn may not end on an unconfirmed edit
+    edit_tools: frozenset[str] = frozenset()  # tools that mutate what confirm_tool verifies
 
     def system_prompt(self) -> str:
         if self.memory is None:
@@ -81,6 +83,8 @@ class Agent:
         specs = self.tools.specs()
         res = RunResult("max_steps", "", 0)
         errors = 0
+        last_edit = last_view = 0  # completion gate: track the last successful edit vs confirm since
+        reminders = 0
         stopped = lambda: stop is not None and stop.is_set()  # noqa: E731
         self._emit("start", model=self.model.name, task=task, tools=[s["function"]["name"] for s in specs])
         for step in range(1, self.max_steps + 1):
@@ -89,6 +93,7 @@ class Agent:
                 break
             res.steps = step
             _prune_images(messages, self.keep_images)
+            compact_history(messages)
             self._emit("model_call", step=step)
             turn = self.model.chat(messages, specs)
             for k, v in turn.usage.items():
@@ -100,10 +105,24 @@ class Agent:
                 content=turn.content,
                 finish=turn.finish_reason,
                 reasoning=turn.reasoning,
+                usage=turn.usage,
                 calls=[{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls],
             )
             if not turn.tool_calls:
                 cut = turn.finish_reason in ("length", "incomplete", "max_output_tokens", "content_filter")
+                if not cut and self.confirm_tool and last_edit > last_view and reminders < 2:
+                    reminders += 1  # completion gate: an unconfirmed edit may not end the turn (max 2 nudges)
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"[harness] You edited the work at step {last_edit} but have not confirmed it with "
+                                f"{self.confirm_tool} since. Call {self.confirm_tool} on the affected region, fix "
+                                "anything wrong, then finish."
+                            ),
+                        }
+                    )
+                    continue
                 res.status, res.answer = ("incomplete" if cut else "done"), turn.content
                 break
             shown: list[Any] = []
@@ -118,6 +137,10 @@ class Agent:
                 res.calls.append({"step": step, "name": call.name, "ok": r.ok, "seconds": r.seconds})
                 self._emit("tool", step=step, name=call.name, arguments=_loads(call.arguments), ok=r.ok, seconds=r.seconds, result=content)
                 errors = 0 if r.ok else errors + 1
+                if r.ok and call.name in self.edit_tools:
+                    last_edit = step
+                if r.ok and call.name == self.confirm_tool:
+                    last_view = step
             if shown:  # tool messages are text-only: the images follow as one user message
                 messages.append(image_message(shown))
             if errors >= self.max_errors:
@@ -136,6 +159,19 @@ def image_message(images: list[Any]) -> dict[str, Any]:
     return {"role": "user", "content": content, "tool_images": True}
 
 
+def compact_history(messages: list[dict[str, Any]], keep_full: int = 6, cap_chars: int = 100_000) -> None:
+    """Bound context growth within a long turn: once the serialized history passes `cap_chars`, elide old
+    tool RESULTS (beyond the last `keep_full`) to a short stub. The trace keeps the full record; the agent
+    can re-fetch current state (view/read tools) — old results are the cheapest context to lose."""
+    if sum(len(str(m.get("content", ""))) for m in messages) <= cap_chars:
+        return
+    idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in idx[:-keep_full] if keep_full else idx:
+        c = messages[i].get("content")
+        if isinstance(c, str) and len(c) > 400 and "elided" not in c:
+            messages[i] = {**messages[i], "content": c[:400] + f"\n…[elided {len(c) - 400} chars to bound context; full result in trace]"}
+
+
 def _prune_images(messages: list[dict[str, Any]], keep: int) -> None:
     idx = [i for i, m in enumerate(messages) if m.get("tool_images") and isinstance(m.get("content"), list)]
     for i in idx[:-keep] if keep else idx:
@@ -151,6 +187,7 @@ class Conversation:
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": agent.system_prompt()}]
 
     def send(self, text: str, stop: threading.Event | None = None) -> RunResult:
+        self.messages[0] = {"role": "system", "content": self.agent.system_prompt()}  # memory may have grown since this conversation started
         return self.agent.run(text, messages=self.messages, stop=stop)
 
 

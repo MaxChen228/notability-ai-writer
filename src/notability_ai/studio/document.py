@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import threading
 import uuid
@@ -22,6 +23,7 @@ from typing import Any
 
 import fitz
 
+from .. import diagram_engine
 from ..flow import Builder, draw_grid
 from ..ntb_codec import write_ntb
 from ..pdf_layout import detect_pdf_writable_regions
@@ -50,6 +52,7 @@ class Block:
     lines: list[Any]
     bbox: list[float]
     strokes: list[dict] = field(default_factory=list)
+    comp: str | None = None  # diagram component id when this block IS a component (pin registry follows moves)
 
 
 def stroke_path(st: dict) -> str:
@@ -95,7 +98,11 @@ class Document:
         self.title = "Untitled"
         self._cfg = {"layout": layout, "fontsize": fontsize, "seed": seed}
         self._builder = None
-        self._undo: list[tuple[list[Page], list[Block], str]] = []
+        self._draw_seq = 0
+        # Component pins by id, remembered across draw calls (and reloads) so a later one-wire repair
+        # can reference pins without recomputing coordinates. Coordinates are page points.
+        self.pin_registry: dict[str, dict[str, list[float]]] = {}
+        self._undo: list[tuple[list[Page], list[Block], str, dict[str, dict[str, list[float]]]]] = []
         if (self.root / "doc.json").exists():
             self._load()
 
@@ -104,12 +111,19 @@ class Document:
         d = json.loads((self.root / "doc.json").read_text(encoding="utf-8"))
         self.title = d.get("title", self.title)
         self.pages = [Page(**p) for p in d["pages"]]
-        self.blocks = [Block(**b) for b in d["blocks"]]
+        self.blocks = [Block(**b) for b in d["blocks"]]  # old files lack `comp`: dataclass default covers it
+        self.pin_registry = d.get("pins", {}) or {}
         self.uploads = d.get("uploads", [])
 
     def save(self) -> None:
         with self.lock:
-            d = {"title": self.title, "pages": [asdict(p) for p in self.pages], "blocks": [asdict(b) for b in self.blocks], "uploads": self.uploads}
+            d = {
+                "title": self.title,
+                "pages": [asdict(p) for p in self.pages],
+                "blocks": [asdict(b) for b in self.blocks],
+                "uploads": self.uploads,
+                "pins": self.pin_registry,
+            }
             tmp = self.root / "doc.json.tmp"
             tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.root / "doc.json")
@@ -120,7 +134,8 @@ class Document:
     UNDO_DEPTH = 50
 
     def _checkpoint(self) -> None:
-        self._undo.append((list(self.pages), list(self.blocks), self.title))
+        pins_copy = {cid: {p: list(v) for p, v in pp.items()} for cid, pp in self.pin_registry.items()}
+        self._undo.append((list(self.pages), list(self.blocks), self.title, pins_copy))
         del self._undo[: -self.UNDO_DEPTH]
 
     def undo(self) -> bool:
@@ -128,7 +143,7 @@ class Document:
         with self.lock:
             if not self._undo:
                 return False
-            self.pages, self.blocks, self.title = self._undo.pop()
+            self.pages, self.blocks, self.title, self.pin_registry = self._undo.pop()
             self.save()
             return True
 
@@ -297,6 +312,12 @@ class Document:
             written = len(lines) - len(rem)
             if not strokes:
                 raise ValueError("nothing fits in that region: use a lower region, another page, or add_page")
+            missing = {k: v - before.get(k, 0) for k, v in b.bank.missing.items() if v > before.get(k, 0)}
+            if missing:  # fail fast: a placeholder dash on paper is worse than a rejected call the model can fix
+                raise ValueError(
+                    f"missing glyphs for {sorted(missing)}: nothing was written. "
+                    "Rewrite those lines without them (English/LaTeX spelling, ASCII only) and retry."
+                )
 
             for s in strokes:
                 s["page"] = page
@@ -305,7 +326,6 @@ class Document:
             blk = Block(uuid.uuid4().hex[:6], page, [float(v) for v in region], list(lines[:written]), bb, [_jsonable(s) for s in strokes])
             self.blocks.append(blk)
             self.save()
-            missing = {k: v - before.get(k, 0) for k, v in b.bank.missing.items() if v > before.get(k, 0)}
             report = {
                 "block": blk.id,
                 "page": page,
@@ -316,6 +336,149 @@ class Document:
             }
             return blk, report
 
+    def draw(self, items: list[Any], page: int | None = None, default_size: float = 1.0) -> tuple[list[Block], dict[str, Any]]:
+        """Draw a circuit/diagram: components + pin wires + freehand paths, labels in the user's glyphs.
+        Returns ONE BLOCK PER ITEM (gate/wire/path) plus one per label, so the agent can move/erase/repair
+        a single part instead of redrawing the whole diagram.
+        Geometry (pins, rotations, elbows) is computed by diagram_engine; invalid items raise ValueError
+        with a model-readable message. Like write(), the strokes are stored once — never re-randomised."""
+        with self.lock:
+            page = len(self.pages) - 1 if page is None else page
+            if not 0 <= page < len(self.pages):
+                raise ValueError(f"page {page} out of range (0..{len(self.pages) - 1})")
+            rng = random.Random(self._cfg["seed"] * 7919 + self._draw_seq)
+            self._draw_seq += 1
+            built = diagram_engine.build(items, rng, default_size, known_pins=self.pin_registry)
+            strokes: list[dict] = list(built["strokes"])
+            b = self._get_builder()
+            b.warn = {"missing": {}, "shrunk": [], "stripped": [], "overflow": []}
+            before = dict(b.bank.missing)
+            label_errors: list[str] = []
+            label_strokes: list[tuple[str, list[dict]]] = []  # each label is its OWN block (move/erase it alone)
+            # Page-level clearance: within-call avoidance already ran in the engine; here a label must also
+            # dodge ink from EARLIER draw calls (wires drawn after this label's gate was placed, etc.).
+            # Rects are per-stroke bboxes of existing blocks on this page (stroke-level, not block-level).
+            _page_boxes: list[tuple[float, float, float, float]] = []
+            for _b in self.blocks:
+                if _b.page != page:
+                    continue
+                for _s in _b.strokes:
+                    if "raw_bezier" in _s:
+                        _ox, _oy, _cmds = _s["raw_bezier"]
+                        _xs = [_ox] + [_ox + c[k] for c in _cmds for k in (1, 3, 5) if c[0] == "C"] + [_ox + c[1] for c in _cmds if c[0] == "M"]
+                        _ys = [_oy] + [_oy + c[k] for c in _cmds for k in (2, 4, 6) if c[0] == "C"] + [_oy + c[2] for c in _cmds if c[0] == "M"]
+                        if _xs and _ys:
+                            _page_boxes.append((min(_xs), min(_ys), max(_xs), max(_ys)))
+
+            def _page_hits(x: float, y: float, text: str) -> bool:
+                box = (x - 2, y - 12, x + 2 + 7.5 * len(text), y + 2)
+                return any(box[0] < r[2] + 2 and box[2] > r[0] - 2 and box[1] < r[3] + 2 and box[3] > r[1] - 2 for r in _page_boxes)
+
+            for i, lab in enumerate(built["labels"]):
+                before_lab = dict(b.bank.missing)
+                for _dx, _dy in ((0, 0), (0, -16), (0, 16), (-16, 0), (16, 0), (0, -30), (0, 30)):
+                    if not _page_hits(lab["x"] + _dx, lab["y"] + _dy, lab["text"]):
+                        lab["x"] += _dx
+                        lab["y"] += _dy
+                        break
+                try:
+                    sts, _, _ = b.line({"t": lab["text"], "fs": 17}, "draw", i, lab["x"] - 6.0, lab["x"] + 280.0, lab["y"], page)
+                    lab_missing = sorted(k for k, v in b.bank.missing.items() if v > before_lab.get(k, 0))
+                    if lab_missing:  # skip just this label (a placeholder dash would read as dirt); report it
+                        label_errors.append(f"label {lab['text']!r}: missing glyphs {lab_missing} — redraw this label without them (ASCII)")
+                    elif sts:
+                        label_strokes.append((lab["text"], list(sts)))
+                except Exception as e:  # one bad label must not sink the whole diagram
+                    label_errors.append(f"label {lab['text']!r}: {str(e)[:120]}")
+            if not strokes and not label_strokes:
+                raise ValueError("nothing was drawn (empty items or all labels failed)")
+            for s in strokes:
+                s["page"] = page
+            for _, sts in label_strokes:
+                for s in sts:
+                    s["page"] = page
+            # One block per item (gate / wire / path) and one per label: repair granularity matches error
+            # granularity, so fixing one label or wire never forces redrawing the whole circuit.
+            blocks: list[Block] = []
+            for g in built.get("groups", []):
+                a, z = g["range"]
+                sts = strokes[a:z]
+                if not sts:
+                    continue
+                bb = list(ink_bbox(sts))
+                blocks.append(
+                    Block(
+                        uuid.uuid4().hex[:6],
+                        page,
+                        [bb[0] - 4.0, bb[1] - 4.0, bb[2] + 4.0, bb[3] + 4.0],
+                        [g["what"]],
+                        bb,
+                        [_jsonable(s) for s in sts],
+                        comp=g.get("cid"),
+                    )
+                )
+            for text, sts in label_strokes:
+                bb = list(ink_bbox(sts))
+                blocks.append(
+                    Block(
+                        uuid.uuid4().hex[:6], page, [bb[0] - 4.0, bb[1] - 4.0, bb[2] + 4.0, bb[3] + 4.0], [f"label {text!r}"], bb, [_jsonable(s) for s in sts]
+                    )
+                )
+            if not blocks:
+                raise ValueError("nothing was drawn (empty items or all labels failed)")
+            all_strokes = strokes + [s for _, sts in label_strokes for s in sts]
+            bb_all = list(ink_bbox(all_strokes))
+            self._checkpoint()
+            for cid, pp in built["pins"].items():  # remember pins so later repairs can use pin refs
+                self.pin_registry[cid] = {p: list(v) for p, v in pp.items()}
+            self.blocks.extend(blocks)
+            self.save()
+            missing = {k: v - before.get(k, 0) for k, v in b.bank.missing.items() if v > before.get(k, 0)}
+            # Cross-call defect: a NEW wire drawn over an EXISTING label block (engine defects only see
+            # this call's own wires/labels). Stroke polylines vs the label's shrunk bbox.
+            _cross_defects: list[dict[str, Any]] = []
+            _pre_labels = [x for x in self.blocks[: -len(blocks)] if x.page == page and x.lines and str(x.lines[0]).startswith("label")]
+            if _pre_labels:
+                for _nb in blocks:
+                    if _nb.comp is not None or not (_nb.lines and str(_nb.lines[0]).startswith("wire")):
+                        continue
+                    _segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+                    for _s in _nb.strokes:
+                        if "raw_bezier" not in _s:
+                            continue
+                        _ox, _oy, _cmds = _s["raw_bezier"]
+                        _poly = [(_ox, _oy)]
+                        for _c in _cmds:
+                            if _c[0] == "M":
+                                _poly.append((_ox + _c[1], _oy + _c[2]))
+                            elif _c[0] == "C":
+                                _poly.append((_ox + _c[5], _oy + _c[6]))
+                        _segs.extend(zip(_poly, _poly[1:]))
+                    for _lb in _pre_labels:
+                        _rect = tuple(_lb.bbox)  # ink-tight already; _seg_hits_rect shrinks its own 1pt interior
+                        if any(diagram_engine._seg_hits_rect(p, q, _rect) for p, q in _segs):
+                            _cross_defects.append({"kind": "wire_crosses_label", "wire": _nb.lines[0], "label_block": _lb.id})
+            _pg = self.pages[page]
+            report = {
+                "block": blocks[0].id,
+                "blocks": [{"block": blk.id, "what": blk.lines[0] if blk.lines else "", "bbox": [round(v) for v in blk.bbox]} for blk in blocks],
+                "page": page,
+                "bbox": [round(v) for v in bb_all],
+                "view_region": [
+                    round(max(0.0, bb_all[0] - 30)),
+                    round(max(0.0, bb_all[1] - 30)),
+                    round(min(_pg.w, bb_all[2] + 30)),
+                    round(min(_pg.h, bb_all[3] + 30)),
+                ],
+                "items": len(items),
+                "components": built["pins"],
+                "wires": len(built["wires"]),
+                "warn": {
+                    k: v for k, v in {"missing": missing, "label_errors": label_errors, "defects": (built.get("defects") or []) + _cross_defects}.items() if v
+                },
+            }
+            return blocks, report
+
     def erase(self, block_id: str) -> Block:
         with self.lock:
             blk = next((b for b in self.blocks if b.id == block_id), None)
@@ -325,6 +488,66 @@ class Document:
             self.blocks = [b for b in self.blocks if b is not blk]
             self.save()
             return blk
+
+    def erase_many(self, block_ids: list[str]) -> list[Block]:
+        """Erase several blocks at once (one undo step). All ids must exist; nothing is erased otherwise."""
+        with self.lock:
+            by_id = {b.id: b for b in self.blocks}
+            missing = [i for i in block_ids if i not in by_id]
+            if missing:
+                raise KeyError(f"no blocks {missing}; nothing erased. Known ids: {sorted(by_id)}")
+            gone = [by_id[i] for i in dict.fromkeys(block_ids)]  # dedupe, keep caller order
+            self._checkpoint()
+            drop = {b.id for b in gone}
+            self.blocks = [b for b in self.blocks if b.id not in drop]
+            self.save()
+            return gone
+
+    def _shifted(self, b: Block, dx: float, dy: float, page: int | None) -> Block:
+        """The shifted replacement for b (also shifts its remembered pins). Caller checkpoints first."""
+        page = b.page if page is None else page
+        if not 0 <= page < len(self.pages):
+            raise ValueError(f"page {page} out of range")
+        strokes = [_jsonable(shift_stroke_xy(s, dx, dy)) for s in b.strokes]
+        nb = replace(
+            b,
+            page=page,
+            strokes=strokes,
+            bbox=[b.bbox[0] + dx, b.bbox[1] + dy, b.bbox[2] + dx, b.bbox[3] + dy],
+            region=[b.region[0] + dx, b.region[1] + dy, b.region[2] + dx, b.region[3] + dy],
+        )
+        if b.comp and b.comp in self.pin_registry:  # the component moved: its remembered pins move with it
+            self.pin_registry[b.comp] = {p: [v[0] + dx, v[1] + dy] for p, v in self.pin_registry[b.comp].items()}
+        return nb
+
+    def move_many(self, items: list[dict[str, Any]]) -> list[Block]:
+        """Shift several blocks at once (one undo step). Items: {"block", "dx", "dy", "page"?}.
+        All ids must exist and be unique; nothing is moved otherwise."""
+        with self.lock:
+            by_id = {b.id: b for b in self.blocks}
+            plan: list[tuple[Block, float, float, int | None]] = []
+            seen: set[str] = set()
+            for it in items:
+                if not isinstance(it, dict) or "block" not in it or "dx" not in it or "dy" not in it:
+                    raise ValueError(f"move items need {{'block', 'dx', 'dy'}}, got {it!r}")
+                bid = str(it["block"])
+                if bid in seen:
+                    raise ValueError(f"block {bid!r} listed twice in one move; combine its shifts into one dx/dy")
+                seen.add(bid)
+                if bid not in by_id:
+                    raise KeyError(f"no block {bid!r}; nothing moved. Known ids: {sorted(by_id)}")
+                pg = it.get("page")
+                if pg is not None and not (isinstance(pg, int) and 0 <= pg < len(self.pages)):
+                    raise ValueError(f"page {pg} out of range (0..{len(self.pages) - 1}); nothing moved")
+                plan.append((by_id[bid], float(it["dx"]), float(it["dy"]), pg))
+            self._checkpoint()
+            moved: list[Block] = []
+            for b, dx, dy, pg in plan:
+                nb = self._shifted(b, dx, dy, pg)
+                self.blocks = [nb if x.id == b.id else x for x in self.blocks]
+                moved.append(nb)
+            self.save()
+            return moved
 
     def move(self, block_id: str, dx: float, dy: float, page: int | None = None) -> Block:
         """Shift a block by (dx, dy) pt, optionally onto another page (same coordinates there)."""
@@ -338,14 +561,7 @@ class Document:
             if not 0 <= page < len(self.pages):
                 raise ValueError(f"page {page} out of range")
             self._checkpoint()
-            strokes = [_jsonable(shift_stroke_xy(s, dx, dy)) for s in b.strokes]
-            nb = replace(
-                b,
-                page=page,
-                strokes=strokes,
-                bbox=[b.bbox[0] + dx, b.bbox[1] + dy, b.bbox[2] + dx, b.bbox[3] + dy],
-                region=[b.region[0] + dx, b.region[1] + dy, b.region[2] + dx, b.region[3] + dy],
-            )
+            nb = self._shifted(b, dx, dy, page)
             self.blocks = self.blocks[:i] + [nb] + self.blocks[i + 1 :]
             self.save()
             return nb

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import queue
+import random
 import subprocess
 import tempfile
 import threading
@@ -19,15 +20,30 @@ from typing import Any
 
 import fitz
 
+from .. import diagram_engine
 from ..agent.handwriting import LATEX_RULES, LINE_SCHEMA, drop_nulls, nbw
 from ..agent.loop import Agent
 from ..agent.memory import MemoryStore
 from ..agent.tools import ToolRegistry, Visual, params
-from ..agent.trace import Trace
+from ..agent.trace import Trace, read_events
 from ..paths import AGENT_DATA, DEFAULT_FOLDER, SCRIPTS, STUDIO_DATA
 from .document import Document
 
 OCR_BIN = SCRIPTS / "vision_ocr"
+
+# Event types written to replay.jsonl (in arrival order) so the UI can re-play a whole run:
+# chat lines, paper changes and the agent's thinking/looking — the process, not just the result.
+_RECORDED = frozenset({"chat", "block", "look", "agent", "think", "doc", "erase", "confirm"})
+
+
+def _pad_region(boxes: list[list[float]], page) -> list[int]:
+    """Zoom suggestion for a confirmation view_page: union of bboxes padded 30pt, clamped to the page."""
+    x0 = max(0.0, min(b[0] for b in boxes) - 30)
+    y0 = max(0.0, min(b[1] for b in boxes) - 30)
+    x1 = min(page.w, max(b[2] for b in boxes) + 30)
+    y1 = min(page.h, max(b[3] for b in boxes) + 30)
+    return [round(x0), round(y0), round(x1), round(y1)]
+
 
 INSTRUCTIONS = f"""\
 You write on a live sheet of paper in THIS user's own handwriting (their Apple Pencil glyph card, laid out with
@@ -38,6 +54,11 @@ a tool did not return.
 - You can SEE the paper: view_page shows you a page image. At the start, and whenever the user mentions the
   paper or uploads something, call read_document (structure, zones, block ids), then view_page the relevant
   pages to read questions, diagrams and handwriting. read_upload's text is only an index for exact strings.
+- Work autonomously from the goal: gather the context yourself (read_document, view_page, memory) and plan
+  the layout — coordinates, sizes and routes are YOUR job, not the user's to dictate. If a choice would
+  materially change the result and the user has not settled it (which register variant, how big, which
+  page), either take the standard default and state it in your reply, or ask ONE short clarifying question
+  and stop; never stall silently and never invent requirements without saying so.
 - write(lines, page?, region?) lays LaTeX lines into a region (pt, origin top-left). Default: below the last
   writing on the last page. Write in natural chunks (a step or a short paragraph, 1-6 lines per call) so the
   user watches it grow. On a worksheet page, put each answer in the zone under its question (read_document
@@ -45,9 +66,31 @@ a tool did not return.
 - After writing on a page, view_page it (zoom into the region if small) and check: overlaps with printed text
   or other writing, wrong place, cramped or crooked layout, wrong content. Fix by erasing the block and writing
   it again with a better region. Check once more after a fix; do not loop more than twice per block.
-- If the result has not_written, add_page and write the rest there. If warn.missing is set, erase that block
-  and write it again without the glyph (say what was left out). shrunk = line too long: split it.
-- To correct something, erase only the affected block and rewrite it. Do not erase the user's other work.
+- If the result has not_written, add_page and write the rest there. A write rejected for missing glyphs drew
+  nothing: rewrite it without those characters (English/LaTeX spelling; the card is Latin/symbols, not CJK)
+  and retry only the affected lines. shrunk = line too long: split it.
+- draw(items, page?) draws diagrams (circuits first) in your handwriting: kinds {diagram_engine.ALL_KINDS}.
+  A component is {{"kind", "at": [x,y] center, "id"?, "rot": 0|90|180|270 (output right/down/left/up), "size"?, "label"?}};
+  pins are named in the tool description. Define components first, then connect them with
+  {{"kind": "wire", "from": "g1.out", "to": "r1.a", "via"?: [[x,y]]}} — endpoints snap onto the pins and a missing
+  via gets an automatic elbow, so never compute coordinates yourself. {{"kind": "path", "points"}} draws a freehand
+  curve/sketch; {{"kind": "text", "text", "at"}} writes a label. After drawing, view_page it and READ your own
+  drawing like a student would: every wire must touch its pins, no wire crosses a gate/part body, feedback
+  loops close around the OUTSIDE of the gates and approach input pins from the left, junction dots sit on
+  their wire, labels clear of lines. Give parallel feedback wires SEPARATE channels (>=14pt apart): two
+  different nets must never share one segment — that shorts them. Fix LOCALLY, never wholesale: draw returns one block id per gate, wire
+  and label (see the result's `blocks` list). A label in the wrong place -> move(label_block, dx, dy) by a few
+  pt, or erase just it and draw one text item there. A wrong wire -> erase only that wire's block and draw
+  only that wire again (same pin refs, adjusted via). A shifted gate -> move its block, then erase+redraw the
+  wires that referenced its pins. Erasing the whole circuit to fix one label is forbidden — only a wrong
+  topology/layout justifies a full redraw. View again after each fix and confirm before you finish.
+  A component's bbox is about 60x35pt at size 1.
+- To correct something, make the SMALLEST repair: move a block whose only fault is position; erase/move accept
+  LISTS (one call for several blocks); redraw(erase=[...], items=[...]) reroutes wires or relabels atomically
+  in one call. After a fix, confirm with ONE view_page zoomed to the result's view_region (not the whole
+  page). Never erase-and-redraw a whole circuit/page to fix one element. Route branch taps on the
+  feeding side of a gate — a wire crossing a gate/part body is wrong even when its endpoints are right.
+  Do not erase the user's other work.
 - export makes a .ntb file. publish puts the paper into Notability: only when the user asks (they confirm).
 - Think out loud, briefly: with every tool call, say in one short sentence (<= 15 words, the user's language)
   what you are about to do and why, e.g. "Question 3 gives the legs only in the figure; zooming in." The user
@@ -84,6 +127,7 @@ class Studio:
         self._subs: list[queue.Queue] = []
         self._subs_lock = threading.Lock()
         self.chat: list[dict[str, Any]] = self._load_chat()
+        self._replay_lock = threading.Lock()
         self._pending: dict[str, list[Any]] = {}  # confirm id -> [Event, answer]
         self._notes: list[str] = []  # things the user did on the paper, told to the agent with the next message
         self.stop = threading.Event()
@@ -94,6 +138,8 @@ class Studio:
             instructions=INSTRUCTIONS,
             memory=self.memory,
             max_steps=40,
+            confirm_tool="view_page",
+            edit_tools=frozenset({"write", "draw", "redraw", "erase", "move"}),
             confirm=self._confirm,
             trace=Trace(self.dir / "trace.jsonl"),
             on_event=self._on_agent,
@@ -116,6 +162,8 @@ class Studio:
                 "doc": self.doc.ui_state(),
                 "chat": self.chat,
                 "busy": self.busy,
+                "memory": self.memory.items(),
+                "trace_path": str(self.dir / "trace.jsonl"),
                 "confirm": [{"id": k, "detail": v[2]} for k, v in self._pending.items()],
             }
         )
@@ -127,6 +175,12 @@ class Studio:
                 self._subs.remove(q)
 
     def emit(self, ev: dict[str, Any]) -> None:
+        if ev.get("type") in _RECORDED:
+            try:
+                with self._replay_lock, (self.dir / "replay.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+            except OSError:
+                pass  # recording is best-effort; the live UI must not fail because of it
         with self._subs_lock:
             subs = list(self._subs)
         for q in subs:
@@ -155,7 +209,15 @@ class Studio:
             if data.get("calls"):
                 self.emit({"type": "agent", "state": "acting", "tools": [c["name"] for c in data["calls"]]})
         elif kind == "tool":
-            self._say("tool", _summary(data["name"], data.get("arguments"), data.get("result", "")), ok=data["ok"])
+            self._say(
+                "tool",
+                _summary(data["name"], data.get("arguments"), data.get("result", "")),
+                ok=data["ok"],
+                tool=data["name"],
+                args=data.get("arguments"),
+                result=data.get("result", ""),
+                seconds=data.get("seconds"),
+            )
 
     # ------------------------------------------------------------------ user actions
     def send(self, text: str) -> bool:
@@ -233,6 +295,28 @@ class Studio:
         self.emit({"type": "doc", "doc": d.ui_state()})
         return {"ok": True}
 
+    # ------------------------------------------------------------------ memory & trace (panels)
+    def _emit_memory(self) -> None:
+        self.emit({"type": "memory", "entries": self.memory.items()})
+
+    def memory_remember(self, key: str, value: Any, source: str = "user (studio)") -> dict[str, Any]:
+        """A fact the user set in the memory panel; broadcast so every open panel sees it at once."""
+        r = self.memory.remember(key, value, source)
+        self._emit_memory()
+        return r
+
+    def memory_forget(self, key: str) -> dict[str, Any]:
+        r = self.memory.forget(key)
+        self._emit_memory()
+        return r
+
+    def trace_events(self, limit: int = 400) -> list[dict[str, Any]]:
+        return read_events(self.agent.trace.path, limit)
+
+    def replay_events(self, limit: int = 5000) -> list[dict[str, Any]]:
+        """The recorded UI event stream (chat/block/look/... in order) for replaying a run in the browser."""
+        return read_events(self.dir / "replay.jsonl", limit)
+
     # ------------------------------------------------------------------ confirmation (publishing)
     def _confirm(self, name: str, args: dict[str, Any], detail: str) -> bool:
         cid = uuid.uuid4().hex[:8]
@@ -263,8 +347,9 @@ class Studio:
             return doc.describe()
 
         @reg.tool(
-            "LOOK at a page: renders it as the user sees it (uploaded background + handwriting, block ids in "
-            "small gray) and shows you the image. Use it to read uploaded questions/diagrams and to check your "
+            "LOOK at a page: renders it as the user sees it (uploaded background + handwriting) and shows you the "
+            "image, plus the blocks intersecting the shown area (id, what it is, bbox) so you can refer to them "
+            "without reading ids off the picture. Use it to read uploaded questions/diagrams and to check your "
             "writing after each write. region [x0,y0,x1,y1] pt zooms in on part of the page.",
             params(["page"], page={"type": "integer", "description": "0-based page"}, region={"type": "array", "items": {"type": "number"}}),
         )
@@ -272,9 +357,16 @@ class Studio:
             if not 0 <= page < len(doc.pages):
                 raise ValueError(f"page {page} out of range (0..{len(doc.pages) - 1})")
             p = doc.pages[page]
-            self.emit({"type": "look", "page": page, "region": [float(v) for v in region] if region else [0, 0, p.w, p.h]})
+            reg = [float(v) for v in region] if region else [0.0, 0.0, p.w, p.h]
+            self.emit({"type": "look", "page": page, "region": reg})
             where = f"page {page}" + (f" region {[round(v) for v in region]}" if region else "")
-            return Visual({"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where}, [(where, doc.render_png(page, region))])
+            shown_blocks = [
+                {"block": b.id, "what": str(b.lines[0])[:80] if b.lines else "", "bbox": [round(v) for v in b.bbox]}
+                for b in doc.blocks
+                if b.page == page and not (b.bbox[2] < reg[0] or b.bbox[0] > reg[2] or b.bbox[3] < reg[1] or b.bbox[1] > reg[3])
+            ]
+            payload = {"page": page, "size_pt": [round(p.w), round(p.h)], "shown": where, "blocks": shown_blocks}
+            return Visual(payload, [(where, doc.render_png(page, region, labels=False))])
 
         @reg.tool(
             "Text of an uploaded file (PDF text layer, OCR for scans/photos): an index for exact strings and "
@@ -286,6 +378,9 @@ class Studio:
 
         @reg.tool(
             "Write LaTeX lines in the user's handwriting. Default region: below the last writing on the last page. "
+            "Supported environments: pmatrix/bmatrix/vmatrix/matrix/cases/aligned ONLY (array/tabular rejected). "
+            "For a truth table, plain lines with \\quad spacing — or a ruled grid via draw wires + text — render "
+            "most reliably; \\text{...} keeps prose spacing when math symbols are mixed in. "
             "Returns block id, bbox, lines not written (no room), warnings.",
             params(
                 ["lines"],
@@ -299,20 +394,103 @@ class Studio:
             self.emit({"type": "block", "block": doc.ui_block(blk)})
             return rep
 
-        @reg.tool("Erase one handwriting block.", params(["block"], block={"type": "string"}))
-        def erase(block: str) -> Any:
-            b = doc.erase(block)
-            self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})
-            return {"erased": b.id, "page": b.page}
+        @reg.tool(
+            "Draw a diagram (circuits first) in the user's handwriting. One item per component/wire/path/text: "
+            "component {kind, at:[x,y] center, id?, rot 0|90|180|270, size?, label?} with rot 0 = output/pin-b to the right; "
+            f"components: {', '.join(diagram_engine.KINDS)}; "
+            "pins: gates in1,in2,out (not/buffer: in,out), two-terminal parts a,b, opamp in_minus,in_plus,out, ground top, node c. "
+            "label is external annotation text placed beside the symbol — the symbol already shows its type, so "
+            "never put the type name (&, NAND, AND...) in label; labels auto-nudge off wires/bodies on collision. "
+            "wire {from:'id.pin', to:'id.pin', via?} snaps endpoints onto pins (auto-elbow without via; pins of "
+            "components drawn in EARLIER draw calls are remembered, so a one-wire repair keeps using pin refs) "
+            "or wire {points} (diagonal legs are auto-Manhattanized with an elbow); "
+            "path {points, sharp?} is a freehand curve; text {text, at} writes a baseline label. "
+            "Define components before wires that reference them. Errors list the allowed kinds/pins — read and retry. "
+            "Returns ONE BLOCK PER ITEM (each gate, wire, path and label has its own block id in `blocks`, "
+            "with what it is), so you can later move/erase/repair a single part. warn.defects lists "
+            "machine-checked collisions (a wire crossing a part body, a label still on ink, a new wire "
+            "crossing an existing label) — fix those before anything else. Check with view_page after drawing.",
+            params(
+                ["items"],
+                items={"type": "array", "items": {"type": "object"}, "description": "diagram items, components first"},
+                page={"type": "integer", "description": "0-based page"},
+            ),
+        )
+        def draw(items: list[Any], page: int | None = None) -> Any:
+            mem_size = self.memory.get("diagram.size")  # a remembered drawing size (memory panel) sets the default
+            default_size = float(mem_size) if isinstance(mem_size, (int, float)) and not isinstance(mem_size, bool) else 1.0
+            blks, rep = doc.draw(items, page=page, default_size=default_size)
+            for blk in blks:  # one UI block event per item/label block: replay shows the drawing assemble part by part
+                self.emit({"type": "block", "block": doc.ui_block(blk)})
+            return rep
 
         @reg.tool(
-            "Move a handwriting block by (dx, dy) pt, optionally to another page - cheaper than erase + rewrite when only the position is wrong.",
-            params(["block", "dx", "dy"], block={"type": "string"}, dx={"type": "number"}, dy={"type": "number"}, page={"type": "integer"}),
+            "Erase handwriting blocks: `blocks` list (preferred for repairs touching several blocks at once) "
+            "or a single `block`. Atomic: if any id is unknown, nothing is erased.",
+            params(
+                [],
+                blocks={"type": "array", "items": {"type": "string"}, "description": "block ids to erase"},
+                block={"type": "string", "description": "single block id (legacy form)"},
+            ),
         )
-        def move(block: str, dx: float, dy: float, page: int | None = None) -> Any:
-            b = doc.move(block, dx, dy, page)
+        def erase(blocks: list[Any] | None = None, block: str | None = None) -> Any:
+            ids = [str(x) for x in blocks] if blocks else ([block] if block else [])
+            if not ids:
+                raise ValueError("erase needs `blocks` (list) or `block` (one id)")
+            gone = doc.erase_many(ids)
+            for b in gone:
+                self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})
+            return {"erased": [b.id for b in gone], "page": gone[0].page, "view_region": _pad_region([b.bbox for b in gone], doc.pages[gone[0].page])}
+
+        @reg.tool(
+            "Move handwriting blocks by (dx, dy) pt, optionally to another page - cheaper than erase + rewrite "
+            "when only the position is wrong. Batch form: `items`=[{block, dx, dy, page?}, ...] moves several "
+            "blocks in one call (one undo step); the single form takes block/dx/dy directly.",
+            params(
+                [],
+                items={"type": "array", "items": {"type": "object"}, "description": "batch moves: {block, dx, dy, page?}"},
+                block={"type": "string"},
+                dx={"type": "number"},
+                dy={"type": "number"},
+                page={"type": "integer"},
+            ),
+        )
+        def move(items: list[Any] | None = None, block: str | None = None, dx: float | None = None, dy: float | None = None, page: int | None = None) -> Any:
+            if items:
+                moved = doc.move_many(items)
+            elif block is not None and dx is not None and dy is not None:
+                moved = [doc.move(block, dx, dy, page)]
+            else:
+                raise ValueError("move needs `items` (batch) or `block` + `dx` + `dy`")
             self.emit({"type": "doc", "doc": doc.ui_state()})
-            return {"moved": b.id, "page": b.page, "bbox": [round(v) for v in b.bbox]}
+            return {
+                "moved": [{"block": b.id, "page": b.page, "bbox": [round(v) for v in b.bbox]} for b in moved],
+                "view_region": _pad_region([b.bbox for b in moved], doc.pages[moved[0].page]),
+            }
+
+        @reg.tool(
+            "Atomic repair: erase the listed blocks, then draw `items` (same schema as draw) — one call for a "
+            "reroute/relabel (e.g. erase the wrong wires + draw them again by pin ref). Items are validated "
+            "before anything is erased, so a bad item leaves the paper untouched.",
+            params(
+                ["items"],
+                items={"type": "array", "items": {"type": "object"}, "description": "diagram items to draw after erasing"},
+                erase={"type": "array", "items": {"type": "string"}, "description": "block ids to erase first"},
+                page={"type": "integer", "description": "0-based page"},
+            ),
+        )
+        def redraw(items: list[Any], erase: list[Any] | None = None, page: int | None = None) -> Any:
+            mem_size = self.memory.get("diagram.size")
+            default_size = float(mem_size) if isinstance(mem_size, (int, float)) and not isinstance(mem_size, bool) else 1.0
+            # Validate the new drawing first (dry build, discarded): a bad item must not cost the old blocks.
+            diagram_engine.build(drop_nulls(items), random.Random(12345), default_size, known_pins=doc.pin_registry)
+            gone = doc.erase_many([str(x) for x in erase]) if erase else []
+            for b in gone:
+                self.emit({"type": "erase", "id": b.id, "page": b.page, "bbox": b.bbox})
+            blks, rep = doc.draw(drop_nulls(items), page=page, default_size=default_size)
+            for blk in blks:
+                self.emit({"type": "block", "block": doc.ui_block(blk)})
+            return {"erased": [b.id for b in gone], "drawn": rep}
 
         @reg.tool("Add a blank page (after `after`, default at the end). Returns its index.", params(after={"type": "integer"}, grid={"type": "boolean"}))
         def add_page(after: int | None = None, grid: bool = False) -> Any:
@@ -356,11 +534,15 @@ class Studio:
             params(["key", "value"], key={"type": "string"}, value={"description": "any JSON value"}, source={"type": "string"}),
         )
         def remember(key: str, value: Any, source: str = "") -> Any:
-            return self.memory.remember(key, value, source)
+            r = self.memory.remember(key, value, source)
+            self._emit_memory()
+            return r
 
         @reg.tool("Delete a remembered fact.", params(["key"], key={"type": "string"}))
         def forget(key: str) -> Any:
-            return self.memory.forget(key)
+            r = self.memory.forget(key)
+            self._emit_memory()
+            return r
 
         return reg
 
@@ -420,6 +602,9 @@ def _summary(name: str, args: Any, result: str) -> str:
         n = len(args.get("lines") or [])
         p = r.get("page") if isinstance(r, dict) else None
         return f"write {n} line{'s' * (n != 1)}" + (f" · p{p + 1}" if p is not None else "")
+    if name == "draw":
+        n = len(args.get("items") or [])
+        return f"draw {n} item{'s' * (n != 1)}"
     if name == "read_upload":
         return f"read {args.get('file', '')}"
     if name == "view_page":

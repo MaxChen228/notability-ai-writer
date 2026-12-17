@@ -2285,6 +2285,59 @@ class TeXBoxRenderer:
         return self._concat_parts([prefix, frac, suffix], gap=3.2)
 
 
+def _word_gap_spaces(tex: str) -> str:
+    """Literal spaces between word characters vanish in mathtext (TeX math semantics), which merges prose
+    words ("bit falling edge" renders as one blob). Re-emit those as explicit space commands the Hlist
+    placer honors, but ONLY at prose boundaries: the word before the space must be a >=3-letter word and
+    the next character a letter. Formula adjacencies (single-letter variables, dx dy, operator spacing)
+    keep TeX math semantics untouched, so the golden corpus must not move."""
+    if " " not in tex:
+        return tex
+    toks = re.findall(r"\\[a-zA-Z]+|\\.|[^\\]", tex, flags=re.S)
+    out: list[str] = []
+    i = 0
+    text_depth = 0  # >0 while inside a \text{...} argument
+    pending_text = False
+    while i < len(toks):
+        tok = toks[i]
+        if tok == r"\text":
+            pending_text = True
+            out.append(tok)
+            i += 1
+            continue
+        if pending_text and tok == "{":
+            text_depth = 1
+            pending_text = False
+            out.append(tok)
+            i += 1
+            continue
+        if text_depth:
+            if tok == "{":
+                text_depth += 1
+            elif tok == "}":
+                text_depth -= 1
+            out.append(tok)
+            i += 1
+            continue
+        if tok == " ":
+            j = i
+            while j < len(toks) and toks[j] == " ":
+                j += 1
+            prev = out[-1] if out else ""
+            nxt = toks[j] if j < len(toks) else ""
+            _joined = "".join(out)
+            _prev_word = re.search(r"[A-Za-z]+$", _joined)
+            if prev and not prev.startswith("\\") and _prev_word and len(_prev_word.group(0)) >= 3 and nxt[:1].isalpha():
+                out.append("\\ \\ ")  # two honored space boxes: ink gap ~ the \text path's word gap
+            else:
+                out.append(" ")  # keep the delimiter: dropping it merges e.g. \Phi d into \Phid (unknown symbol)
+            i = j
+            continue
+        out.append(tok)
+        i += 1
+    return "".join(out)
+
+
 def layout_latex_line_texbox(
     latex: str,
     start_x: float,
@@ -2306,7 +2359,7 @@ def layout_latex_line_texbox(
     wave & right-margin auto-fit guard, and returns `(strokes, (minx, miny, maxx, maxy), height)`.
     """
     engine = TeXBoxRenderer(bank, rng=rng, page_idx=page_idx, base_fs=fontsize)
-    b = engine.render_latex_fragment(latex, fontsize)
+    b = engine.render_latex_fragment(_word_gap_spaces(latex), fontsize)
     if b is None or not b.strokes:
         return [], (start_x, baseline_y - fontsize, start_x, baseline_y), fontsize
     if layout is not None:

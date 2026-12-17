@@ -93,6 +93,7 @@ def test_session(tmp_path):
         AssistantTurn("", [ToolCall("a", "read_document", "{}")]),
         AssistantTurn("", [ToolCall("b", "write", json.dumps({"lines": ["x=1"], "page": 0}))]),
         AssistantTurn("", [ToolCall("c", "publish", "{}")]),
+        AssistantTurn("", [ToolCall("d", "view_page", '{"page": 0}')]),  # completion gate: confirm the edit first
         AssistantTurn("wrote x=1 on page 1"),
     ]
     model = ScriptedModel(turns)
@@ -132,3 +133,107 @@ def test_session(tmp_path):
     st.doc.undo()
     st2 = Studio("t", lambda: ScriptedModel([]), root=tmp_path, memory_path=tmp_path / "mem.json")
     assert st2.conv.messages[1:] == st.conv.messages[1:] and st2.chat == st.chat  # survives a restart
+
+
+def test_memory_trace_panels(tmp_path):
+    """Memory panel backend, tool-call details in chat items, trace events with usage, HTTP routes."""
+    import urllib.request
+
+    from notability_ai.studio.server import serve
+
+    turns = [
+        AssistantTurn("", [ToolCall("a", "remember", json.dumps({"key": "plan.fontsize", "value": 12, "source": "panel test"}))]),
+        AssistantTurn("remembered"),
+    ]
+    st = Studio("p", lambda: ScriptedModel(turns), root=tmp_path, memory_path=tmp_path / "mem.json")
+    q = st.subscribe()
+    st.send("remember my fontsize")
+    _wait(st)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert "memory" in [e["type"] for e in events]  # agent-side remember broadcasts to open panels
+    entries = st.memory.items()
+    assert entries == [{"key": "plan.fontsize", "value": 12, "source": "panel test", "updated": entries[0]["updated"]}]
+    tool_items = [i for i in st.chat if i["role"] == "tool"]
+    assert tool_items and tool_items[0]["tool"] == "remember" and tool_items[0]["ok"] is True
+    args0 = tool_items[0]["args"]
+    assert (json.loads(args0) if isinstance(args0, str) else args0)["key"] == "plan.fontsize" and "seconds" in tool_items[0]
+    assert "plan.fontsize" in tool_items[0]["result"]
+    evs = st.trace_events()
+    assert [e["kind"] for e in evs] == ["start", "model_call", "turn", "tool", "model_call", "turn", "end"]
+    assert "usage" in evs[2] and evs[2]["calls"][0]["name"] == "remember"
+
+    srv = serve(st, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        got = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/memory", timeout=5).read())
+        assert got["entries"][0]["key"] == "plan.fontsize"
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/memory",
+            data=json.dumps({"op": "remember", "key": "plan.grid_blank", "value": True}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        got = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        assert {e["key"] for e in got["entries"]} == {"plan.fontsize", "plan.grid_blank"}
+        assert got["entries"][1]["source"] == "user (studio)"
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/memory",
+            data=json.dumps({"op": "forget", "key": "plan.fontsize"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        got = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        assert [e["key"] for e in got["entries"]] == ["plan.grid_blank"]
+        got = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/trace", timeout=5).read())
+        assert got["events"][-1]["kind"] == "end"
+    finally:
+        srv.shutdown()
+    assert st.memory_forget("plan.grid_blank")["removed"] and st.memory.items() == []
+
+
+def test_replay_recording(tmp_path):
+    """Every UI event of a run is recorded in order (replay.jsonl) for stroke-by-stroke re-play; state is not."""
+    import urllib.request
+
+    from notability_ai.studio.server import serve
+
+    turns = [
+        AssistantTurn("drawing a NOT", [ToolCall("a", "draw", json.dumps({"items": [{"kind": "not", "id": "n1", "at": [200, 200]}], "page": 0}))]),
+        AssistantTurn("looking", [ToolCall("b", "view_page", '{"page": 0}')]),
+        AssistantTurn("drew a NOT gate"),
+    ]
+    st = Studio("r", lambda: ScriptedModel(turns), root=tmp_path, memory_path=tmp_path / "mem.json")
+    st.subscribe()
+    assert st.send("draw a NOT gate")
+    _wait(st)
+    evs = st.replay_events()
+    types = [e["type"] for e in evs]
+    assert "state" not in types and "block" in types and "look" in types and "chat" in types and "agent" in types
+    assert types.index("block") < types.index("look")  # draw happens before the look that checks it
+    blk = next(e for e in evs if e["type"] == "block")
+    assert blk["block"]["paths"] and blk["block"]["id"] == st.doc.blocks[0].id
+    srv = serve(st, 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        got = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/replay", timeout=5).read())
+        assert [e["type"] for e in got["events"]] == types
+    finally:
+        srv.shutdown()
+
+
+def test_view_page_returns_structured_blocks(tmp_path):
+    """view_page pairs the image with the blocks intersecting the shown area (ids as data, not ink),
+    so the agent can refer to a label/gate without reading gray tags off the picture."""
+    st = Studio("v", lambda: None, root=tmp_path, memory_path=tmp_path / "mem.json")
+    r = st.agent.tools.call("draw", json.dumps({"items": [{"kind": "resistor", "id": "r1", "at": [200, 200], "label": "R1"}]}))
+    assert r.ok, r.data
+    ids = {b["block"]: b["what"] for b in r.data["blocks"]}
+    v = st.agent.tools.call("view_page", '{"page": 0}')
+    assert v.ok and v.images
+    got = {b["block"]: b["what"] for b in v.data["blocks"]}
+    assert got == ids and any("resistor" in w for w in got.values())
+    far = st.agent.tools.call("view_page", '{"page": 0, "region": [500, 620, 600, 720]}')
+    assert far.ok and far.data["blocks"] == []  # nothing drawn in that corner
