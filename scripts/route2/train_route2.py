@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from notability_ai.handwriting.route2.ar_transformer import CharVocab, InkTransformer, LineDataset, collate, loss_fn  # noqa: E402
 from notability_ai.paths import DATA, MODELS
-from notability_ai.route2.ar_transformer import CharVocab, InkTransformer, LineDataset, collate, loss_fn  # noqa: E402
 
 
 def pick_device():

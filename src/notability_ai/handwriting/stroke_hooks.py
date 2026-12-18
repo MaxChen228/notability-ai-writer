@@ -29,10 +29,10 @@ from typing import Any
 
 import numpy as np
 
-from . import engine_knobs
-from .paths import HOOK_TABLE
-from .route2.trajectories import sample_bezier_stroke_dense
-from .strokes import stroke_as_segs
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
+from notability_ai.handwriting.strokes import stroke_as_segs
+from notability_ai.paths import HOOK_TABLE
 
 REF_FS = 13.0
 TURN_T = 60.0
@@ -57,7 +57,7 @@ def _table(path: str) -> dict:
 def table() -> dict:
     if not HOOK_TABLE.exists():
         raise FileNotFoundError(
-            f"hooks_scale/flicks_scale > 0 needs the fitted hook table {HOOK_TABLE}; build it with `uv run python -m notability_ai.stroke_hooks`"
+            f"hooks_scale/flicks_scale > 0 needs the fitted hook table {HOOK_TABLE}; build it with `uv run python -m notability_ai.handwriting.stroke_hooks`"
         )
     return _table(str(HOOK_TABLE))
 
@@ -265,7 +265,7 @@ def _fit_end(q: np.ndarray, rev: bool) -> tuple[int, float, list[float]]:
 def harvest_lines(seed: int = 0) -> list[tuple[float, list[np.ndarray], list[np.ndarray]]]:
     """[(k, real polylines pt, engine polylines * k)] for harvest-split lines written by the CURRENT engine with
     hooks forced off; k = real ink height / engine ink height of the line."""
-    from . import naturalness as N
+    from notability_ai.handwriting import naturalness as N
 
     rows, _ = N.universe("harvest")
     with engine_knobs.use({"hooks_scale": 0.0, "flicks_scale": 0.0}):

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))  # the benchmarks package lives at the repo root
 
 from benchmarks.common import CARD_SEED, draw_strokes_vector_pdf, new_bank, save_pdf  # noqa: E402
 from benchmarks.paper_3_suite import PAPERS  # noqa: E402
-from notability_ai.prose_engine import paginate_paper_blocks  # noqa: E402
+from notability_ai.handwriting.prose_engine import paginate_paper_blocks  # noqa: E402
 
 
 def main():

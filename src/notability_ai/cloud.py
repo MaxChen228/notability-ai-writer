@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .ntb_codec import _stroke_path, encode_notability_path
-from .paths import ROOT, notability_bin
+from notability_ai.handwriting.ntb_codec import _stroke_path, encode_notability_path
+from notability_ai.paths import ROOT, notability_bin
 
 APPEND_BIN = ROOT / "tools" / "nb-append" / "target" / "release" / "nb-append"
 

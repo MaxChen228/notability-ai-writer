@@ -4,14 +4,14 @@ import math
 
 import pytest
 
-from notability_ai.ntb_codec import fit_schneider_bezier, read_ntb, write_ntb
-from notability_ai.paths import DATA, FIXTURES
-from notability_ai.pdf_layout import detect_pdf_writable_regions
-from notability_ai.route2.trajectories import (
+from notability_ai.handwriting.ntb_codec import fit_schneider_bezier, read_ntb, write_ntb
+from notability_ai.handwriting.pdf_layout import detect_pdf_writable_regions
+from notability_ai.handwriting.route2.trajectories import (
     sequence_6d_to_notability_strokes,
     strokes_to_6d_sequence,
     to_diffink_5d,
 )
+from notability_ai.paths import DATA, FIXTURES
 
 RAW_NTB = DATA / "raw_ntb"
 LAPLACE_PDF = FIXTURES / "laplace_worksheet.pdf"

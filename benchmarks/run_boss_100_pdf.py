@@ -35,7 +35,7 @@ from benchmarks.common import (  # noqa: E402
     save_pdf,
     scale_and_center_strokes,
 )
-from notability_ai.tex_box_engine import layout_latex_line_texbox  # noqa: E402
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox  # noqa: E402
 
 
 def compile_latex_reference_pdf(items: list[tuple], workdir: Path) -> Path:

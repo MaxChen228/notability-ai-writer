@@ -17,14 +17,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from ..adapt import profile
-from ..cli import CliError
-from ..cli import run as cli_run
-from ..paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS
-from .loop import Agent
-from .memory import MemoryStore
-from .tools import ToolRegistry, params
-from .trace import Trace
+from notability_ai.agent.loop import Agent
+from notability_ai.agent.memory import MemoryStore
+from notability_ai.agent.tools import ToolRegistry, params
+from notability_ai.agent.trace import Trace
+from notability_ai.cli import CliError
+from notability_ai.cli import run as cli_run
+from notability_ai.handwriting.adapt import profile
+from notability_ai.paths import AGENT_DATA, DATA, LAYOUT_BANK, OUTPUTS
 
 RUNS_DIR = OUTPUTS / "agent"
 

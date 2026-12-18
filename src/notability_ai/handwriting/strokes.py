@@ -9,8 +9,8 @@ from typing import Any
 
 import numpy as np
 
-from . import engine_knobs, hbar_bank
-from .route2.trajectories import sample_bezier_stroke_dense
+from notability_ai.handwriting import engine_knobs, hbar_bank
+from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
 
 
 def shift_stroke_xy(st: dict[str, Any], dx: float, dy: float = 0.0) -> dict[str, Any]:

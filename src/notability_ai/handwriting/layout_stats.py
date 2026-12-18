@@ -30,8 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .paths import LAYOUT_BANK, LAYOUT_FIT, OUTPUTS, ROUTE2_SEQ
-from .symbols import IDEAL_HEIGHT_RATIO, TALL_OPS, classify_symbol
+from notability_ai.handwriting.symbols import IDEAL_HEIGHT_RATIO, TALL_OPS, classify_symbol
+from notability_ai.paths import LAYOUT_BANK, LAYOUT_FIT, OUTPUTS, ROUTE2_SEQ
 
 FITS = LAYOUT_FIT / "fits.jsonl"
 BANK = LAYOUT_BANK

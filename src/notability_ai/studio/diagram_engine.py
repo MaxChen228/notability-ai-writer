@@ -27,8 +27,8 @@ import math
 import random
 from typing import Any
 
-from . import hbar_bank
-from .route1_bank import _pts_to_catmull_bezier_stroke
+from notability_ai.handwriting import hbar_bank
+from notability_ai.handwriting.route1_bank import _pts_to_catmull_bezier_stroke
 
 BASE_WIDTH = 0.5977
 

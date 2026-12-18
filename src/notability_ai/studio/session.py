@@ -20,17 +20,17 @@ from typing import Any
 
 import fitz
 
-from .. import cloud as notability_cloud
-from .. import diagram_engine
-from ..agent.extract import extract_memories
-from ..agent.handwriting import LATEX_RULES, LINE_SCHEMA, drop_nulls, nbw
-from ..agent.loop import Agent
-from ..agent.memory import MemoryStore
-from ..agent.tools import ToolRegistry, Visual, params
-from ..agent.trace import Trace, read_events
-from ..course import CourseIndex, default_index
-from ..paths import AGENT_DATA, DEFAULT_FOLDER, SCRIPTS, STUDIO_DATA
-from .document import Document
+from notability_ai import cloud as notability_cloud
+from notability_ai.agent.extract import extract_memories
+from notability_ai.agent.handwriting import LATEX_RULES, LINE_SCHEMA, drop_nulls, nbw
+from notability_ai.agent.loop import Agent
+from notability_ai.agent.memory import MemoryStore
+from notability_ai.agent.tools import ToolRegistry, Visual, params
+from notability_ai.agent.trace import Trace, read_events
+from notability_ai.course import CourseIndex, default_index
+from notability_ai.paths import AGENT_DATA, DEFAULT_FOLDER, SCRIPTS, STUDIO_DATA
+from notability_ai.studio import diagram_engine
+from notability_ai.studio.document import Document
 
 OCR_BIN = SCRIPTS / "vision_ocr"
 

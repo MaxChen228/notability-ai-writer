@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 from scipy.signal import savgol_filter
 
-from ..ntb_codec import fit_schneider_bezier
+from notability_ai.handwriting.ntb_codec import fit_schneider_bezier
 
 
 def sample_bezier_stroke_dense(st: dict[str, Any], step_pt: float = 1.5) -> np.ndarray:

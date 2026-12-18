@@ -5,10 +5,10 @@ import random
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs
-from notability_ai.naturalness import SPLITS, _in_test_fold, note_split, prep_label
-from notability_ai.naturalness_feats import line_feats
-from notability_ai.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting.naturalness import SPLITS, _in_test_fold, note_split, prep_label
+from notability_ai.handwriting.naturalness_feats import line_feats
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 
 
 @pytest.mark.parametrize(
@@ -93,7 +93,7 @@ def test_line_feats_finite_on_simple_line():
 
 
 def test_hbar_knobs_validated_and_bars_span_the_chord(monkeypatch):
-    from notability_ai import hbar_bank
+    from notability_ai.handwriting import hbar_bank
 
     assert not engine_knobs.DEFAULT.hbar("rules") and not engine_knobs.DEFAULT.hbar("glyphs")
     with pytest.raises(ValueError):
@@ -115,7 +115,7 @@ def test_hbar_knobs_validated_and_bars_span_the_chord(monkeypatch):
 
 
 def test_hbar_bank_drops_non_bars():
-    from notability_ai import hbar_bank
+    from notability_ai.handwriting import hbar_bank
 
     u = np.linspace(0.0, 1.0, 40)
     hooked_bow = np.c_[np.r_[0.04, 0.0, u[1:]], np.r_[0.05, 0.0, 0.04 * np.sin(np.pi * u[1:])]]
@@ -127,7 +127,7 @@ def test_hbar_bank_drops_non_bars():
 
 
 def test_hbar_rule_stays_near_its_chord(monkeypatch):
-    from notability_ai import hbar_bank
+    from notability_ai.handwriting import hbar_bank
 
     u = np.linspace(0.0, 1.0, 40)
     deep_bow = np.c_[u, 0.2 * np.sin(np.pi * u)]  # 0.2 * 60pt = 12pt off the chord unclamped

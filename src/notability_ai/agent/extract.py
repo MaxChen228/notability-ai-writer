@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .llm import ChatModel
-from .memory import MemoryStore
-from .tools import params
+from notability_ai.agent.llm import ChatModel
+from notability_ai.agent.memory import MemoryStore
+from notability_ai.agent.tools import params
 
 PROMPT = """\
 You maintain the long-term memory of a handwriting agent. Read the user's message and call update_memory once for

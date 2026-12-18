@@ -19,10 +19,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .llm import ChatModel
-from .memory import MemoryStore
-from .tools import Confirm, ToolRegistry
-from .trace import Trace
+from notability_ai.agent.llm import ChatModel
+from notability_ai.agent.memory import MemoryStore
+from notability_ai.agent.tools import Confirm, ToolRegistry
+from notability_ai.agent.trace import Trace
 
 OnEvent = Callable[[str, dict[str, Any]], None]
 

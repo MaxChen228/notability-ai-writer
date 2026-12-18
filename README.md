@@ -1,14 +1,25 @@
 # notability-ai-writer
 
-Dual-route AI handwriting synthesis & Notability `.ntb` automation system.
+Notability 筆記管理系統：agent 透過 `notability` CLI 管理雲端筆記庫（搜尋、整理、學習工具、分享），結合課程教材（RAG）理解筆記；
+少部分把筆記取出後編輯（用自己的筆跡手寫解答、手繪電路圖、寫回原筆記）。期末專題（Computer Programming）。
 
-## Architecture (Shared 5-Stage Pipeline)
+## 版圖（約 80% / 20%）
+
+| 層 | 位置 | 角色 |
+|---|---|---|
+| 筆記管理（主體，規劃中） | `agent/` + `cloud.py` + `course.py` | agent 迴圈、工具註冊、記憶、`notability` CLI 客戶端、課程 RAG |
+| 取出後編輯 | `studio/` | 工作台：Document、手繪電路 `diagram_engine`/`circuit_sim`、寫回雲端筆記 |
+| 手寫引擎 | `handwriting/` | 個人字卡（Route 1 無損貝茲）、生成式軌跡（Route 2）、版面、`.ntb` 編解碼 |
+
+`paths.py` 為路徑單一來源；`cli.py` 即 `nbw`（手寫引擎入口，skill `notability-handwrite` 依賴其介面）。
+
+## 手寫引擎架構（`handwriting/`）
 1. **PDF Blank-Zone Detection** (`pdf_layout.py`): `PyMuPDF` detects inline header blanks (`Name`, `ID`, `Department`) and per-exercise writable whitespace rectangles in Notability's native `pt` coordinate system.
 2. **Solution IR**: Structured student-style math/text solution lines with alignment anchors, boxes, and `#` marks.
 3. **2D Math & Text Layout** (`pdf_layout.py`): `StixFonts` 2D box-tree + humanization jitter + collision-free horizontal sweep + right-margin auto-fit guard.
 4. **Dual Pluggable Stroke Backends**:
    - **Route 1 (`route1_bank.py` / lossless personal bank)**: Directly applies lossless affine transforms to the user's real Notability cubic Bézier control points & Apple Pencil pressure curves (zero resampling, zero GPU).
-   - **Route 2 (`src/notability_ai/route2/` / online generative AI)**: Standard 6D (`[dx, dy, pressure, p_down, p_up, p_eos]`) and 5D DiffInk/IAM-OnDB trajectory dataset + Savitzky-Golay smoothing + Schneider error-bounded cubic Bézier fitter back to Notability `Type 15`.
+   - **Route 2 (`handwriting/route2/` / online generative AI)**: Standard 6D (`[dx, dy, pressure, p_down, p_up, p_eos]`) and 5D DiffInk/IAM-OnDB trajectory dataset + Savitzky-Golay smoothing + Schneider error-bounded cubic Bézier fitter back to Notability `Type 15`.
 5. **Native `.ntb` Packager** (`ntb_codec.py`): Verified importable & editable in **both Mac Desktop & iPad Notability** (`ZIP_STORED`, `version`, `noteBundle`, `assets/<sha512>.pdf`, `manifest.json`, `thumbnail.png`).
 
 ## Common Commands

@@ -5,9 +5,9 @@ import random
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs, stroke_hooks
+from notability_ai.handwriting import engine_knobs, stroke_hooks
+from notability_ai.handwriting.strokes import stroke_as_segs, stroke_pts
 from notability_ai.paths import HOOK_TABLE
-from notability_ai.strokes import stroke_as_segs, stroke_pts
 
 DOWN = {"raw_bezier": (5.0, 1.0, [("M", 0.0, 0.0, 1.1), ("C", 0.0, 3.0, 0.5, 6.0, 0.0, 9.0, 1.2), ("C", -0.5, 10.0, 0.0, 11.0, 0.0, 12.0, 0.9)])}
 

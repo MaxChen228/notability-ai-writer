@@ -5,10 +5,10 @@ import json
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs, wild_bank
-from notability_ai.naturalness import note_split
+from notability_ai.handwriting import engine_knobs, wild_bank
+from notability_ai.handwriting.naturalness import note_split
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 from notability_ai.paths import CARD
-from notability_ai.route1_bank import LosslessPersonalBank
 
 
 @pytest.fixture

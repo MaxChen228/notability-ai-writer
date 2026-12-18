@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from notability_ai import engine_knobs
+from notability_ai.handwriting import engine_knobs
 
 ROOT = Path(__file__).resolve().parents[1]
 CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
@@ -27,8 +27,8 @@ C1 = {
 
 
 def _render(latex: str, kn: dict) -> str:
-    from notability_ai.route1_bank import LosslessPersonalBank
-    from notability_ai.tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     bank = LosslessPersonalBank(str(CARD), seed=3)
     with engine_knobs.use(kn):
@@ -70,7 +70,7 @@ def test_text_scoped_knobs_leave_math_alone(knobs):
 
 @needs_card
 def test_desc_scope_keeps_real_descenders_stretched():
-    from notability_ai.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 
     bank = LosslessPersonalBank(str(CARD), seed=3)
     dips = {k for k, s in bank._sym_stats.items() if s["cons_dip"] > 0.05}
@@ -80,7 +80,7 @@ def test_desc_scope_keeps_real_descenders_stretched():
 
 
 def test_prose_gap_cap_clips_the_lognormal_tail():
-    from notability_ai.tex_box_engine import TeXBoxRenderer
+    from notability_ai.handwriting.tex_box_engine import TeXBoxRenderer
 
     r = TeXBoxRenderer.__new__(TeXBoxRenderer)
     r.rng = random.Random(0)

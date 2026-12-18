@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs, hbar_bank, stroke_hooks
+from notability_ai.handwriting import engine_knobs, hbar_bank, stroke_hooks
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 from notability_ai.paths import HOOK_TABLE
-from notability_ai.route1_bank import LosslessPersonalBank
 
 # a 6pt real bar: pen lands at u=0.15, runs back to u=0 (landing hook), then forward with a slight bow
 U = np.r_[0.15, np.linspace(0.0, 1.0, 9)]
@@ -167,7 +167,7 @@ def test_hook_small_and_brackets_drop_hooks_only_there():
     [(r"\frac{1}{2}", True), (r"\vec{B}", True), (r"\hat{x}", True), (r"\overrightarrow{OA}", True), (r"\overline{AB}", False)],
 )
 def test_wild_free_vlists(latex, want):
-    from notability_ai import tex_box_engine as T
+    from notability_ai.handwriting import tex_box_engine as T
 
     root = T._mt_parser.parse(f"${latex}$", T._mt_fonts, 13.0, dpi=72)
     found = []

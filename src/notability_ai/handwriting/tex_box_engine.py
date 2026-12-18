@@ -38,9 +38,10 @@ from matplotlib._mathtext import (
 from matplotlib.font_manager import FontProperties
 from matplotlib.ft2font import LoadFlags
 
-from . import engine_knobs
-from .layout_apply import apply as _apply_layout
-from .stroke_hooks import apply as _apply_hooks
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting.layout_apply import apply as _apply_layout
+from notability_ai.handwriting.stroke_hooks import apply as _apply_hooks
+
 from .strokes import (
     ink_bbox,
     sample_bezier_stroke_arclen,

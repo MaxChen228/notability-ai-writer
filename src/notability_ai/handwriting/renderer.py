@@ -14,7 +14,7 @@ import fitz
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .ntb_codec import read_ntb
+from notability_ai.handwriting.ntb_codec import read_ntb
 
 
 def stroke_bbox(st: dict[str, Any]) -> tuple[float, float, float, float]:

@@ -29,12 +29,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial import cKDTree
 
-from . import naturalness as N
-from .paths import CARD, LAYOUT_FIT, ROUTE2_SEQ
-from .route1_bank import LosslessPersonalBank
-from .route2.trajectories import sample_bezier_stroke_dense
-from .strokes import stroke_as_segs
-from .tex_box_engine import layout_latex_line_texbox
+from notability_ai.handwriting import naturalness as N
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
+from notability_ai.handwriting.strokes import stroke_as_segs
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
+from notability_ai.paths import CARD, LAYOUT_FIT, ROUTE2_SEQ
 
 OUT_DIR = LAYOUT_FIT  # derived from personal data -> gitignored
 CAP = 0.25  # distance cap, in line-ink heights

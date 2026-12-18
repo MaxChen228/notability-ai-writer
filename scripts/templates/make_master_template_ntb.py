@@ -18,7 +18,7 @@ from typing import Any
 import make_template_ntb as mt
 from make_stem_extension_ntb import EXT_SUBLABELS, EXT_SYMBOLS
 
-from notability_ai.ntb_codec import write_ntb
+from notability_ai.handwriting.ntb_codec import write_ntb
 from notability_ai.paths import OUTPUTS, PENMARK
 
 MISSING_STEM_30 = [

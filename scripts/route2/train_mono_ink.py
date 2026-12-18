@@ -21,9 +21,9 @@ import torch
 from PIL import Image, ImageDraw
 from train_inkvae import pick_device  # noqa: E402
 
+from notability_ai.handwriting.route2.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
+from notability_ai.handwriting.route2.mono_ink import MonoInkMDN  # noqa: E402
 from notability_ai.paths import DATA, MODELS
-from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math  # noqa: E402
-from notability_ai.route2.mono_ink import MonoInkMDN  # noqa: E402
 
 
 def draw_seq6(seq6, W=860, H=96, color=(0, 80, 180)):

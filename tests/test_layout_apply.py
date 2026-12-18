@@ -4,10 +4,10 @@ import random
 
 import pytest
 
-from notability_ai.layout_apply import Line, apply
+from notability_ai.handwriting.layout_apply import Line, apply
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 from notability_ai.paths import CARD
-from notability_ai.route1_bank import LosslessPersonalBank
-from notability_ai.tex_box_engine import layout_latex_line_texbox
 
 
 class StubBank:
@@ -88,7 +88,7 @@ def _centre(box):
 
 
 def test_accent_follows_its_rescaled_base():
-    from notability_ai import engine_knobs
+    from notability_ai.handwriting import engine_knobs
 
     before = Line(sts := _render(r"\vec B = 0")).units
     acc = next(i for i, u in enumerate(before) if u["sym"] == "⃗")

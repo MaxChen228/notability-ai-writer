@@ -146,7 +146,7 @@ def main():
     print(f"EXPORT COMPLETE: ok={ok}, skipped={skipped}, failed={failed}", flush=True)
 
     if args.auto_ingest:
-        from notability_ai.ingest import ingest_ntb_directory
+        from notability_ai.handwriting.ingest import ingest_ntb_directory
 
         print("Running unified Route 1 + Route 2 ingestion on data/cloud_ntb ...", flush=True)
         summary = ingest_ntb_directory(str(out_root), str(DATA), render_sample_line_crops=200)

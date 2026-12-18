@@ -27,8 +27,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..paths import EVALS
-from .handwriting import RUNS_DIR, make_agent
+from notability_ai.agent.handwriting import RUNS_DIR, make_agent
+from notability_ai.paths import EVALS
 
 TASKS = EVALS / "tasks.json"
 

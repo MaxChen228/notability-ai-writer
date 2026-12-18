@@ -8,9 +8,9 @@ from typing import Any
 
 import fitz
 
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting.symbols import SYMBOL_NAME_MAP
 from notability_ai.paths import CARD
-from notability_ai.route1_bank import LosslessPersonalBank
-from notability_ai.symbols import SYMBOL_NAME_MAP
 
 NATIVE_HANDLED = {
     "‖",

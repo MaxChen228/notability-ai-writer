@@ -33,7 +33,7 @@ from model.vae import VAE  # noqa: E402
 from train_inkvae import COMP, load_corpus, pick_device  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
 
-from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
+from notability_ai.handwriting.route2.ar_transformer import CharVocab  # noqa: E402
 
 
 @torch.no_grad()

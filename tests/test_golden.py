@@ -50,8 +50,8 @@ def _h(obj) -> str:
 
 def _boss(layout=None, limit=None):
     from benchmarks.boss_100_suite import BOSS_100
-    from notability_ai.route1_bank import LosslessPersonalBank
-    from notability_ai.tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     bank = LosslessPersonalBank(str(CARD), seed=SEED)
     rng = random.Random(SEED)
@@ -64,10 +64,10 @@ def _boss(layout=None, limit=None):
 
 def _compute() -> dict:
     from benchmarks.paper_3_suite import PAPERS
-    from notability_ai.flow import _load_layout
-    from notability_ai.ntb_codec import read_ntb, write_ntb
-    from notability_ai.prose_engine import paginate_paper_blocks
-    from notability_ai.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.flow import _load_layout
+    from notability_ai.handwriting.ntb_codec import read_ntb, write_ntb
+    from notability_ai.handwriting.prose_engine import paginate_paper_blocks
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 
     res = {"boss100": _boss()}
     if LAYOUT_BANK.exists():
@@ -85,7 +85,7 @@ def _compute() -> dict:
 
     pdf = ROOT / "data" / "demo" / "Homework5.pdf"
     if pdf.exists():
-        from notability_ai.tex_box_engine import layout_latex_line_texbox
+        from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
         sts, _, _ = layout_latex_line_texbox(r"\int_0^\infty e^{-st} f(t)\,dt = F(s)", 80.0, 120.0, bank, random.Random(SEED), fontsize=13.0)
         with tempfile.TemporaryDirectory() as td:
@@ -98,7 +98,7 @@ def _compute() -> dict:
 
 @pytest.mark.parametrize("golden, knobs", [(GOLDEN, None), (GOLDEN_LEGACY, "LEGACY")], ids=["shipped", "legacy"])
 def test_golden_render_hashes(golden, knobs):
-    from notability_ai import engine_knobs
+    from notability_ai.handwriting import engine_knobs
 
     with engine_knobs.use(getattr(engine_knobs, knobs) if knobs else {}):
         got = _compute()

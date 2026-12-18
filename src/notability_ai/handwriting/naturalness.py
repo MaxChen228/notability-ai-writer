@@ -42,12 +42,12 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.stats import rankdata
 
-from . import engine_knobs
-from .paths import CARD, OUTPUTS, ROUTE2_SEQ
-from .route1_bank import LosslessPersonalBank
-from .route2.trajectories import sample_bezier_stroke_dense
-from .strokes import stroke_as_segs
-from .tex_box_engine import layout_latex_line_texbox
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
+from notability_ai.handwriting.strokes import stroke_as_segs
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
+from notability_ai.paths import CARD, OUTPUTS, ROUTE2_SEQ
 
 CACHE = OUTPUTS / "_naturalness"
 H, W = 48, 512
@@ -351,7 +351,7 @@ def _synth_init(knobs: dict, layout_var: float | None) -> None:
     _W["bank"] = LosslessPersonalBank(str(CARD), seed=0)
     _W["layout"] = None
     if layout_var is not None:
-        from .layout_stats import BANK, LayoutBank
+        from notability_ai.handwriting.layout_stats import BANK, LayoutBank
 
         _W["layout"] = LayoutBank.load(BANK)
         _W["layout"].variability = layout_var
@@ -359,7 +359,7 @@ def _synth_init(knobs: dict, layout_var: float | None) -> None:
 
 def _synth_seed(job: tuple[int, list[tuple[str, str, float]], int, bool]) -> list[tuple[dict | None, str]]:
     """Render every (id, latex, h_pt) for one seed; per-line state keyed by (seed, id) = common random numbers."""
-    from .layout_fit import _reset_bank
+    from notability_ai.handwriting.layout_fit import _reset_bank
 
     seed, items, pen, keep_polys = job
     bank = _W["bank"]
@@ -682,7 +682,7 @@ def score_v2(
         "secs": None,
     }
     if diag_feats:
-        from .naturalness_feats import report
+        from notability_ai.handwriting.naturalness_feats import report
 
         res["feats"] = report(pooled)
     if diag:

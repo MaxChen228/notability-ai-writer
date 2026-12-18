@@ -6,7 +6,7 @@ the `opt` + `harvest` note splits only, so `audit` stays untouched), divides its
 of the plain x-height letters on the same line, and stores per-symbol and per-class medians. The engine uses the
 table only when the `ratio_table` knob points at it (see route1_bank._letter_scale).
 
-    uv run python -m notability_ai.glyph_ratios [out.json]
+    uv run python -m notability_ai.handwriting.glyph_ratios [out.json]
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from collections import defaultdict
 from functools import cache
 from pathlib import Path
 
-from .paths import LAYOUT_FIT, ROOT, ROUTE2_SEQ
-from .symbols import classify_symbol
+from notability_ai.handwriting.symbols import classify_symbol
+from notability_ai.paths import LAYOUT_FIT, ROOT, ROUTE2_SEQ
 
 XH_LETTERS = frozenset("acemnorsuvwxz")
 MIN_SYM_N = 25
@@ -31,7 +31,7 @@ def _h(box: list[float]) -> float:
 
 
 def fit(fits: Path = LAYOUT_FIT / "fits.jsonl", labeled: Path = ROUTE2_SEQ / "lines_labeled.jsonl") -> dict:
-    from .naturalness import note_split
+    from notability_ai.handwriting.naturalness import note_split
 
     note_of = {r["id"]: r.get("note", r["id"]) for r in map(json.loads, open(labeled, encoding="utf-8"))}
     by_sym: dict[str, list[float]] = defaultdict(list)
@@ -66,7 +66,7 @@ def load(path: str) -> tuple[dict[str, float], dict[str, float]]:
     p = Path(path)
     p = p if p.is_absolute() else ROOT / p
     if not p.exists():
-        raise FileNotFoundError(f"glyph ratio table {p} missing; build it with `uv run python -m notability_ai.glyph_ratios {p}`")
+        raise FileNotFoundError(f"glyph ratio table {p} missing; build it with `uv run python -m notability_ai.handwriting.glyph_ratios {p}`")
     d = json.loads(p.read_text(encoding="utf-8"))
     return d["symbol"], d["class"]
 

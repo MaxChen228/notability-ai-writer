@@ -23,11 +23,11 @@ from typing import Any
 
 import fitz
 
-from .. import circuit_sim, diagram_engine
-from ..flow import Builder, draw_grid
-from ..ntb_codec import write_ntb
-from ..pdf_layout import detect_pdf_writable_regions
-from ..strokes import ink_bbox, shift_stroke_xy
+from notability_ai.handwriting.flow import Builder, draw_grid
+from notability_ai.handwriting.ntb_codec import write_ntb
+from notability_ai.handwriting.pdf_layout import detect_pdf_writable_regions
+from notability_ai.handwriting.strokes import ink_bbox, shift_stroke_xy
+from notability_ai.studio import circuit_sim, diagram_engine
 
 W, H = 612.0, 792.0
 MARGIN = (62.0, 58.0, W - 50.0, H - 48.0)  # writable area of a blank page

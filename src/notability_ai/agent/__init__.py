@@ -1,9 +1,9 @@
 """Handwriting agent: OpenAI-format chat model + tool registry + long-term memory + loop (no framework)."""
 
-from .llm import AssistantTurn, ChatModel, OpenAIChatModel, OpenAIResponsesModel, ScriptedModel, ToolCall, make_model
-from .loop import Agent, RunResult
-from .memory import MemoryStore
-from .tools import Tool, ToolRegistry, params
+from notability_ai.agent.llm import AssistantTurn, ChatModel, OpenAIChatModel, OpenAIResponsesModel, ScriptedModel, ToolCall, make_model
+from notability_ai.agent.loop import Agent, RunResult
+from notability_ai.agent.memory import MemoryStore
+from notability_ai.agent.tools import Tool, ToolRegistry, params
 
 __all__ = [
     "Agent",

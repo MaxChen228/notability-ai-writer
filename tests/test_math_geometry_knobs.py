@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs
-from notability_ai.strokes import scale_stroke_xy, stroke_pts
-from notability_ai.tex_box_engine import FRAC_MIN_COVER, Box, TeXBoxRenderer
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting.strokes import scale_stroke_xy, stroke_pts
+from notability_ai.handwriting.tex_box_engine import FRAC_MIN_COVER, Box, TeXBoxRenderer
 
 ROOT = Path(__file__).resolve().parents[1]
 CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
@@ -57,9 +57,9 @@ def test_frac_stack_legacy_is_tex_and_fit_tracks_content():
 
 
 def _render(latex, kn):
-    from notability_ai.layout_fit import engine_units
-    from notability_ai.route1_bank import LosslessPersonalBank
-    from notability_ai.tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.layout_fit import engine_units
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     bank = LosslessPersonalBank(str(CARD), seed=3)
     with engine_knobs.use(kn):

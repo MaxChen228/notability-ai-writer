@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 
-from .ntb_codec import read_ntb
-from .renderer import render_strokes_crop, stroke_bbox
-from .route2.trajectories import strokes_to_6d_sequence
+from notability_ai.handwriting.ntb_codec import read_ntb
+from notability_ai.handwriting.renderer import render_strokes_crop, stroke_bbox
+from notability_ai.handwriting.route2.trajectories import strokes_to_6d_sequence
 
 
 def is_clean_pen_stroke(st: dict[str, Any]) -> bool:

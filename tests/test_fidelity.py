@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from notability_ai import fidelity as F
+from notability_ai.handwriting import fidelity as F
 from notability_ai.paths import CARD
 
 needs_card = pytest.mark.skipif(not CARD.exists(), reason="personal card (gitignored data/) not present")

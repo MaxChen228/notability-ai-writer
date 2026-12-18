@@ -31,8 +31,8 @@ from model.vae import VAE  # noqa: E402
 from train_inkvae import load_corpus, pick_device  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
 
-from notability_ai.route2.flow_dit_v2 import CrossAttnFlowDiT  # noqa: E402
-from notability_ai.route2.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
+from notability_ai.handwriting.route2.flow_dit_v2 import CrossAttnFlowDiT  # noqa: E402
+from notability_ai.handwriting.route2.latex_tokenizer import LatexTokenizer, is_en_math, tokenize_latex  # noqa: E402
 
 
 def draw_seq5(seq5, W=860, H=96, color=(0, 70, 190)):

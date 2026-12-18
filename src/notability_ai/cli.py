@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .paths import CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS, notability_bin
+from notability_ai.paths import CARD, CARD_SHEET, DEFAULT_FOLDER, MASTER_NOTE, OUTPUTS, PENMARK, PY, ROOT, SCRIPTS, notability_bin
 
 
 class CliError(Exception):
@@ -75,7 +75,7 @@ def _walk(o: Any):
 def cmd_inspect(a) -> dict:
     import fitz
 
-    from .pdf_layout import detect_pdf_writable_regions
+    from notability_ai.handwriting.pdf_layout import detect_pdf_writable_regions
 
     name = Path(a.src).stem if Path(a.src).expanduser().exists() else a.src
     out = Path(a.out or (OUTPUTS / "_inspect" / name.replace("/", "_"))).resolve()
@@ -119,7 +119,7 @@ def cmd_inspect(a) -> dict:
 
 # ---------------------------------------------------------------- build / try
 def cmd_build(a) -> dict:
-    from .flow import build
+    from notability_ai.handwriting.flow import build
 
     try:
         return build(a.plan, out=a.out, previews=not a.no_preview)
@@ -128,7 +128,7 @@ def cmd_build(a) -> dict:
 
 
 def cmd_try(a) -> dict:
-    from .flow import build
+    from notability_ai.handwriting.flow import build
 
     d = OUTPUTS / "_try"
     d.mkdir(parents=True, exist_ok=True)
@@ -242,7 +242,7 @@ def cmd_verify(a) -> dict:
 
 def _knobs_arg(arg: str | None):
     """--knobs value (inline JSON object, or a path to a JSON file) on top of env NBW_KNOBS -> Knobs."""
-    from . import engine_knobs
+    from notability_ai.handwriting import engine_knobs
 
     if not arg:
         return engine_knobs.current()
@@ -263,9 +263,9 @@ def cmd_fidelity(a) -> dict:
         import torch  # noqa: F401
     except ImportError as e:
         raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
-    from . import engine_knobs
-    from .fidelity import export_blind
-    from .fidelity import run as fidelity_run
+    from notability_ai.handwriting import engine_knobs
+    from notability_ai.handwriting.fidelity import export_blind
+    from notability_ai.handwriting.fidelity import run as fidelity_run
 
     if a.export_blind:
         if not a.configs:
@@ -300,8 +300,8 @@ def cmd_score(a) -> dict:
         import torch  # noqa: F401
     except ImportError as e:
         raise CliError("torch missing: run `uv sync --extra ml` in the project") from e
-    from . import engine_knobs
-    from .naturalness import score, score_v2
+    from notability_ai.handwriting import engine_knobs
+    from notability_ai.handwriting.naturalness import score, score_v2
 
     knobs = _knobs_arg(a.knobs)
     with engine_knobs.use(knobs):
@@ -322,7 +322,7 @@ def cmd_score(a) -> dict:
 
 
 def cmd_fit_layout(a) -> dict:
-    from .layout_fit import qa_sheet, requalify, run
+    from notability_ai.handwriting.layout_fit import qa_sheet, requalify, run
 
     res = requalify() if a.requalify else run(limit=a.limit, workers=a.workers)
     res["qa"] = str(qa_sheet())
@@ -330,7 +330,7 @@ def cmd_fit_layout(a) -> dict:
 
 
 def cmd_layout_stats(a) -> dict:
-    from .layout_stats import build_all
+    from notability_ai.handwriting.layout_stats import build_all
 
     res = build_all()
     if not a.full:  # compact: headline numbers + top 5 engine-vs-user gaps per quantity
@@ -393,13 +393,13 @@ def cmd_card_sync(a) -> dict:
 
 
 def cmd_audit(a) -> dict:
-    from .adapt import audit
+    from notability_ai.handwriting.adapt import audit
 
     return audit(top=a.top)
 
 
 def cmd_practice(a) -> dict:
-    from .adapt import make_practice_sheet
+    from notability_ai.handwriting.adapt import make_practice_sheet
 
     try:
         return make_practice_sheet(a.symbols, a.name)
@@ -409,9 +409,9 @@ def cmd_practice(a) -> dict:
 
 def cmd_adapt(a) -> dict:
     """Re-learn layout habits from all past notes, then audit the card: fit-layout -> layout-stats -> audit."""
-    from .adapt import audit, profile
-    from .layout_fit import run
-    from .layout_stats import build_all
+    from notability_ai.handwriting.adapt import audit, profile
+    from notability_ai.handwriting.layout_fit import run
+    from notability_ai.handwriting.layout_stats import build_all
 
     fit = run(workers=a.workers)
     stats = build_all()
@@ -431,13 +431,13 @@ def _agent_cwd() -> None:
 
 
 def cmd_course_add(a) -> dict:
-    from .course import default_index
+    from notability_ai.course import default_index
 
     return default_index().add([Path(p).resolve() for p in a.pdfs])
 
 
 def cmd_course_search(a) -> dict:
-    from .course import default_index
+    from notability_ai.course import default_index
 
     res = default_index().search(a.query, a.k)
     for h in res["hits"]:
@@ -447,8 +447,8 @@ def cmd_course_search(a) -> dict:
 
 def cmd_agent(a) -> dict:
     _agent_cwd()
-    from .agent.handwriting import make_agent
-    from .agent.llm import make_model
+    from notability_ai.agent.handwriting import make_agent
+    from notability_ai.agent.llm import make_model
 
     def confirm(name: str, args: dict, detail: str) -> bool:
         if a.yes:
@@ -474,9 +474,9 @@ def cmd_studio(a) -> None:
     _agent_cwd()
     import webbrowser
 
-    from .agent.llm import make_model
-    from .studio.server import serve
-    from .studio.session import Studio
+    from notability_ai.agent.llm import make_model
+    from notability_ai.studio.server import serve
+    from notability_ai.studio.session import Studio
 
     model = lambda: make_model(a.provider, a.model, api=a.api, effort=a.effort)  # noqa: E731
     studio = Studio(a.session, model, extractor=None if a.no_auto_memory else model)
@@ -493,8 +493,8 @@ def cmd_studio(a) -> None:
 
 def cmd_studio_eval(a) -> dict:
     _agent_cwd()
-    from .agent.llm import make_model
-    from .studio.evaluate import run as run_evals
+    from notability_ai.agent.llm import make_model
+    from notability_ai.studio.evaluate import run as run_evals
 
     log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr, flush=True))
     return run_evals(lambda: make_model(a.provider, a.model, effort=a.effort), a.only, log=log)
@@ -502,13 +502,13 @@ def cmd_studio_eval(a) -> dict:
 
 def cmd_agent_eval(a) -> dict:
     _agent_cwd()
-    from .agent.evaluate import load_tasks
-    from .agent.evaluate import run as run_evals
-    from .agent.llm import make_model
+    from notability_ai.agent.evaluate import load_tasks
+    from notability_ai.agent.evaluate import run as run_evals
+    from notability_ai.agent.llm import make_model
 
     tasks = load_tasks(only=a.only)
     if a.regrade:
-        from .agent.evaluate import regrade
+        from notability_ai.agent.evaluate import regrade
 
         return regrade(Path(a.regrade), load_tasks())
     log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr))

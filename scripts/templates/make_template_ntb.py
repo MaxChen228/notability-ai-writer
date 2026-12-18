@@ -17,7 +17,7 @@ from pathlib import Path
 
 import fitz  # PyMuPDF
 
-from notability_ai.ntb_codec import write_ntb
+from notability_ai.handwriting.ntb_codec import write_ntb
 from notability_ai.paths import OUTPUTS, PENMARK
 
 SYMBOLS_ORDERED = (

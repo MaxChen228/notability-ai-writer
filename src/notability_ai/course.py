@@ -23,8 +23,8 @@ from typing import Any
 
 import fitz
 
-from .agent.llm import PROVIDERS, SECRETS, _read_env_file
-from .paths import DATA
+from notability_ai.agent.llm import PROVIDERS, SECRETS, _read_env_file
+from notability_ai.paths import DATA
 
 COURSE_DIR = DATA / "course"
 EMBED_MODEL = "nvidia/nemotron-3.5-embed-1b"

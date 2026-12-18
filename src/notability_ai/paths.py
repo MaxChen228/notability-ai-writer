@@ -24,11 +24,11 @@ PENMARK = DATA / "penmark_card"
 CARD = PENMARK / "personal_card.json"
 CARD_SHEET = PENMARK / "personal_card_sheet.png"
 # Fitted engine tables (harvest-split real ink; never opt/audit). Generators: see the loader of each.
-HOOK_TABLE = PENMARK / "hooks.json"  # pen-landing hooks / end flicks: python -m notability_ai.stroke_hooks
-HBAR_BANK = PENMARK / "hbar_bank.json"  # hand-drawn bar residuals: python -m notability_ai.hbar_bank
-WILD_CARD = PENMARK / "wild_card.json"  # in-context wild glyph variants: python -m notability_ai.wild_bank build
-GLYPH_RATIOS = PENMARK / "glyph_ratios.json"  # in-context letter height ratios: python -m notability_ai.glyph_ratios <out>
-# variant confusability readers (cache of personal_card.json + wild_card.json): python -m notability_ai.variant_filter build
+HOOK_TABLE = PENMARK / "hooks.json"  # pen-landing hooks / end flicks: python -m notability_ai.handwriting.stroke_hooks
+HBAR_BANK = PENMARK / "hbar_bank.json"  # hand-drawn bar residuals: python -m notability_ai.handwriting.hbar_bank
+WILD_CARD = PENMARK / "wild_card.json"  # in-context wild glyph variants: python -m notability_ai.handwriting.wild_bank build
+GLYPH_RATIOS = PENMARK / "glyph_ratios.json"  # in-context letter height ratios: python -m notability_ai.handwriting.glyph_ratios <out>
+# variant confusability readers (cache of personal_card.json + wild_card.json): python -m notability_ai.handwriting.variant_filter build
 VARIANT_FILTER = PENMARK / "variant_filter.npz"
 LAYOUT_FIT = DATA / "layout_fit"
 LAYOUT_BANK = LAYOUT_FIT / "layout_bank.json"

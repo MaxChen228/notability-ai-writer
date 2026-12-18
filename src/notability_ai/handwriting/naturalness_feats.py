@@ -12,7 +12,7 @@ import re
 import numpy as np
 from scipy.stats import ks_2samp, rankdata
 
-from .naturalness import SLICES, _core_ratio
+from notability_ai.handwriting.naturalness import SLICES, _core_ratio
 
 GROUPS = {"all": lambda r: True, **SLICES}
 _NCHAR_STRIP = re.compile(r"\s|\\[A-Za-z]+|[{}$^_]")

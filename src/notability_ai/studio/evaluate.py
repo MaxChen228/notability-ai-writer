@@ -22,10 +22,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..agent.trace import read_events
-from ..course import CourseIndex
-from ..paths import EVALS, OUTPUTS
-from .session import Studio
+from notability_ai.agent.trace import read_events
+from notability_ai.course import CourseIndex
+from notability_ai.paths import EVALS, OUTPUTS
+from notability_ai.studio.session import Studio
 
 TASKS = EVALS / "studio_tasks.json"
 

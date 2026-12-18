@@ -4,7 +4,7 @@
 import argparse
 import json
 
-from notability_ai.ingest import ingest_ntb_directory
+from notability_ai.handwriting.ingest import ingest_ntb_directory
 from notability_ai.paths import DATA
 
 if __name__ == "__main__":

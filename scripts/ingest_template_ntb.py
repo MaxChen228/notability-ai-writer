@@ -18,9 +18,9 @@ from pathlib import Path
 
 from build_penmark_card import render_card_sheet  # noqa: E402
 
-from notability_ai.ntb_codec import read_ntb
+from notability_ai.handwriting.ntb_codec import read_ntb
+from notability_ai.handwriting.renderer import stroke_bbox
 from notability_ai.paths import PENMARK
-from notability_ai.renderer import stroke_bbox
 
 AUTO_REPLACE_MIN = 6  # a practice fill with at least this many variants replaces the symbol's old variants
 KEEP = 10

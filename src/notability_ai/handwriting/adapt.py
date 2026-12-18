@@ -27,11 +27,11 @@ from typing import Any
 import fitz
 import numpy as np
 
-from . import layout_fit as F
-from . import naturalness as N
-from .paths import CARD, DATA, LAYOUT_BANK, LAYOUT_FIT, SCRIPTS
-from .symbols import tex_char
-from .tex_box_engine import layout_latex_line_texbox
+from notability_ai.handwriting import layout_fit as F
+from notability_ai.handwriting import naturalness as N
+from notability_ai.handwriting.symbols import tex_char
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
+from notability_ai.paths import CARD, DATA, LAYOUT_BANK, LAYOUT_FIT, SCRIPTS
 
 FITS = LAYOUT_FIT / "fits.jsonl"
 BANK = LAYOUT_BANK

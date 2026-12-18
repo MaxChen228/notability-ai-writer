@@ -29,13 +29,13 @@ from typing import Any
 import fitz
 from PIL import Image, ImageDraw
 
-from .layout_stats import BANK, LayoutBank
-from .ntb_codec import write_ntb
-from .paths import CARD
-from .renderer import render_ntb_page_hq
-from .route1_bank import LosslessPersonalBank
-from .strokes import shift_stroke_xy
-from .tex_box_engine import SUPPORTED_ENVS, layout_latex_line_texbox
+from notability_ai.handwriting.layout_stats import BANK, LayoutBank
+from notability_ai.handwriting.ntb_codec import write_ntb
+from notability_ai.handwriting.renderer import render_ntb_page_hq
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+from notability_ai.handwriting.strokes import shift_stroke_xy
+from notability_ai.handwriting.tex_box_engine import SUPPORTED_ENVS, layout_latex_line_texbox
+from notability_ai.paths import CARD
 
 W, H = 612.0, 792.0
 BLANK_REGION = [62.0, 58.0, W - 50.0, H - 48.0]

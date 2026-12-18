@@ -19,13 +19,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import layout_fit as F
-from . import layout_stats as S
-from . import naturalness as N
-from .layout_apply import Line
-from .paths import OUTPUTS
-from .strokes import stroke_pts
-from .tex_box_engine import layout_latex_line_texbox
+from notability_ai.handwriting import layout_fit as F
+from notability_ai.handwriting import layout_stats as S
+from notability_ai.handwriting import naturalness as N
+from notability_ai.handwriting.layout_apply import Line
+from notability_ai.handwriting.strokes import stroke_pts
+from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
+from notability_ai.paths import OUTPUTS
 
 log = logging.getLogger(__name__)
 OUT = OUTPUTS / "layout_qa"

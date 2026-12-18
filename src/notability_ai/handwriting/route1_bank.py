@@ -19,8 +19,9 @@ from typing import Any
 
 import numpy as np
 
-from . import engine_knobs, glyph_ratios, hbar_bank, variant_filter, wild_bank
-from .strokes import sample_bezier_stroke_arclen, shift_stroke_xy, stroke_pts
+from notability_ai.handwriting import engine_knobs, glyph_ratios, hbar_bank, variant_filter, wild_bank
+from notability_ai.handwriting.strokes import sample_bezier_stroke_arclen, shift_stroke_xy, stroke_pts
+
 from .symbols import (
     ASCENDERS,
     BRACKETS,

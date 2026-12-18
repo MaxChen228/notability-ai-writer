@@ -5,9 +5,9 @@ import json
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs, variant_filter
+from notability_ai.handwriting import engine_knobs, variant_filter
+from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 from notability_ai.paths import CARD
-from notability_ai.route1_bank import LosslessPersonalBank
 
 CLASSES = ["A", "B", "C"]
 LOW = variant_filter.LOGP_FLOOR

@@ -23,7 +23,7 @@ A flagged variant is excluded, but a symbol always keeps >= vf_min_keep variants
 
 Cache: data/penmark_card/variant_filter.npz holds the readers' outputs (not the decisions: those take ms from the
 knobs), keyed by the content of personal_card.json (+ wild_card.json for the wild section) and VERSION; it is
-rebuilt automatically when the card changes (`python -m notability_ai.variant_filter build`, about 5 min: torch
+rebuilt automatically when the card changes (`python -m notability_ai.handwriting.variant_filter build`, about 5 min: torch
 on MPS + swiftc). Training on MPS is not bit-reproducible, so the cache file is the artifact the golden test pins.
 """
 
@@ -48,8 +48,8 @@ from typing import Any
 
 import numpy as np
 
-from . import engine_knobs
-from .paths import OUTPUTS, VARIANT_FILTER
+from notability_ai.handwriting import engine_knobs
+from notability_ai.paths import OUTPUTS, VARIANT_FILTER
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ CANON_TTA = 8
 # ------------------------------------------------------------------ geometry
 def _variant_points(v: dict) -> np.ndarray:
     """Dense ink points of a variant (any units, y down)."""
-    from .route2.trajectories import sample_bezier_stroke_dense
+    from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
 
     ps = [sample_bezier_stroke_dense(st, step_pt=0.3)[:, :2] for st in v["strokes"]]
     ps = [p for p in ps if len(p)]
@@ -192,7 +192,7 @@ def splat(pts: np.ndarray, rng: random.Random | None = None) -> np.ndarray:
 # ------------------------------------------------------------------ readers
 def _canon_reader(classes: list[str], seed: int = 0):
     """CNN over augmented font skeletons of every class (no user ink)."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     rng = random.Random(seed)
     fonts = font_files()
@@ -213,7 +213,7 @@ def _canon_reader(classes: list[str], seed: int = 0):
 def _canon_logp(net, variants: list[dict], tta: int = CANON_TTA, seed: int = 0) -> np.ndarray:
     """Mean probability over the clean raster and `tta` augmented ones: the stranger's reading of the shape, not of
     one rasterisation of it (a single raster makes this weak reader flip on small details)."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     rng = random.Random(seed)
     P = np.zeros((len(variants), 0))
@@ -225,7 +225,7 @@ def _canon_logp(net, variants: list[dict], tta: int = CANON_TTA, seed: int = 0) 
 
 
 def _personal_inputs(variants: list[dict], xh: float, aug: int, rng: random.Random | None) -> tuple[np.ndarray, np.ndarray]:
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     X = np.zeros((len(variants), aug, RS, RS), np.float32)
     Z = np.zeros((len(variants), aug, 4), np.float32)
@@ -240,7 +240,7 @@ def _personal_inputs(variants: list[dict], xh: float, aug: int, rng: random.Rand
 
 def _train_personal(card: dict, classes: list[str], aug: int = 12, seed: int = 0) -> list:
     """Fold models of the personal reader: model f never sees the card variants with index % FOLDS == f."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     ci = {c: i for i, c in enumerate(classes)}
     vs = [(s, k, v) for s in classes for k, v in enumerate(card["symbols"][s])]
@@ -257,7 +257,7 @@ def _train_personal(card: dict, classes: list[str], aug: int = 12, seed: int = 0
 
 def _crossfit_logp(nets: list, card: dict, classes: list[str]) -> np.ndarray:
     """Personal-reader log-probabilities of every card variant, each from the fold model that never saw it."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     vs = [(k, v) for s in classes for k, v in enumerate(card["symbols"][s])]
     X, Z = _personal_inputs([v for _, v in vs], float(card["x_height_guide"]), 1, None)
@@ -271,7 +271,7 @@ def _crossfit_logp(nets: list, card: dict, classes: list[str]) -> np.ndarray:
 
 def _personal_logp(nets: list, variants: list[dict], xh: float) -> np.ndarray:
     """Fold-ensemble log-probabilities of variants no fold model was trained on (wild ink)."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     X, Z = _personal_inputs(variants, xh, 1, None)
     P = np.mean([W._predict(n, X[:, 0], Z[:, 0]) for n in nets], axis=0)
@@ -318,8 +318,8 @@ def _ocr_reader(card_path: Path, variants: list[tuple[str, dict]]) -> tuple[np.n
     misreading; NaN / '' for other symbols. Lines are written by the engine with only the target variant forced."""
     from PIL import Image
 
-    from . import fidelity as F
-    from .route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting import fidelity as F
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 
     exe = _ocr_binary()
     jobs: list[tuple[int, str, int, Path]] = []
@@ -385,7 +385,7 @@ def _readers(card_path: Path) -> tuple[Any, list, list[str]]:
     """canon + personal fold models of this card: loaded from WORK, else trained (minutes) and saved there."""
     import torch
 
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     card = json.loads(Path(card_path).read_text(encoding="utf-8"))
     classes = list(card["symbols"])
@@ -442,7 +442,7 @@ def wild_cache(card_path: Path, wild_path: Path) -> Path:
 
 def build_wild(card_path: Path, wild_path: Path) -> dict[str, np.ndarray]:
     """canon + personal (fold ensemble) readers over the wild card; no OCR (pools too large to render)."""
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     card = json.loads(Path(card_path).read_text(encoding="utf-8"))
     canon, nets, _ = _readers(Path(card_path))
@@ -641,9 +641,9 @@ def wild_decision(card_path: Path, wild_path: Path, kn: engine_knobs.Knobs | Non
 
 # ------------------------------------------------------------------ CLI
 def main(argv: list[str] | None = None) -> None:
-    from .paths import CARD, WILD_CARD
+    from notability_ai.paths import CARD, WILD_CARD
 
-    ap = argparse.ArgumentParser(prog="python -m notability_ai.variant_filter")
+    ap = argparse.ArgumentParser(prog="python -m notability_ai.handwriting.variant_filter")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="(re)run the readers over the card (and the wild card) into the cache")
     b.add_argument("--no-wild", action="store_true")

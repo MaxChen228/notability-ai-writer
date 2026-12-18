@@ -6,7 +6,7 @@ backtracking and a bow; the card's '=' / '-' and the synthesized rules are nearl
 (never opt/audit), de-tilted and normalized to unit x-extent; a bar of any length is drawn by picking a
 bank stroke of similar length and stretching it along the target chord.
 
-Bank file (`data/penmark_card/hbar_bank.json`, built by `python -m notability_ai.hbar_bank`):
+Bank file (`data/penmark_card/hbar_bank.json`, built by `python -m notability_ai.handwriting.hbar_bank`):
   entries[i] = {len: x-extent in engine pt (fontsize 13), tilt: fitted angle (rad, y down), uv: [[u, v], ...]}
   u = position along the fitted line / extent (0..1, may overshoot on backtracks), v = offset / extent.
 """
@@ -22,8 +22,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import engine_knobs
-from .paths import HBAR_BANK
+from notability_ai.handwriting import engine_knobs
+from notability_ai.paths import HBAR_BANK
 
 BANK_PATH = HBAR_BANK
 FLAT_YX = 0.25  # flat stroke: y extent < FLAT_YX * x extent (same rule as the naturalness flat-stroke feature)
@@ -75,7 +75,7 @@ class Bank:
 def load(path: str = str(BANK_PATH)) -> Bank:
     p = Path(path)
     if not p.exists():
-        raise FileNotFoundError(f"hbar bank {p} missing; build it with `uv run python -m notability_ai.hbar_bank`")
+        raise FileNotFoundError(f"hbar bank {p} missing; build it with `uv run python -m notability_ai.handwriting.hbar_bank`")
     return Bank(json.loads(p.read_text(encoding="utf-8"))["entries"])
 
 
@@ -225,10 +225,10 @@ def build(out: Path = BANK_PATH) -> dict:
     """Harvest flat strokes from HARVEST-split math/mixed lines; lengths converted to engine pt per line."""
     from statistics import median
 
-    from . import naturalness as N
-    from .layout_fit import _reset_bank
-    from .route1_bank import LosslessPersonalBank
-    from .tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting import naturalness as N
+    from notability_ai.handwriting.layout_fit import _reset_bank
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     rows, _ = N.universe("harvest", label_fix=True, pen=N.PEN_PX)
     rows = [r for r in rows if r["kind"] in ("math", "mixed")]

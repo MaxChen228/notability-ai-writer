@@ -5,8 +5,8 @@ import random
 
 import pytest
 
-from notability_ai import diagram_engine
-from notability_ai.flow import Builder
+from notability_ai.handwriting.flow import Builder
+from notability_ai.studio import diagram_engine
 from notability_ai.studio.document import Document
 from notability_ai.studio.session import Studio
 
@@ -188,7 +188,7 @@ def test_prose_word_gaps_render():
         cur = z if cur is None else max(cur, z)
     assert sum(1 for g in gaps if g >= 8.0) == 2  # exactly the two word boundaries
     # The space AFTER a command is its delimiter, not a word gap: dropping it merges \Phi d into \Phid.
-    from notability_ai.tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     sts2, _, _ = layout_latex_line_texbox(r"\Phi d_{Rj} + x y", 0.0, 100.0, b.bank, random.Random(1), fontsize=13.0)
     assert sts2

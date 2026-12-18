@@ -18,8 +18,8 @@ import random
 import re
 from typing import Any
 
-from .strokes import shift_stroke_xy, synthesize_hand_rule
-from .tex_box_engine import Box, TeXBoxRenderer, layout_latex_line_texbox, optical_x_target
+from notability_ai.handwriting.strokes import shift_stroke_xy, synthesize_hand_rule
+from notability_ai.handwriting.tex_box_engine import Box, TeXBoxRenderer, layout_latex_line_texbox, optical_x_target
 
 # Lowercase letters that naturally accept quick cursive exit->entry hair-strokes
 CURSIVE_EXIT = set("acdehiklmnrtu")

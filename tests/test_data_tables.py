@@ -7,7 +7,8 @@ import json
 import numpy as np
 import pytest
 
-from notability_ai import engine_knobs, glyph_ratios, hbar_bank, paths, stroke_hooks, wild_bank
+from notability_ai import paths
+from notability_ai.handwriting import engine_knobs, glyph_ratios, hbar_bank, stroke_hooks, wild_bank
 
 
 def test_production_names():
@@ -19,22 +20,22 @@ def test_production_names():
 
 def test_missing_hook_table_names_generator(monkeypatch, tmp_path):
     monkeypatch.setattr(stroke_hooks, "HOOK_TABLE", tmp_path / "nope.json")
-    with pytest.raises(FileNotFoundError, match="python -m notability_ai.stroke_hooks"):
+    with pytest.raises(FileNotFoundError, match="python -m notability_ai.handwriting.stroke_hooks"):
         stroke_hooks.table()
 
 
 def test_missing_hbar_bank_names_generator(tmp_path):
-    with pytest.raises(FileNotFoundError, match="python -m notability_ai.hbar_bank"):
+    with pytest.raises(FileNotFoundError, match="python -m notability_ai.handwriting.hbar_bank"):
         hbar_bank.load(str(tmp_path / "nope.json"))
 
 
 def test_missing_wild_card_names_generator(tmp_path):
-    with pytest.raises(FileNotFoundError, match="python -m notability_ai.wild_bank build"):
+    with pytest.raises(FileNotFoundError, match="python -m notability_ai.handwriting.wild_bank build"):
         wild_bank.load_symbols(tmp_path / "nope.json")
 
 
 def test_missing_ratio_table_names_generator(tmp_path):
-    with pytest.raises(FileNotFoundError, match="python -m notability_ai.glyph_ratios"):
+    with pytest.raises(FileNotFoundError, match="python -m notability_ai.handwriting.glyph_ratios"):
         glyph_ratios.load(str(tmp_path / "nope.json"))
 
 

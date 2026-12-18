@@ -27,9 +27,9 @@ import random
 
 import numpy as np
 
-from . import engine_knobs
-from . import layout_stats as S
-from .strokes import stroke_pts
+from notability_ai.handwriting import engine_knobs
+from notability_ai.handwriting import layout_stats as S
+from notability_ai.handwriting.strokes import stroke_pts
 
 SKIP_GAP_TAGS = ("|F",)  # inside fractions/radicals: shifting siblings would break centring against the bar
 

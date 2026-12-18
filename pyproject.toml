@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "notability-ai-writer"
 version = "0.1.0"
-description = "Dual-route Notability AI handwriting pipeline: lossless .ntb codec, PDF blank-zone layout, Route 1 lossless personal bank, and Route 2 online 6D trajectory generative AI."
+description = "Notability note-management agent (notability CLI + course RAG) with a handwriting/diagram edit layer (dual-route personal-handwriting engine)."
 requires-python = ">=3.11"
 dependencies = [
     "pymupdf",
@@ -29,7 +29,7 @@ ml = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-notability_ai = ["*.json", "*.swift"]
+notability_ai = ["handwriting/*.json", "handwriting/*.swift", "studio/static/*"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]

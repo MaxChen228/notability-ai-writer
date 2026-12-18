@@ -41,8 +41,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import engine_knobs
-from .paths import CARD, OUTPUTS
+from notability_ai.handwriting import engine_knobs
+from notability_ai.paths import CARD, OUTPUTS
 
 PROBES = Path(__file__).with_name("fidelity_probes.json")
 CACHE = OUTPUTS / "_fidelity"
@@ -103,7 +103,7 @@ def tags_of(latex: str, kind: str) -> list[str]:
 def select_probes(per_stratum: dict[str, int], seed: int = 2026) -> list[dict]:
     """Draw the opt-split probe lines (used once to write fidelity_probes.json; kept for regeneration).
     Each line goes to its first matching stratum; it must render at baseline with no missing glyph."""
-    from .naturalness import universe
+    from notability_ai.handwriting.naturalness import universe
 
     rows, _ = universe("opt", None, True, 1)
     rows = [r for r in rows if 8 <= len(r["latex"]) <= 70]
@@ -127,7 +127,7 @@ def select_probes(per_stratum: dict[str, int], seed: int = 2026) -> list[dict]:
 
 # ------------------------------------------------------------------ rendering
 def _bank():
-    from .route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
 
     return LosslessPersonalBank(str(CARD), seed=0)
 
@@ -135,7 +135,7 @@ def _bank():
 def _layout(var: float | None):
     if var is None:
         return None
-    from .layout_stats import BANK, LayoutBank
+    from notability_ai.handwriting.layout_stats import BANK, LayoutBank
 
     lb = LayoutBank.load(BANK)
     lb.variability = var
@@ -144,8 +144,8 @@ def _layout(var: float | None):
 
 def render_strokes(latex: str, key: str, bank, layout=None) -> tuple[list[dict] | None, str]:
     """One line through the engine with the score's CRN key -> (strokes | None, failure reason)."""
-    from .layout_fit import _reset_bank
-    from .tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.layout_fit import _reset_bank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     _reset_bank(bank, key)
     before = sum(bank.missing.values())
@@ -160,8 +160,8 @@ def render_strokes(latex: str, key: str, bank, layout=None) -> tuple[list[dict] 
 
 
 def stroke_polys(sts: list[dict], step_pt: float = 0.25) -> list[np.ndarray]:
-    from .route2.trajectories import sample_bezier_stroke_dense
-    from .strokes import stroke_as_segs
+    from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
+    from notability_ai.handwriting.strokes import stroke_as_segs
 
     out = []
     for st in sts:
@@ -335,7 +335,7 @@ class VisionJudge:
     """Batched OpenAI vision verdicts with an append-only cache (outputs/_fidelity/vision_cache.jsonl)."""
 
     def __init__(self, model: str | None = None, effort: str = "low", batch: int = 8, workers: int = 6):
-        from .agent.llm import _OpenAIBase
+        from notability_ai.agent.llm import _OpenAIBase
 
         self._base = _OpenAIBase("openai", model)
         self.model, self.effort, self.batch, self.workers = self._base.name, effort, batch, workers
@@ -455,7 +455,7 @@ def _legib_net():
     """Glyph classifier over card + accepted wild variants (8x augmented), cached by the card files' content."""
     import torch
 
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     card = json.loads(Path(CARD).read_text(encoding="utf-8"))
     wild_path = Path(engine_knobs.DEFAULT.wild_card)
@@ -493,7 +493,7 @@ def _legib_net():
 
 def glyph_units(sts: list[dict], classes: set[str]) -> list[tuple[str, list[np.ndarray]]]:
     """Base-level rendered glyphs (grouped by gid) whose intended symbol the classifier knows."""
-    from .strokes import stroke_pts
+    from notability_ai.handwriting.strokes import stroke_pts
 
     g: dict[Any, list[np.ndarray]] = defaultdict(list)
     sym: dict[Any, str] = {}
@@ -508,7 +508,7 @@ def glyph_units(sts: list[dict], classes: set[str]) -> list[tuple[str, list[np.n
 
 
 def legibility(rendered: list[dict], knobs: dict, net_classes) -> dict:
-    from . import wild_bank as W
+    from notability_ai.handwriting import wild_bank as W
 
     net, classes = net_classes
     ci = {c: i for i, c in enumerate(classes)}

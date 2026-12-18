@@ -31,8 +31,8 @@ from model.vae import VAE  # noqa: E402
 from train_inkvae import pick_device  # noqa: E402
 from utils.utils import ModelConfig  # noqa: E402
 
-from notability_ai.route2.ar_transformer import CharVocab  # noqa: E402
-from notability_ai.route2.trajectories import sequence_6d_to_notability_strokes  # noqa: E402
+from notability_ai.handwriting.route2.ar_transformer import CharVocab  # noqa: E402
+from notability_ai.handwriting.route2.trajectories import sequence_6d_to_notability_strokes  # noqa: E402
 
 
 class InkGenerator:

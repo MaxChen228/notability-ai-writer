@@ -4,7 +4,7 @@ The card (personal_card.json) holds slow, careful template glyphs; real notes ar
 the user's real glyphs out of real lines and stores them as extra card-format variants, so the bank can write
 with in-context ink (knob `p_wild`, OFF by default).
 
-Harvest (build time, `python -m notability_ai.wild_bank build`):
+Harvest (build time, `python -m notability_ai.handwriting.wild_bank build`):
   1. Only lines of `harvest`-split notes (naturalness.note_split); opt/audit notes never contribute ink.
   2. Each line is re-fitted with layout_fit (deterministic, same as fits.jsonl) to get the final real-ink ownership.
      A base-level card glyph unit is kept only if it is `unit_ok`, shares no pen stroke with another unit, its ink
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .paths import CARD, PENMARK, ROUTE2_SEQ, WILD_CARD
+from notability_ai.paths import CARD, PENMARK, ROUTE2_SEQ, WILD_CARD
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ _HW: dict = {}
 
 
 def _harvest_init() -> None:
-    from . import layout_fit as LF
+    from notability_ai.handwriting import layout_fit as LF
 
     logging.disable(logging.WARNING)
     LF._init_worker()
@@ -99,8 +99,8 @@ def _harvest_init() -> None:
 
 def _bank_key(bank, sym: str) -> str | None:
     """Bank key the engine's pick_size_matched would use for a placed symbol (None: never drawn from the bank)."""
-    from .route1_bank import _ALWAYS_GLYPH_DRAWERS
-    from .symbols import SYMBOL_NAME_MAP
+    from notability_ai.handwriting.route1_bank import _ALWAYS_GLYPH_DRAWERS
+    from notability_ai.handwriting.symbols import SYMBOL_NAME_MAP
 
     key = SYMBOL_NAME_MAP.get(sym, sym)
     if key in _ALWAYS_GLYPH_DRAWERS:
@@ -174,8 +174,8 @@ def harvest(workers: int = 4, limit: int | None = None) -> list[dict]:
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
-    from . import layout_fit as LF
-    from .naturalness import note_split
+    from notability_ai.handwriting import layout_fit as LF
+    from notability_ai.handwriting.naturalness import note_split
 
     notes = {r["id"]: r.get("note", r["id"]) for r in map(json.loads, open(ROUTE2_SEQ / "lines_labeled.jsonl", encoding="utf-8"))}
     rows = [{**r, "note": notes[r["id"]]} for r in LF.candidate_rows() if note_split(notes[r["id"]]) == "harvest"]
@@ -211,7 +211,7 @@ def strokes_cohere(polys: list[np.ndarray], min_overlap: float = 0.5) -> bool:
 # ------------------------------------------------------------------ card-unit variants
 def to_variant(inst: dict, card_xh: float) -> dict:
     """Instance in real-line pt -> card-format variant in card units (line glyph scale -> card x-height)."""
-    from .route1_bank import _pts_to_catmull_bezier_stroke
+    from notability_ai.handwriting.route1_bank import _pts_to_catmull_bezier_stroke
 
     f = card_xh / (ENGINE_XH_PT * float(inst["s_line"]))
     allp = np.concatenate([np.asarray(p) for p in inst["strokes_pt"]])
@@ -279,7 +279,7 @@ def _scalars(polys: list[np.ndarray], xh: float) -> np.ndarray:
 
 
 def _variant_polys(v: dict) -> list[np.ndarray]:
-    from .route2.trajectories import sample_bezier_stroke_dense
+    from notability_ai.handwriting.route2.trajectories import sample_bezier_stroke_dense
 
     out = []
     for st in v["strokes"]:
@@ -476,7 +476,7 @@ def load_symbols(path: str | Path) -> dict[str, list[dict]]:
     k = str(p)
     if k not in _POOL_CACHE:
         if not p.exists():
-            raise FileNotFoundError(f"wild card {p} missing; build it with `uv run python -m notability_ai.wild_bank build --out {p}`")
+            raise FileNotFoundError(f"wild card {p} missing; build it with `uv run python -m notability_ai.handwriting.wild_bank build --out {p}`")
         _POOL_CACHE[k] = {s: vs for s, vs in json.loads(p.read_text(encoding="utf-8")).get("symbols", {}).items() if vs}
     return _POOL_CACHE[k]
 
@@ -490,7 +490,7 @@ def select_pool(symbols: dict[str, list[dict]], min_n: int, top: int) -> dict[st
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="python -m notability_ai.wild_bank")
+    ap = argparse.ArgumentParser(prog="python -m notability_ai.handwriting.wild_bank")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="harvest wild glyphs from harvest-split notes into the wild card")
     b.add_argument("--out", type=Path, default=WILD_CARD)

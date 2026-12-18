@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from notability_ai import engine_knobs, glyph_ratios
-from notability_ai.route1_bank import _ideal_ratio, _variant_lean, transform_raw_bezier_stroke
-from notability_ai.symbols import IDEAL_HEIGHT_RATIO
+from notability_ai.handwriting import engine_knobs, glyph_ratios
+from notability_ai.handwriting.route1_bank import _ideal_ratio, _variant_lean, transform_raw_bezier_stroke
+from notability_ai.handwriting.symbols import IDEAL_HEIGHT_RATIO
 
 ROOT = Path(__file__).resolve().parents[1]
 CARD = ROOT / "data" / "penmark_card" / "personal_card.json"
@@ -63,8 +63,8 @@ def test_ideal_ratio_table_overrides(tmp_path):
     ],
 )
 def test_knobs_change_output_and_defaults_do_not(latex, knobs):
-    from notability_ai.route1_bank import LosslessPersonalBank
-    from notability_ai.tex_box_engine import layout_latex_line_texbox
+    from notability_ai.handwriting.route1_bank import LosslessPersonalBank
+    from notability_ai.handwriting.tex_box_engine import layout_latex_line_texbox
 
     def render(kn):
         bank = LosslessPersonalBank(str(CARD), seed=3)
@@ -78,7 +78,7 @@ def test_knobs_change_output_and_defaults_do_not(latex, knobs):
 
 
 def test_prose_min_gap_off_draws_no_rng():
-    from notability_ai.tex_box_engine import TeXBoxRenderer
+    from notability_ai.handwriting.tex_box_engine import TeXBoxRenderer
 
     r = TeXBoxRenderer.__new__(TeXBoxRenderer)
     r.rng = random.Random(0)
