@@ -1,6 +1,6 @@
 # notability-ai-writer — Project Instructions
 
-- **Positioning**: Notability note-management agent (~80%: agent drives the `notability` CLI + course RAG over the account's notes) plus a smaller edit layer (~20%: pull a note, handwrite / draw circuits in the user's own hand, write back). Layout: `agent/` (loop, tools, memory), `cloud.py` (CLI client), `course.py` (RAG), `studio/` (edit workbench + diagram/circuit), `handwriting/` (engine: Route 1/2, layout, `.ntb` codec).
+- **Positioning**: Notability note-management agent (~80%: agent drives the `notability` CLI + course RAG over the account's notes) plus a smaller edit layer (~20%: pull a note, handwrite / draw circuits in the user's own hand, write back). Entry: `nbm` (manager agent) / `nbw` (handwriting + studio). Layout: `manager/` (library over the CLI, tools, agent), `agent/` (loop, tools, memory), `cloud.py` (CLI client), `course.py` (RAG), `studio/` (edit workbench + diagram/circuit), `handwriting/` (engine: Route 1/2, layout, `.ntb` codec).
 
 - Location: `~/project/MaxChen228/notability-ai-writer`; GitHub `MaxChen228/notability-ai-writer` (private). Personal handwriting data (`data/`, `models/`, `outputs/`) stays local & gitignored.
 - **Never commit** `data/`, `outputs/`, `models/`, `.ntb`, `.pdf`, `.jsonl`, `.npz`.

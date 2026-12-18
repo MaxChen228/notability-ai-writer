@@ -1,0 +1,3 @@
+#!/bin/sh
+# nbm — note-management agent (nbw manage); runnable from any cwd.
+exec "$(dirname "$(readlink -f "$0")")/nbw" manage "$@"

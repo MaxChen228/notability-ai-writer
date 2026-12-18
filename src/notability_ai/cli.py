@@ -470,6 +470,30 @@ def cmd_agent(a) -> dict:
     return {**res.summary(), "model": model.name, "trace": str(agent.trace.path)}
 
 
+def cmd_manage(a) -> dict:
+    _agent_cwd()
+    from notability_ai.agent.llm import make_model
+    from notability_ai.manager.agent import make_agent
+
+    def confirm(name: str, args: dict, detail: str) -> bool:
+        if a.yes:
+            return True
+        if not sys.stdin.isatty():
+            return False
+        return input(f"\n[manager] {name}: {detail or json.dumps(args, ensure_ascii=False)}\nallow? [y/N] ").strip().lower() == "y"
+
+    def show(kind: str, d: dict) -> None:
+        if kind == "turn" and d["content"]:
+            print(f"[{d['step']}] {d['content'][:400]}", file=sys.stderr)
+        elif kind == "tool":
+            print(f"[{d['step']}] {'ok ' if d['ok'] else 'ERR'} {d['name']} ({d['seconds']}s) {d['result'][:200]}", file=sys.stderr)
+
+    model = make_model(a.provider, a.model, api=a.api, effort=a.effort)
+    agent = make_agent(model, session=a.session, confirm=confirm, on_event=None if a.quiet else show, max_steps=a.max_steps)
+    res = agent.run(a.task)
+    return {**res.summary(), "model": model.name, "trace": str(agent.trace.path)}
+
+
 def cmd_studio(a) -> None:
     _agent_cwd()
     import webbrowser
@@ -482,6 +506,8 @@ def cmd_studio(a) -> None:
     studio = Studio(a.session, model, extractor=None if a.no_auto_memory else model)
     srv = serve(studio, a.port)
     url = f"http://127.0.0.1:{a.port}/"
+    if a.say:  # hand-off from the manager agent: the note to edit and what to do on it
+        studio.send(f"Open the Notability note {a.note!r} (open_cloud_note), then: {a.say}" if a.note else a.say)
     print(json.dumps({"url": url, "session": str(studio.dir)}), flush=True)
     if not a.no_open:
         webbrowser.open(url)
@@ -621,6 +647,17 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--yes", action="store_true", help="approve side effects (publish) without asking")
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_agent)
+    s = sub.add_parser("manage", help="note-management agent: drives the notability CLI over your library (progress on stderr, summary JSON on stdout)")
+    s.add_argument("task")
+    s.add_argument("--session")
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai", help="model provider (keys: ~/.secrets/<provider>.env)")
+    s.add_argument("--model")
+    s.add_argument("--api", choices=["chat", "responses"])
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
+    s.add_argument("--max-steps", type=int, default=40)
+    s.add_argument("--yes", action="store_true", help="approve confirm-gated actions (trash, sharing, quota, bulk moves) without asking")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_manage)
     s = sub.add_parser("studio", help="local web studio: paper + chat, the agent writes live")
     s.add_argument("--session", default="default", help="data/studio/<session> (paper, uploads, chat)")
     s.add_argument("--port", type=int, default=8765)
@@ -629,6 +666,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--api", choices=["chat", "responses"])
     s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
     s.add_argument("--no-open", action="store_true")
+    s.add_argument("--note", help="Notability note (id/title) the first message refers to")
+    s.add_argument("--say", help="first message to the agent, sent on start")
     s.add_argument("--no-auto-memory", action="store_true", help="do not learn preferences from chat messages automatically")
     s.set_defaults(fn=cmd_studio)
     s = sub.add_parser("studio-eval", help="run the studio agent on evals/studio_tasks.json, grade the paper (never publishes)")

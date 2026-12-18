@@ -7,9 +7,13 @@ Notability 筆記管理系統：agent 透過 `notability` CLI 管理雲端筆記
 
 | 層 | 位置 | 角色 |
 |---|---|---|
-| 筆記管理（主體，規劃中） | `agent/` + `cloud.py` + `course.py` | agent 迴圈、工具註冊、記憶、`notability` CLI 客戶端、課程 RAG |
+| 筆記管理（主體） | `manager/` + `agent/` + `cloud.py` + `course.py` | `manager/`：library（`notability` CLI 包裝）、24 個工具、agent；`agent/`：迴圈、工具註冊、記憶；`course.py`：課程 RAG |
 | 取出後編輯 | `studio/` | 工作台：Document、手繪電路 `diagram_engine`/`circuit_sim`、寫回雲端筆記 |
 | 手寫引擎 | `handwriting/` | 個人字卡（Route 1 無損貝茲）、生成式軌跡（Route 2）、版面、`.ntb` 編解碼 |
+
+`nbm "<任務>" [--provider nvidia] [--yes]` 啟動管理 agent：唯讀工具直接跑，可逆變更（移動、改名、建資料夾）直接做，
+垃圾桶、停止分享、耗額度的 AI 生成、一次搬超過 5 本、交棒編輯層（`edit_in_studio` → 開 studio 載入該筆記）都要先確認。
+手寫內容不是文字，agent 用 `view_note_page` 看圖；有文字/來源 PDF 的筆記用 `match_course` 對照課程單元。
 
 `paths.py` 為路徑單一來源；`cli.py` 即 `nbw`（手寫引擎入口，skill `notability-handwrite` 依賴其介面）。
 
