@@ -24,7 +24,7 @@ def _s(desc: str) -> dict:
 
 
 NOTE = _s("note ref: id, id prefix (>=6 chars), exact title, or 'folder/path/title'")
-FOLDER = _s("folder ref: id, path or title")
+FOLDER = _s("folder ref: id, path or title. For 'no folder' (unfiled) omit it or pass null; never create a folder for it")
 
 
 def build_tools(lib: Library, course: CourseIndex | None, memory: MemoryStore, launch=None) -> ToolRegistry:

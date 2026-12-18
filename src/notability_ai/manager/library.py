@@ -16,6 +16,7 @@ import fitz
 
 from notability_ai.cloud import Cloud, CloudError
 
+UNFILED = {"", "unfiled", "(unfiled)", "none", "null", "root"}  # spellings of "no folder"; a real folder may not use them
 NOTE_KEYS = ("id", "title", "folder", "updated_at", "favorite", "content", "shared")
 
 
@@ -111,6 +112,7 @@ class Library:
 
     # ---- change ----
     def move(self, ref: str, folder: str | None) -> dict:
+        folder = None if folder is None or folder.strip().lower() in UNFILED else folder
         self.cli("notes", "move", ref, *([folder] if folder else []))
         return {"moved": ref, "to": folder or "(unfiled)"}
 
@@ -127,6 +129,8 @@ class Library:
         return {"trashed": ref}
 
     def create_folder(self, title: str, parent: str | None = None) -> dict:
+        if title.strip().lower() in UNFILED:
+            raise ValueError(f"{title!r} is not a folder: unfiled notes simply have no folder (move_note without a folder)")
         self.cli("folders", "create", title, *(["--parent", parent] if parent else []))
         return {"created": title, "parent": parent}
 

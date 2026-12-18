@@ -106,3 +106,11 @@ def test_agent_organises_end_to_end(tmp_path):
     res = Agent(model, reg, INSTRUCTIONS).run("file my unfiled notes")
     assert res.status == "done" and res.summary()["failed_calls"] == 0
     assert ("folders", "create", "Unit 11") in fc.calls and ("notes", "move", "n1", "Unit 11") in fc.calls
+
+
+def test_unfiled_is_no_folder_not_a_folder(tmp_path):
+    fc, _, reg = _reg(tmp_path)
+    assert reg.call("move_note", json.dumps({"note": "n1", "folder": "unfiled"})).ok
+    assert ("notes", "move", "n1") in fc.calls
+    assert not reg.call("create_folder", json.dumps({"title": "Unfiled"})).ok
+    assert not any(c[:2] == ("folders", "create") for c in fc.calls)
