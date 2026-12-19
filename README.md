@@ -7,7 +7,7 @@ Notability 筆記管理系統：agent 透過 `notability` CLI 管理雲端筆記
 
 | 層 | 位置 | 角色 |
 |---|---|---|
-| 筆記管理（主體） | `manager/` + `agent/` + `cloud.py` + `course.py` | `manager/`：library（`notability` CLI 包裝）、24 個工具、agent；`agent/`：迴圈、工具註冊、記憶；`course.py`：課程 RAG |
+| 筆記管理（主體） | `manager/` + `agent/` + `cloud.py` + `course.py` | `manager/`：library（`notability` CLI 包裝）、31 個工具、agent；`agent/`：迴圈、工具註冊、記憶；`course.py`：課程 RAG |
 | 取出後編輯 | `studio/` | 工作台：Document、手繪電路 `diagram_engine`/`circuit_sim`、寫回雲端筆記 |
 | 手寫引擎 | `handwriting/` | 個人字卡（Route 1 無損貝茲）、生成式軌跡（Route 2）、版面、`.ntb` 編解碼 |
 
@@ -28,6 +28,7 @@ Notability 筆記管理系統：agent 透過 `notability` CLI 管理雲端筆記
 
 ## Common Commands
 ```bash
+# Setup: uv sync  (course RAG corpus under data/course/ is local-only, not in repo)
 # 0. Handwrite into Notability (agent CLI; see skill notability-handwrite)
 nbw inspect <pdf|note>; nbw build plan.json; nbw publish plan.json
 
@@ -35,20 +36,23 @@ nbw inspect <pdf|note>; nbw build plan.json; nbw publish plan.json
 bash scripts/sync_notes.sh
 
 # 2. Rebuild Master Corpus + Route 1 Glyph Bank + Route 2 6D Trajectories
-uv run python scripts/run_ingest.py
+uv run --no-sync python scripts/run_ingest.py
 
 # 3. Tests (pytest; golden render hashes in tests/golden/)
-uv run pytest
+uv run --no-sync pytest
 # Intentional behaviour change only: regenerate golden hashes
-NBW_UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py
+NBW_UPDATE_GOLDEN=1 uv run --no-sync pytest tests/test_golden.py
 
 # 4. Full verification: lint + tests + Boss-100 + Paper-3
 nbw verify
-uv run ruff check src tests benchmarks scripts && uv run ruff format --check src tests benchmarks scripts
+uv run --no-sync ruff check src tests benchmarks scripts && uv run --no-sync ruff format --check src tests benchmarks scripts
 # Install git pre-commit hook (ruff check + format check)
 bash scripts/install_hooks.sh
 
-# 5. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
+# 5. Manager agent eval (fake account, offline)
+nbw manage-eval
+
+# 6. Direct Notability Cloud CLI (installed via Zpankz/notability-cli -> executable `notability`)
 notability --help
 # First-time login (with Chrome signed into notability.com/app):
 # notability account login
