@@ -31,6 +31,18 @@ EMBED_MODEL = "nvidia/nemotron-3.5-embed-1b"
 RERANK_MODEL = "nvidia/nemotron-3.5-rerank-8b"
 RERANK_URL = f"https://ai.api.nvidia.com/v1/retrieval/{RERANK_MODEL}/reranking"
 
+# Relevance gate (search must be able to say "nothing matches", not return the least-irrelevant page):
+# a hit counts via strong keyword evidence (BM25 above a corpus-size-scaled floor and within 0.35x of the
+# top BM25 score), a strong embedding cosine, or moderate amounts of both. BM25 scales with log(corpus),
+# so the absolute floor is calibrated at a 192-chunk course and scaled by log(1+N) for smaller ones.
+_BM25_FLOOR = 2.0
+_BM25_FLOOR_REF = 192
+_BM25_RELATIVE = 0.35
+_COSINE_STRONG = 0.45
+_COSINE_MODERATE = 0.35
+_SHORT_QUERY_TERMS = 8  # at/below this many distinct query terms, a hit must also cover half of them
+_SHORT_QUERY_COVERAGE = 0.5
+
 Embedder = Callable[[list[str], str], list[list[float]]]  # (texts, "query" | "passage") -> vectors
 Reranker = Callable[[str, list[str]], list[int]]  # (query, passages) -> passage indices, best first
 
@@ -130,7 +142,10 @@ class CourseIndex:
         (self.root / "index.json").write_text(json.dumps({"chunks": self.chunks}, ensure_ascii=False), encoding="utf-8")
         return {"chunks": len(self.chunks), "sources": sorted({c["source"] for c in self.chunks}), "embedded": sum("vector" in c for c in self.chunks)}
 
-    def _bm25(self, query: str, k1: float = 1.5, b: float = 0.75) -> list[int]:
+    def _doc_tokens(self) -> list[set[str]]:
+        return [set(tokens(f"{c['unit']} {c['title']} {c['title']} {c['text']}")) for c in self.chunks]
+
+    def _bm25_scores(self, query: str, k1: float = 1.5, b: float = 0.75) -> dict[int, float]:
         docs = [Counter(tokens(f"{c['unit']} {c['title']} {c['title']} {c['text']}")) for c in self.chunks]
         avg = sum(sum(d.values()) for d in docs) / max(1, len(docs))
         scores = [0.0] * len(docs)
@@ -142,21 +157,46 @@ class CourseIndex:
             for i, d in enumerate(docs):
                 if term in d:
                     scores[i] += idf * d[term] * (k1 + 1) / (d[term] + k1 * (1 - b + b * sum(d.values()) / avg))
-        return sorted((i for i, s in enumerate(scores) if s > 0), key=lambda i: -scores[i])
+        return {i: s for i, s in enumerate(scores) if s > 0}
 
-    def _dense(self, query: str) -> list[int]:
+    def _bm25(self, query: str) -> list[int]:
+        scores = self._bm25_scores(query)
+        return sorted(scores, key=lambda i: -scores[i])
+
+    def _dense_scores(self, query: str) -> dict[int, float]:
         q = self.embedder([query], "query")[0]
         norm = math.hypot(*q) or 1.0
-        sims = {i: sum(x * y for x, y in zip(q, c["vector"])) / (norm * (math.hypot(*c["vector"]) or 1.0)) for i, c in enumerate(self.chunks) if "vector" in c}
+        return {i: sum(x * y for x, y in zip(q, c["vector"])) / (norm * (math.hypot(*c["vector"]) or 1.0)) for i, c in enumerate(self.chunks) if "vector" in c}
+
+    def _dense(self, query: str) -> list[int]:
+        sims = self._dense_scores(query)
         return sorted(sims, key=lambda i: -sims[i])
+
+    def _relevant(self, i: int, bm25: dict[int, float], dense: dict[int, float], doc_tokens: list[set[str]], qterms: set[str]) -> bool:
+        b, c = bm25.get(i, 0.0), dense.get(i)
+        top_b = max(bm25.values(), default=0.0)
+        floor = _BM25_FLOOR * math.log(1 + len(self.chunks)) / math.log(1 + _BM25_FLOOR_REF)
+        keyword = b >= floor and b >= _BM25_RELATIVE * top_b
+        semantic = c is not None and c >= _COSINE_STRONG
+        moderate = b >= floor / 2 and b >= _BM25_RELATIVE * top_b and c is not None and c >= _COSINE_MODERATE
+        if not (keyword or semantic or moderate):
+            return False
+        if len(qterms) <= _SHORT_QUERY_TERMS and not semantic:  # a semantic hit may share no words (cross-lingual)
+            denom = {t for t in qterms if any(t in d for d in doc_tokens)}
+            if denom and len(qterms & doc_tokens[i]) / len(denom) < _SHORT_QUERY_COVERAGE:
+                return False
+        return True
 
     def search(self, query: str, k: int = 4) -> dict[str, Any]:
         if not self.chunks:
             raise RuntimeError("no course material indexed (run: nbw course-add <pdf>...)")
-        rankings, used = [self._bm25(query)[:20]], ["bm25"]
+        bm25 = self._bm25_scores(query)
+        rankings, used = [sorted(bm25, key=lambda i: -bm25[i])[:20]], ["bm25"]
+        dense: dict[int, float] = {}
         if self.embedder and any("vector" in c for c in self.chunks):
             try:
-                rankings.append(self._dense(query)[:20])
+                dense = self._dense_scores(query)
+                rankings.append(sorted(dense, key=lambda i: -dense[i])[:20])
                 used.append("embedding")
             except Exception as e:  # offline / quota: keyword search still answers
                 used.append(f"embedding failed ({type(e).__name__})")
@@ -171,7 +211,17 @@ class CourseIndex:
                 used.append("rerank")
             except Exception as e:
                 used.append(f"rerank failed ({type(e).__name__})")
-        hits = [{key: self.chunks[i][key] for key in ("source", "page", "unit", "title")} | {"text": self.chunks[i]["text"][:1200]} for i in order[:k]]
+        qterms = set(tokens(query))
+        doc_tokens = self._doc_tokens() if len(qterms) <= _SHORT_QUERY_TERMS else []
+        order = [i for i in order if self._relevant(i, bm25, dense, doc_tokens, qterms)]
+        hits = []
+        for i in order[:k]:
+            hit = {key: self.chunks[i][key] for key in ("source", "page", "unit", "title")}
+            hit["text"] = self.chunks[i]["text"][:1200]
+            hit["bm25"] = round(bm25.get(i, 0.0), 3)
+            if dense:
+                hit["cosine"] = round(dense.get(i, 0.0), 3)
+            hits.append(hit)
         out: dict[str, Any] = {"retrieval": used, "hits": hits}
         if not hits:
             out["note"] = "nothing in the course material matches; say so instead of guessing"

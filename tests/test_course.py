@@ -40,3 +40,47 @@ def test_hybrid_and_fallback(tmp_path):
     res = idx.search("卡諾圖")  # no shared words: only meaning finds it
     assert res["hits"][0]["page"] == 3 and res["retrieval"] == ["bm25", "embedding", "rerank failed (OSError)"]
     assert tokens("暫存器") == ["暫存", "存器"]
+
+
+def test_relevance_gate_rejects_weak_and_partial_matches(tmp_path):
+    # a word present on every page carries no evidence: BM25 ~ 0 must not become a "hit"
+    pages = [f"notes page{i} topic{i}word content{i}" for i in range(30)]
+    idx = CourseIndex(tmp_path / "c")
+    idx.add([_pdf(tmp_path / "u.pdf", pages)])
+    res = idx.search("notes")
+    assert res["hits"] == [] and "nothing" in res["note"]
+    assert idx.search("topic7word")["hits"][0]["page"] == 8  # page index is 1-based
+
+    # a short query whose best chunk repeats ONE term must lose to the chunk covering most terms
+    pages = ["function " * 20, "integral derivative limit calculus basics"] + [f"filler{i} words{i} here{i}" for i in range(8)]
+    idx = CourseIndex(tmp_path / "c2")
+    idx.add([_pdf(tmp_path / "v.pdf", pages)])
+    res = idx.search("integral derivative limit function")
+    assert [h["page"] for h in res["hits"]] == [2] and res["hits"][0]["bm25"] > 0
+
+
+def test_relevance_gate_dense_paths(tmp_path):
+    # 8 chunks on orthogonal axes: a matching query is cosine 1 to one chunk, 1/sqrt(8) to all
+    pages = [f"chunk{i} unique{i}text" for i in range(8)]
+
+    def embed(texts, kind):
+        out = []
+        for t in texts:
+            v = [0.0] * 8
+            if kind == "query" and "chunk3" in t:
+                v[3] = 1.0
+            elif kind == "query":
+                v = [1.0] * 8  # unrelated to everything: cosine 0.354 < strong gate
+            else:
+                for i in range(8):
+                    if f"chunk{i}" in t:
+                        v[i] = 1.0
+            out.append(v)
+        return out
+
+    idx = CourseIndex(tmp_path / "c", embedder=embed)
+    idx.add([_pdf(tmp_path / "u.pdf", pages)])
+    hit = idx.search("卡諾方法 chunk3")  # no shared word with chunk3's page beyond the marker
+    assert [h["page"] for h in hit["hits"]] == [4] and hit["hits"][0]["cosine"] == 1.0
+    miss = idx.search("totally unrelated query")
+    assert miss["hits"] == [] and "nothing" in miss["note"]
