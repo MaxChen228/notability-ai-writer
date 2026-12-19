@@ -108,6 +108,54 @@ def test_agent_organises_end_to_end(tmp_path):
     assert ("folders", "create", "Unit 11") in fc.calls and ("notes", "move", "n1", "Unit 11") in fc.calls
 
 
+def test_find_duplicates_groups_exact_similar_and_generic(tmp_path):
+    items = [
+        {"id": "d1", "title": "Unit 11 Latch Notes", "folder": None, "updated_at": "2026-12-01"},
+        {"id": "d2", "title": "unit 11 latch notes!", "folder": "Unit 11", "updated_at": "2026-12-02"},
+        {"id": "d3", "title": "Unit 11 Latch Notes (1)", "folder": None, "updated_at": "2026-12-03"},
+        {"id": "s1", "title": "computer programming week eleven agents tools memory rag notes lecture", "folder": None},
+        {"id": "s2", "title": "computer programming week eleven agents tools memory rag notes slides", "folder": None},
+        {"id": "g1", "title": "Untitled", "folder": None},
+        {"id": "x1", "title": "totally different physics", "folder": None},
+        {"id": "e1", "title": "Problem Bank for Exam3 (0509)", "folder": None},  # dated exports: NOT copies
+        {"id": "e2", "title": "Problem Bank for Exam3 (0531)", "folder": None},
+        {"id": "b0", "title": "NTU final review", "folder": None},
+        {"id": "b1", "title": "NTU final review (2)", "folder": None},  # bare title exists: this IS a copy
+    ]
+
+    class DupCloud(FakeCloud):
+        def _cli(self, *args, timeout=180):
+            if args[:2] == ("notes", "list"):
+                self.calls.append(args)
+                return {"items": items}
+            return super()._cli(*args, timeout=timeout)
+
+    reg = build_tools(Library(DupCloud()), FakeCourse(), MemoryStore(tmp_path / "m.json"))
+    r = reg.call("find_duplicates", "{}")
+    assert r.ok and r.data["notes_scanned"] == 11 and r.data["exact_groups"] == 2
+    grouped = {frozenset(n["id"] for n in g["notes"]) for g in r.data["duplicates"]}
+    assert grouped == {frozenset({"d1", "d2", "d3"}), frozenset({"b0", "b1"})}  # e1/e2 stay separate
+    assert r.data["similar_pairs"][0]["titles"] == [items[3]["title"], items[4]["title"]]
+    assert [n["id"] for n in r.data["generic_titles"]] == ["g1"]
+
+
+def test_learn_and_chat_tools_wire_and_gate(tmp_path):
+    fc, _, reg = _reg(tmp_path)
+    assert reg.call("read_summary", json.dumps({"note": "n1"})).data["text"] == ""
+    assert ("learn", "summary", "n1") in fc.calls
+    assert reg.call("flashcards_due", "{}").data == {"count": 0, "cards": []}
+    assert ("learn", "cards", "due") in fc.calls
+    assert reg.call("list_quizzes", json.dumps({"note": "n1"})).ok
+    assert ("learn", "quiz", "list", "--note", "n1", "--status", "all", "--limit", "20") in fc.calls
+    assert reg.call("chat_threads", "{}").ok and ("chat", "threads", "--limit", "20") in fc.calls
+    assert reg.call("chat_context", json.dumps({"note": "n1"})).data["sources"] == []
+    q = json.dumps({"question": "explain latches", "note": "n1"})
+    assert not reg.call("ask_notability", q).ok  # gated: no confirm callback
+    assert not any(c[:2] == ("chat", "ask") for c in fc.calls)
+    assert reg.call("ask_notability", q, confirm=lambda *a: True).ok
+    assert ("chat", "ask", "explain latches", "--note", "n1") in fc.calls
+
+
 def test_unfiled_is_no_folder_not_a_folder(tmp_path):
     fc, _, reg = _reg(tmp_path)
     assert reg.call("move_note", json.dumps({"note": "n1", "folder": "unfiled"})).ok

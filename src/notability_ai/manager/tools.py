@@ -82,10 +82,39 @@ def build_tools(lib: Library, course: CourseIndex | None, memory: MemoryStore, l
     def share_status(note) -> Any:
         return lib.share(note)
 
+    @reg.tool(
+        "Find duplicate / near-duplicate note titles and notes with generic titles ('untitled'...). Read-only: "
+        "report the groups; which copy to keep is the user's call.",
+    )
+    def find_duplicates() -> Any:
+        return lib.duplicates()
+
+    @reg.tool("The AI summary already generated for a note (empty text = none generated yet; generate_study makes one).", params(["note"], note=NOTE))
+    def read_summary(note) -> Any:
+        return lib.summary(note)
+
+    @reg.tool("Flashcards due for review (all notes, or one note).", params(note=NOTE))
+    def flashcards_due(note=None) -> Any:
+        return lib.flashcards_due(note)
+
+    @reg.tool("Quiz sessions (all, or one note's; status all/active/completed).", params(note=NOTE, status=_s("all | active | completed")))
+    def list_quizzes(note=None, status="all") -> Any:
+        return lib.quizzes(note, status)
+
+    @reg.tool("List Notability AI chat threads.", params(limit={"type": "integer"}))
+    def chat_threads(limit=20) -> Any:
+        return lib.chat_threads(limit)
+
+    @reg.tool(
+        "The text Notability AI sees for a note (typed + source-PDF + transcript), truncated.", params(["note"], note=NOTE, max_chars={"type": "integer"})
+    )
+    def chat_context(note, max_chars=3000) -> Any:
+        return lib.chat_context(note, min(max_chars, 8000))
+
     # ---- course grounding ----
     @reg.tool(
         "Search the indexed course material (lecture slides): which unit/page covers a topic. Use it to decide which course/week a note "
-        "belongs to, and to cite sources.",
+        "belongs to, and to cite sources. Hits carry bm25/cosine scores; empty hits (with a 'nothing matches' note) mean no match - say so.",
         params(["query"], query=STR, k={"type": "integer"}),
     )
     def search_course(query, k=4) -> Any:
@@ -176,6 +205,15 @@ def build_tools(lib: Library, course: CourseIndex | None, memory: MemoryStore, l
     )
     def generate_study(note) -> Any:
         return lib.generate_study(note)
+
+    @reg.tool(
+        "Ask Notability AI a question (optionally in the context of one note; thread continues a conversation). Uses AI quota.",
+        params(["question"], question=STR, note=NOTE, thread=_s("thread id to continue (from a previous ask)")),
+        confirm=True,
+        describe=lambda question, note=None, thread=None: f"ask Notability AI{'' if not note else f' about {note!r}'}: {question[:80]} (uses AI quota)",
+    )
+    def ask_notability(question, note=None, thread=None) -> Any:
+        return lib.ask(question, note, thread)
 
     @reg.tool("Turn the share link of a note off.", params(["note"], note=NOTE), confirm=True, describe=lambda note: f"stop sharing {note!r}")
     def revoke_share(note) -> Any:

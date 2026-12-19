@@ -7,8 +7,9 @@ replacing `Cloud._cli`.
 
 from __future__ import annotations
 
+import re
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,23 @@ def _slim(n: dict) -> dict:
     out = {k: n.get(k) for k in NOTE_KEYS}
     out["content"] = ",".join(n.get("content") or []) or None  # HANDWRITING,PDF,...
     return {k: v for k, v in out.items() if v not in (None, False)}
+
+
+_COPY_SUFFIX = re.compile(r"(\s*-\s*copy|\s+copy|副本)+$", re.I)
+_PAREN_NUMBER = re.compile(r"\s*\(\d+\)\s*$")
+_GENERIC_TITLES = {"", "untitled", "未命名", "new note", "無標題"}
+
+
+def _norm_title(title: str) -> str:
+    """Titles equal up to case, punctuation, spacing and a trailing 'copy' are the same note name.
+    A trailing '(N)' is NOT stripped here: it is usually a volume/date ('Exam3 (0509)'), and only counts
+    as a copy number when the bare title also exists (see duplicates())."""
+    t = _COPY_SUFFIX.sub("", (title or "").strip())
+    return re.sub(r"[^\w一-鿿]+", "", t.lower(), flags=re.UNICODE)
+
+
+def _title_tokens(title: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+|[一-鿿]", (title or "").lower()))
 
 
 class Library:
@@ -98,6 +116,50 @@ class Library:
                 raise CloudError("the page could not be rendered")
             return out.read_bytes(), res.get("pages", 0)
 
+    def duplicates(self) -> dict:
+        """Same-name notes (exact after normalising case/punct/copy-suffixes), near-identical titles
+        (token Jaccard >= 0.8), and notes still carrying a generic title. Read-only: deciding which
+        copy to keep is the user's (or a confirmed rename/trash after they name the keeper)."""
+        items = self.cli("notes", "list", "--limit", "0").get("items", [])
+
+        def slim(n: dict) -> dict:
+            return {k: n.get(k) for k in ("id", "title", "folder", "updated_at") if n.get(k) is not None}
+
+        by_norm: dict[str, list[dict]] = defaultdict(list)
+        for n in items:
+            if _norm_title(n.get("title")):
+                by_norm[_norm_title(n.get("title"))].append(n)
+        # Finder-style copies: 'Title (2)' joins 'Title' only when the bare title exists as its own note;
+        # otherwise '(0509)' / '(1)' are dates/volumes and the notes stay separate.
+        for n in items:
+            m = _PAREN_NUMBER.search(n.get("title") or "")
+            if m:
+                base = _norm_title((n.get("title") or "")[: m.start()])
+                if base and base in by_norm and n not in by_norm[base]:
+                    by_norm[base].append(n)
+                    by_norm[_norm_title(n.get("title"))].remove(n)
+        exact = [{"titles": sorted({n.get("title") for n in g}), "notes": [slim(n) for n in g]} for g in by_norm.values() if len(g) > 1]
+        grouped = {n["id"] for g in exact for n in g["notes"]}
+        toks = {n["id"]: _title_tokens(n.get("title")) for n in items if n.get("id") not in grouped}
+        ids = [i for i, t in toks.items() if t]
+        similar = []
+        for x, a in enumerate(ids):
+            for b in ids[x + 1 :]:
+                j = len(toks[a] & toks[b]) / len(toks[a] | toks[b])
+                if j >= 0.8:
+                    similar.append({"jaccard": round(j, 2), "a": a, "b": b})
+        by_id = {n.get("id"): n for n in items}
+        for s in similar:
+            s["titles"] = [by_id[s["a"]].get("title"), by_id[s["b"]].get("title")]
+        similar.sort(key=lambda s: -s["jaccard"])
+        return {
+            "notes_scanned": len(items),
+            "exact_groups": len(exact),
+            "duplicates": exact,
+            "similar_pairs": similar[:50],
+            "generic_titles": [slim(n) for n in items if (n.get("title") or "").strip().lower() in _GENERIC_TITLES],
+        }
+
     def study(self, ref: str) -> dict:
         mats = self.cli("learn", "materials", ref)
         return {"note": mats.get("title"), "study_materials": mats.get("study_materials")}
@@ -145,6 +207,39 @@ class Library:
     def generate_study(self, ref: str) -> dict:
         self.cli("learn", "generate", ref, "--wait", timeout=300)
         return self.study(ref)
+
+    # ---- learn / chat (read side; generation and asking spend quota and are confirm-gated in tools.py) ----
+    def summary(self, ref: str) -> dict:
+        s = self.cli("learn", "summary", ref)
+        return {"note": s.get("title"), "text": s.get("text") or "", "summaries": s.get("summaries") or []}
+
+    def flashcards_due(self, ref: str | None = None) -> dict:
+        r = self.cli("learn", "cards", "due", *(["--note", ref] if ref else []))
+        return {"count": r.get("count", len(r.get("items") or [])), "cards": (r.get("items") or [])[:50]}
+
+    def quizzes(self, ref: str | None = None, status: str = "all", limit: int = 20) -> dict:
+        r = self.cli("learn", "quiz", "list", *(["--note", ref] if ref else []), "--status", status, "--limit", str(limit))
+        keep = ("id", "noteId", "noteTitle", "mode", "numQuestions", "numAnswered", "numCorrect", "completedAt")
+        return {
+            "count": r.get("count", len(r.get("items") or [])),
+            "quizzes": [{k: q.get(k) for k in keep if q.get(k) is not None} for q in (r.get("items") or [])],
+        }
+
+    def chat_threads(self, limit: int = 20) -> dict:
+        r = self.cli("chat", "threads", "--limit", str(limit))
+        return {"count": len(r.get("items") or []), "threads": r.get("items") or []}
+
+    def chat_context(self, ref: str, max_chars: int = 3000) -> dict:
+        """The text Notability AI would see for this note (typed / source-PDF / transcript), truncated."""
+        c = self.cli("chat", "context", ref)
+        sources = []
+        for s in (c.get("data") or {}).get("sources") or []:
+            sources.append({"source": s.get("source"), "content": (s.get("content") or "")[:max_chars]})
+        return {"note": c.get("title"), "status": c.get("status"), "sources": sources}
+
+    def ask(self, question: str, ref: str | None = None, thread: str | None = None) -> dict:
+        r = self.cli("chat", "ask", question, *(["--note", ref] if ref else []), *(["--thread", thread] if thread else []), timeout=300)
+        return {"thread": r.get("thread_id") or r.get("thread") or r.get("id"), "answer": r.get("answer") or r.get("text") or r.get("response") or ""}
 
     def revoke_share(self, ref: str) -> dict:
         self.cli("share", "revoke", ref)
