@@ -185,6 +185,8 @@ class CourseIndex:
             denom = {t for t in qterms if any(t in d for d in doc_tokens)}
             if denom and len(qterms & doc_tokens[i]) / len(denom) < _SHORT_QUERY_COVERAGE:
                 return False
+            if len(qterms) >= 3 and len(denom) == 1 and not moderate:
+                return False  # multi-term query matched a single (often generic) corpus word: no evidence
         return True
 
     def search(self, query: str, k: int = 4) -> dict[str, Any]:

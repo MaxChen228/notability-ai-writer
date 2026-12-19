@@ -58,6 +58,13 @@ def test_relevance_gate_rejects_weak_and_partial_matches(tmp_path):
     res = idx.search("integral derivative limit function")
     assert [h["page"] for h in res["hits"]] == [2] and res["hits"][0]["bm25"] > 0
 
+    # a multi-term query matching only one common corpus word is not evidence either
+    pages = ["equations " * 20] + [f"filler{i} words{i} here{i}" for i in range(9)]
+    idx = CourseIndex(tmp_path / "c3")
+    idx.add([_pdf(tmp_path / "w.pdf", pages)])
+    assert idx.search("maxwell equations electromagnetism")["hits"] == []
+    assert idx.search("equations")["hits"][0]["page"] == 1  # single-term queries still hit
+
 
 def test_relevance_gate_dense_paths(tmp_path):
     # 8 chunks on orthogonal axes: a matching query is cosine 1 to one chunk, 1/sqrt(8) to all
