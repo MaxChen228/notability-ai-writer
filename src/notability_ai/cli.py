@@ -13,6 +13,7 @@ Every command prints one compact JSON line on stdout. Workflow:
   nbw agent "<task>"                  -> LLM agent that drives the commands above (OpenAI API)
   nbw studio [--session NAME]         -> local web studio: paper left, chat right, live handwriting
   nbw agent-eval [--k 3]              -> end-to-end agent evaluation on evals/tasks.json
+  nbw manage-eval [--only ID ...]     -> manager-agent evaluation on a fake account (evals/manager_tasks.json)
 """
 
 from __future__ import annotations
@@ -225,6 +226,8 @@ def cmd_verify(a) -> dict:
         "course": "tests/test_course.py",
         "extract": "tests/test_extract.py",
         "cloud": "tests/test_cloud.py",
+        "manager": "tests/test_manager.py",
+        "manager_eval": "tests/test_manager_eval.py",
     }
     for k, f in tests.items():
         r, lines = _run_job(["-m", "pytest", f])  # -q and no:cacheprovider come from pyproject addopts
@@ -517,6 +520,15 @@ def cmd_studio(a) -> None:
         pass
 
 
+def cmd_manage_eval(a) -> dict:
+    _agent_cwd()
+    from notability_ai.agent.llm import make_model
+    from notability_ai.manager.evaluate import run as run_evals
+
+    log = (lambda s: None) if a.quiet else (lambda s: print(s, file=sys.stderr, flush=True))
+    return run_evals(lambda: make_model(a.provider, a.model, effort=a.effort), a.only, log=log)
+
+
 def cmd_studio_eval(a) -> dict:
     _agent_cwd()
     from notability_ai.agent.llm import make_model
@@ -670,6 +682,15 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--say", help="first message to the agent, sent on start")
     s.add_argument("--no-auto-memory", action="store_true", help="do not learn preferences from chat messages automatically")
     s.set_defaults(fn=cmd_studio)
+    s = sub.add_parser(
+        "manage-eval", help="run the manager agent on evals/manager_tasks.json against a fake account, grade final state (never touches the real library)"
+    )
+    s.add_argument("--only", nargs="+", help="task ids")
+    s.add_argument("--provider", choices=["openai", "nvidia"], default="openai")
+    s.add_argument("--model")
+    s.add_argument("--effort", choices=["none", "low", "medium", "high", "xhigh"])
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_manage_eval)
     s = sub.add_parser("studio-eval", help="run the studio agent on evals/studio_tasks.json, grade the paper (never publishes)")
     s.add_argument("--only", nargs="+", help="task ids")
     s.add_argument("--provider", choices=["openai", "nvidia"], default="openai")

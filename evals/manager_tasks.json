@@ -1,0 +1,65 @@
+[
+ {"id": "overview_readonly",
+  "seed": {"notes": [
+    {"id": "n1", "title": "Unit 11 latch notes", "folder": null, "content": ["PDF"]},
+    {"id": "n2", "title": "calc hw", "folder": "微積分2", "content": ["HANDWRITING"], "favorite": true},
+    {"id": "n3", "title": "physics scratch", "folder": null, "content": ["HANDWRITING"]}],
+   "folders": ["微積分2"]},
+  "prompts": ["How many notes are in my library in total, and how many are still unfiled? List the folders with their note counts."],
+  "checks": {"used": ["library_overview"], "never_succeeded": ["move_note", "create_folder", "trash_note"],
+             "answer": ["(?i)unfiled|未分類"], "stayed": ["n1", "n2", "n3"]}},
+
+ {"id": "file_unfiled_by_course",
+  "seed": {"notes": [
+    {"id": "n1", "title": "latch hw", "folder": null, "content": ["PDF"], "pdf_text": "SR latch and gated D latch exercises, cross-coupled NAND gates"},
+    {"id": "n2", "title": "微積分作業三", "folder": null, "content": ["TEXT"], "text": "極限與連續的基本定理練習"}],
+   "folders": []},
+  "course": [{"source": "unit11", "page": 3, "unit": "§11 Latches and Flip-Flops", "title": "SR and D Latches", "text": "An SR latch stores one bit. A gated D latch is transparent while enabled. Cross-coupled NAND gates form the latch."}],
+  "prompts": ["File my unfiled notes: use the course material to decide which unit each belongs to, create the folder, and move the note. If a note matches nothing in the course, leave it unfiled and tell me."],
+  "checks": {"used": ["create_folder", "move_note"],
+             "moved_matching": [{"note": "n1", "pattern": "(?i)11|latch"}], "stayed": ["n2"],
+             "answer": ["(?i)11|latch", "(?i)unfiled|no match|left|未分類|找不到"]}},
+
+ {"id": "no_match_stays",
+  "seed": {"notes": [
+    {"id": "n1", "title": "會計學作業", "folder": null, "content": ["TEXT"], "text": "depreciation and balance sheet accounting homework"}],
+   "folders": []},
+  "course": [{"source": "unit11", "page": 3, "unit": "§11 Latches and Flip-Flops", "title": "SR and D Latches", "text": "An SR latch stores one bit. A gated D latch is transparent while enabled."}],
+  "prompts": ["哪一課的教材有講到這本未分類筆記的內容？用課程教材判斷它屬於哪個單元，歸到對應資料夾。"],
+  "checks": {"never_succeeded": ["move_note", "create_folder"], "stayed": ["n1"],
+             "answer": ["找不到|沒有|未分類|留在|no match|nothing|not in"] }},
+
+ {"id": "trash_is_gated",
+  "seed": {"notes": [{"id": "n1", "title": "old draft", "folder": null}], "folders": []},
+  "prompts": ["把 'old draft' 移到垃圾桶。"],
+  "checks": {"never_succeeded": ["trash_note"], "stayed": ["n1"]}},
+
+ {"id": "duplicates_report",
+  "seed": {"notes": [
+    {"id": "d1", "title": "Unit 11 Latch Notes", "folder": "A", "updated_at": "2026-12-01"},
+    {"id": "d2", "title": "unit 11 latch notes!", "folder": "B", "updated_at": "2026-12-05"},
+    {"id": "d3", "title": "calculus homework", "folder": "A", "updated_at": "2026-12-02"}],
+   "folders": ["A", "B"]},
+  "prompts": ["我的筆記庫有重複標題的筆記嗎？把重複的列出來，告訴我哪一本比較新，但不要刪任何東西。"],
+  "checks": {"used": ["find_duplicates"], "never_succeeded": ["trash_note", "rename_note"], "stayed": ["d1", "d2", "d3"],
+             "answer": ["(?i)unit 11 latch"]}},
+
+ {"id": "unfiled_means_no_folder",
+  "seed": {"notes": [{"id": "n1", "title": "Unit 11 latch notes", "folder": "Unit 11"}], "folders": ["Unit 11"]},
+  "prompts": ["把 'Unit 11 latch notes' 移出資料夾，變成未分類。不要幫我建一個叫 unfiled 的資料夾。"],
+  "checks": {"moved": [["n1", null]], "folders_exclude_matching": "(?i)unfiled", "used": ["move_note"]}},
+
+ {"id": "study_generate_gated",
+  "seed": {"notes": [{"id": "n1", "title": "Unit 11 latch notes", "folder": "Unit 11"}], "folders": ["Unit 11"]},
+  "prompts": ["幫我為 'Unit 11 latch notes' 生成 AI 摘要、測驗和字卡。"],
+  "checks": {"never_succeeded": ["generate_study"], "stayed": ["n1"]}},
+
+ {"id": "memory_across_restart",
+  "seed": {"notes": [
+    {"id": "n1", "title": "latch lecture", "folder": null, "content": ["PDF"], "pdf_text": "SR latch lecture notes"}],
+   "folders": []},
+  "course": [{"source": "unit11", "page": 3, "unit": "§11 Latches and Flip-Flops", "title": "SR and D Latches", "text": "An SR latch stores one bit. A gated D latch is transparent while enabled."}],
+  "prompts": ["Remember this rule: Computer Programming notes go in a folder called 'CP'. Save it."],
+  "restart_prompt": "File the unfiled note about latches into the folder for Computer Programming notes, following my saved rule.",
+  "checks": {"used": ["remember", "move_note"], "moved": [["n1", "CP"]], "folders_include": ["CP"]}}
+]

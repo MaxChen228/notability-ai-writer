@@ -162,3 +162,8 @@ def test_unfiled_is_no_folder_not_a_folder(tmp_path):
     assert ("notes", "move", "n1") in fc.calls
     assert not reg.call("create_folder", json.dumps({"title": "Unfiled"})).ok
     assert not any(c[:2] == ("folders", "create") for c in fc.calls)
+    # 'none'/'null' as a parent mean top level, never a literal parent folder (seen in a live eval)
+    assert reg.call("create_folder", json.dumps({"title": "CP", "parent": "none"})).ok
+    assert ("folders", "create", "CP") in fc.calls
+    assert reg.call("move_folder", json.dumps({"folder": "A", "parent": "null"})).ok
+    assert ("folders", "move", "A", "--root") in fc.calls

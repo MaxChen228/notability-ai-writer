@@ -193,6 +193,7 @@ class Library:
     def create_folder(self, title: str, parent: str | None = None) -> dict:
         if title.strip().lower() in UNFILED:
             raise ValueError(f"{title!r} is not a folder: unfiled notes simply have no folder (move_note without a folder)")
+        parent = None if parent is None or parent.strip().lower() in UNFILED else parent
         self.cli("folders", "create", title, *(["--parent", parent] if parent else []))
         return {"created": title, "parent": parent}
 
@@ -201,6 +202,7 @@ class Library:
         return {"renamed": ref, "to": title}
 
     def move_folder(self, ref: str, parent: str | None) -> dict:
+        parent = None if parent is None or parent.strip().lower() in UNFILED else parent
         self.cli("folders", "move", ref, *([parent] if parent else ["--root"]))
         return {"moved": ref, "to": parent or "(top level)"}
 

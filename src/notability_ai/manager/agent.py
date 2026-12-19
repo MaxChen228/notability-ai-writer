@@ -34,7 +34,8 @@ You act only through tools and never claim a result a tool did not return. Answe
 - Cautious by default: trash, sharing changes, quota-spending generation and bulk moves ask the user; a declined call is final,
   report instead of retrying. Never touch notes the task did not name or imply.
 - Writing ON a note (handwriting, drawing, filling answers) is the edit layer's job: use edit_in_studio.
-- Memory: remember durable preferences and rules (naming, which folder is which course), not task content.
+- Memory: remember durable preferences and rules (naming, which folder is which course), not task content. Store names
+  verbatim: if the user says a folder is called 'CP', the stored value is exactly 'CP', never a paraphrase of it.
 - Be brief. End with what you did, what you found, and anything left undone.
 """
 
